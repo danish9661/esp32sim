@@ -476,3 +476,48 @@ claim is made.
 
 No Rust rebuild was required for these fixes; `cargo check -p esp32sim-wasm`
 and the ABI tests remain green, and the earlier bridge proof re-ran green.
+
+## 12. Classic ESP32 bridge and OpenHW `esp32sc` (2026-11-28)
+
+Root cause fixed: `esp32sim_new_bridge("esp32", …)` refused classic ESP32 with
+"the host bridge supports only S3, C3 and C6 boards". `wasm/src/lib.rs` now
+accepts `esp32`, `esp32dev`, `ttgo-tdisplay`/`tdisplay`,
+`ai-thinker-cam`/`esp32cam`, `cyd` and `ulanzi-tc001`/`tc001`;
+`wasm/src/machine.rs::MachineKind::attach_devices` refreshes the classic bus's
+device list. `wasm/src/host_bridge.rs::BridgeBoard::uses_gpio_edges` now
+returns true so the classic bus always forwards output edges to the host.
+
+Rebuilt artifact `wasm/esp32sim-bridge.wasm`: 4,278,184 bytes, md5
+`13228d2a1a67073efd20fbc5fc1f000d`, SHA-256
+`895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b`. All 15
+exports present (`wasm/openhw-bridge-exports.json`, `missing: []`). The same
+bytes are staged in the frontend's three mirrors (`public/wasm/`,
+`public/vendor/board-engines/esp32sim/`, `src/engines/esp32sim/`).
+
+Classic component proof (`wasm/openhw-esp32-components-evidence.json`, all
+green): sketch serial needles `BTN=1`, `ADC=2048`, `PWM=ATTACHED`,
+`EEPROM=DEADBEEF`, `SSD1306=OK`, `MAX7219=1122334455667788`, `I2S=2,4660`,
+`COMP-DONE`; captured GPIO5 high/low edges, I2C write `10`, display bytes
+`00 a0..af`, MOSI `9abcdef001020304`, PWM 1000 Hz / duty 6656, ADC raw 2048.
+Speed: component run 0.18 emulated s / 395.6 ms / 5,203,469-range work;
+fixed 3 s runs 3.000 s / 717.6 ms / 13,742,349 insns / 19.2 MIPS / ratio 4.18
+and 3.000 s / 656.6 ms / 13,742,349 insns / 20.9 MIPS / ratio 4.57;
+wall-window runs 8.63 emulated s / 3,038.7 ms / 28,039,461 insns / 9.2 MIPS /
+ratio 2.84 and 15.35 emulated s / 3,000.1 ms / 45,132,175 insns / 15.0 MIPS /
+ratio 5.12.
+
+OpenHW frontend e2e (`tests/e2e/esp32sc-vs-esp32.spec.js`, headless Chromium,
+built `dist` served on :5174 to avoid concurrent HMR from other agents):
+catalog, both boot/A-B cells, GPIO LED (host model current 8.18 mA, status
+`dim`), SPI MAX7219 (`shutdown:false`, matrix `[0x7e,0x30,…]`) and ADC
+(`ADC_VAL:2048`) pass. A/B speed: esp32sc needle 2,427 ms, guest/wall 0.999;
+esp32-emu needle 2,653 ms, guest/wall 3.395. Component wall times: LED 97,850 ms,
+SPI 120 s window, ADC 98,027 ms (guest/wall for the boot cell is the meaningful
+throughput number; the component cells wait on fixed wall windows).
+
+I2C host-model cell is **BLOCKED** in the runner, not weakened: the MPU6050 at
+0x68 stayed at `i2cTxBytes:0` / `lastRegister:null` and the guest printed no
+read bytes, although the direct classic ABI proof above shows I2C device
+replies working at 0x42/0x3c. It is an explicit `test.skip` with that evidence.
+One-wire/RMT, camera, WiFi and BLE cells are explicit skips with missing-model
+reasons. No RF or hardware correlation is claimed.

@@ -16,9 +16,11 @@ const CFG = {
   s3: { board: 'none', chipName: 'esp32s3', flash_mb: 4, psram_mb: 2 },
   c3: { board: 'esp32c3', chipName: 'esp32c3', flash_mb: 4, psram_mb: 0 },
   c6: { board: 'esp32c6', chipName: 'esp32c6', flash_mb: 4, psram_mb: 0 },
+  esp32: { board: 'esp32', chipName: 'esp32', flash_mb: 4, psram_mb: 0, adcPin: 35 },
 };
 if (!(chip in CFG)) throw new Error(`unknown chip ${chip}`);
 const cfg = CFG[chip];
+const ADC_PIN = cfg.adcPin ?? 2;
 const wasmPath = path.join(root, 'wasm', 'esp32sim-bridge.wasm');
 const wasmBytes = fs.readFileSync(wasmPath);
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -64,8 +66,9 @@ wasm.esp32sim_set_jit(e, 1);
 const setups = {
   eeprom: withBytes(EEPROM_REPLY, (p, n) => wasm.esp32sim_bridge_i2c_set(e, 0, 0x42, p, n)),
   display: withBytes(Uint8Array.of(0), (p, n) => wasm.esp32sim_bridge_i2c_set(e, 0, 0x3c, p, n)),
-  spi: withBytes(SPI_REPLY, (p, n) => wasm.esp32sim_bridge_spi_set(e, 2, p, n)),
-  adc: wasm.esp32sim_bridge_adc_set(e, 2, 2048),
+  spi2: withBytes(SPI_REPLY, (p, n) => wasm.esp32sim_bridge_spi_set(e, 2, p, n)),
+  spi3: withBytes(SPI_REPLY, (p, n) => wasm.esp32sim_bridge_spi_set(e, 3, p, n)),
+  adc: wasm.esp32sim_bridge_adc_set(e, ADC_PIN, 2048),
   i2s: withBytes(I2S_BYTES, (p, n) => wasm.esp32sim_bridge_i2s_pcm(e, 0, p, n)),
   gpioLow: wasm.esp32sim_bridge_gpio_set(e, 4, 0),
 };
@@ -93,13 +96,13 @@ const gpioEdges = [];
 for (let i = 0; i < edgeCount; i++) { const o = i * 16; gpioEdges.push({ cycle: Number(new DataView(edgeBuf.buffer).getBigUint64(o, true)), pin: edgeBuf[o + 8], level: edgeBuf[o + 9] }); }
 edgeOut.free();
 function takeI2c(addr, cap) { const b = outBuf(cap); const n = wasm.esp32sim_bridge_i2c_take(e, 0, addr, b.p, cap); const s = hex(b.bytes().subarray(0, n)); b.free(); return s; }
-function takeSpi(cap) { const b = outBuf(cap); const n = wasm.esp32sim_bridge_spi_take(e, 2, b.p, cap); const s = hex(b.bytes().subarray(0, n)); b.free(); return s; }
+function takeSpi(host, cap) { const b = outBuf(cap); const n = wasm.esp32sim_bridge_spi_take(e, host, b.p, cap); const s = hex(b.bytes().subarray(0, n)); b.free(); return s; }
 const eepromWrites = takeI2c(0x42, 64);
 const displayWrites = takeI2c(0x3c, 64);
-const spiMosi = takeSpi(64);
+const spiMosi = takeSpi(2, 64) || takeSpi(3, 64);
 const pwmHz = wasm.esp32sim_bridge_pwm_hz(e, 16);
 const pwmDuty = wasm.esp32sim_bridge_pwm_duty(e, 16);
-const adcRaw = Number(wasm.esp32sim_bridge_adc_get(e, 2)) & 0xffff;
+const adcRaw = Number(wasm.esp32sim_bridge_adc_get(e, ADC_PIN)) & 0xffff;
 const compCycles = wasm.esp32sim_cycles(e), compInsns = wasm.esp32sim_insns(e);
 wasm.esp32sim_delete(e);
 
@@ -128,13 +131,14 @@ const helloCfg = {
   s3: { board: 'none', flash_mb: 8, psram_mb: 2, dir: 's3-hello' },
   c3: { board: 'esp32c3', flash_mb: 4, psram_mb: 0, dir: 'c3-hello' },
   c6: { board: 'esp32c6', flash_mb: 4, psram_mb: 0, dir: 'c6-hello' },
+  esp32: { board: 'esp32', flash_mb: 4, psram_mb: 0, dir: 'esp32-components', app: 'app.bin' },
 }[chip];
 function speedRun(mode, index) {
   const s = { serial: [], stats: [], boards: [] };
   const x = withText(helloCfg.board, (p, n) => wasm.esp32sim_new(p, n, helloCfg.flash_mb, helloCfg.psram_mb));
   if (!x) throw new Error(`speed create failed: ${logs.join(' | ')}`);
   wasm.esp32sim_set_jit(x, 1);
-  loadImages(x, helloCfg.dir, { boot: 'bootloader.bin', ptable: 'ptable.bin', app: 'hello_world.bin' });
+  loadImages(x, helloCfg.dir, { boot: 'bootloader.bin', ptable: 'ptable.bin', app: helloCfg.app || 'hello_world.bin' });
   if (wasm.esp32sim_boot(x, 0) !== 0) throw new Error('speed boot failed');
   const h = wasm.esp32sim_cpu_hz(x);
   const t0 = now();

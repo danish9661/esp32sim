@@ -190,6 +190,7 @@ impl MachineKind {
             Self::S3(m) => m.bus.attach_board_devices(),
             Self::C3(m) => m.bus.attach_board_devices(),
             Self::C6(m) => m.bus.attach_board_devices(),
+            Self::Esp32(m) => m.bus.attach_board_devices(),
             _ => {}
         }
     }

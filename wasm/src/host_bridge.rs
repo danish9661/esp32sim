@@ -159,7 +159,9 @@ impl BoardModel for BridgeBoard {
     fn touch_irq(&self) -> Option<(u8, bool)> { self.inner.touch_irq() }
     fn input_levels(&self) -> Vec<(u8, bool)> { self.inner.input_levels() }
     fn pull_downs(&self) -> u64 { self.inner.pull_downs() }
-    fn uses_gpio_edges(&self) -> bool { self.inner.uses_gpio_edges() }
+    // The classic bus gates `gpio_output_at` on `uses_gpio_edges`; without this
+    // a bare NoBoard would hide the host's LED/output-edge capture.
+    fn uses_gpio_edges(&self) -> bool { true }
     fn uses_gpio_waveform(&self) -> bool { self.inner.uses_gpio_waveform() }
     fn next_deadline(&self) -> Option<VirtualCycle> { self.inner.next_deadline() }
     fn advance_to(&mut self, cycle: VirtualCycle) { self.inner.advance_to(cycle); }

@@ -6,6 +6,18 @@
 #include <SPI.h>
 #include <ESP_I2S.h>
 
+// Classic ESP32 uses GPIO6..11 for the flash; move the host-driven devices to
+// its conventional I2C/ADC pins while keeping the same serial needles.
+#ifdef CONFIG_IDF_TARGET_ESP32
+#define I2C_SDA 21
+#define I2C_SCL 22
+#define ADC_PIN 35
+#else
+#define I2C_SDA 6
+#define I2C_SCL 7
+#define ADC_PIN 2
+#endif
+
 static void hex_bytes(const char *tag, const uint8_t *p, size_t n) {
   Serial.print(tag);
   for (size_t i = 0; i < n; i++) {
@@ -31,7 +43,7 @@ void setup() {
   Serial.printf("BTN=%d\n", level);
 
   // ADC potentiometer: host supplies a raw 12-bit count on GPIO2 (ADC1).
-  Serial.printf("ADC=%d\n", analogRead(2));
+  Serial.printf("ADC=%d\n", analogRead(ADC_PIN));
 
   // PWM actuator: 1 kHz, 8-bit, duty 26 on GPIO16 (50 Hz / 8-bit is not
   // representable with this clock configuration on all three chips).
@@ -39,7 +51,7 @@ void setup() {
   ledcWrite(16, 26);
   Serial.println("PWM=ATTACHED");
 
-  Wire.begin(6, 7);
+  Wire.begin(I2C_SDA, I2C_SCL);
   // I2C EEPROM: register pointer write 0x10, then four host-supplied bytes.
   Wire.beginTransmission(0x42);
   Wire.write(0x10);

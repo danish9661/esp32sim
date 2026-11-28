@@ -152,8 +152,11 @@ unsafe fn new_impl(board: *const u8, board_len: usize, flash_mb: u32, psram_mb: 
                   "waveshare-lcd4b", "lcd4b", "waveshare-amoled18-v2", "amoled18-v2", "none", "bare"];
         let c6 = ["esp32c6", "c6", "none", "bare", "waveshare-c6-lcd147", "c6-lcd147", "lcd147",
                   "xiao-esp32c6", "xiao-c6", "xiao"];
-        if board != "esp32c3" && board != "c3" && !s3.contains(&board.as_str()) && !c6.contains(&board.as_str()) {
-            log("[emu] the host bridge supports only S3, C3 and C6 boards");
+        let classic = ["esp32", "esp32dev", "ttgo-tdisplay", "tdisplay", "ai-thinker-cam", "esp32cam",
+                       "cyd", "esp32-2432s028", "ulanzi-tc001", "tc001"];
+        if board != "esp32c3" && board != "c3" && !s3.contains(&board.as_str()) && !c6.contains(&board.as_str())
+            && !classic.contains(&board.as_str()) {
+            log("[emu] the host bridge supports only S3, C3, C6 and classic ESP32 boards");
             return std::ptr::null_mut();
         }
     }
@@ -186,6 +189,7 @@ unsafe fn new_impl(board: *const u8, board_len: usize, flash_mb: u32, psram_mb: 
     };
     let m = if let Some(b) = classic_board {
         let mut m = esp32::machine([0x24, 0x6f, 0x28, 0, 0x11, 0x22], flash_bytes);
+        let b = if let Some(state) = &bridge_state { host_bridge::board(b, state) } else { b };
         m.bus.board = b;
         m.bus.attach_board_devices();
         m.bus.set_flash_size(flash_bytes);
