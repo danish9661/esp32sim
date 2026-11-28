@@ -387,3 +387,92 @@ recorded separately in §6). The spread between runs — especially C6's 24.49 v
 16.14 emulated seconds in two equal wall windows and S3's 22.03 vs 11.02 — is
 measured variability on a loaded machine, not a chip comparison. No speedup or
 cross-chip ranking is claimed from it.
+
+## 11. WiFi and BLE in the browser (S3 / C3 / C6)
+
+Same rebuilt artifact: `wasm/esp32sim-bridge.wasm`, SHA-256
+`ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4`.
+No Rust source change was needed: the BLE exports already exist in the module.
+The browser gap was closed additively with `wasm/worker-ble.js` (a copy of the
+stock worker plus `ble`, `ble-nearby`, `ble-scan`, `ble-command`,
+`ble-virtual-command` ops and a `{bleLine}` message path drained from
+`esp32sim_ble_take` / `esp32sim_ble_virtual_take`), plus `wasm/jit.mjs` and
+`wasm/pacing.mjs` (the worker's host imports) and the page
+`wasm/openhw-probe/ble-page.html`. Stock `esp32sim_new` and the prior worker
+remain unchanged.
+
+### WiFi matrix
+
+Harness `wasm/openhw-probe/wifi-proof.mjs` uses `esp32sim_wifi`,
+`esp32sim_netmon` and `esp32sim_nat_relay(flags=3)`, with Node sockets as the
+host network (DNS `openhw.test` → a routable address whose host end terminates
+at `127.0.0.1:8099`, HTTP 200 body `OPENHW-WIFI-OK`). Guest:
+`wasm/openhw-probe/wifi_probe.ino` compiled by `arduino-cli` 1.5.1 / esp32 core
+3.3.10 for each chip.
+
+| Chip | AP / association | DHCP | DNS + TCP + HTTP | netmon frames | Result |
+| --- | --- | --- | --- | --- | --- |
+| S3 | `ssid=esp32sim,psk=esp32sim-pass`; `wifi:connected with esp32sim` | `ip=10.0.2.15`, gw `10.0.2.2` | 1 resolve, 1 TCP connect, 146 bytes out / 181 in, `HTTP=200,OPENHW-WIFI-OK` | 20 | green |
+| C3 | same | same | same | 19 | green |
+| C6 | same (modeled `pll_cal exceeds 2ms` warnings remain) | same | same | 20 | green |
+
+### BLE matrix
+
+Harness `wasm/openhw-probe/ble-proof.mjs` drives the browser worker in headless
+Chromium. Scan guest: Arduino `BLE/examples/Scan`; connectivity guest:
+Arduino `BLE/examples/Server`, both compiled for S3/C3/C6. Virtual controller
+enabled with the app ELF via `ble`; nearby peer
+`name=OpenHW-Peer,addr=60:55:f9:00:11:24,type=public,rssi=-60`.
+
+| Chip | Scan sees peer | Connection | ATT read | ATT write | Result |
+| --- | --- | --- | --- | --- | --- |
+| S3 | serial `Advertised Device: Name: OpenHW-Peer`; `[ble] scan report ... name="OpenHW-Peer"` | `[ble] connected handle=0x0001` | `read handle=0x0010 value=48656c6c6f20576f726c642073617973204e65696c text="Hello World says Neil"` | `write complete handle=0x0010` | green |
+| C3 | same | same | same | same | green |
+| C6 | same | same | same | same | green |
+
+All three chips produced 32 `[ble]` lines in the server run and three in the
+scan run; every `ble` / `ble-nearby` / `ble-virtual-command` op returned 0.
+
+### Radio speed (exact values from the evidence JSON)
+
+WiFi component run (until `WIFI-DONE`) and two fixed-window runs per chip:
+emulated s / wall ms / instructions / MIPS / guest-to-wall ratio.
+
+| Chip | WiFi component | WiFi emulated-3s | WiFi wall-~3s |
+| --- | --- | --- | --- |
+| S3 | 1.88 / 6,285.5 / 31,713,409 / 5.05 / 0.30 | 3.000 / 7,561.0 / 35,113,583 / 4.64 / 0.40 | 0.16 / 3,063.3 / 15,403,678 / 5.03 / 0.05 |
+| C3 | 1.91 / 1,231.7 / 306,000,000 / 248.43 / 1.55 | 3.000 / 1,717.8 / 480,000,000 / 279.42 / 1.75 | 6.47 / 3,001.9 / 1,035,000,000 / 344.78 / 2.15 |
+| C6 | 1.93 / 803.7 / 309,000,000 / 384.49 / 2.40 | 3.000 / 946.6 / 480,000,000 / 507.10 / 3.17 | 16.63 / 3,000.5 / 2,661,000,000 / 886.86 / 5.54 |
+
+BLE browser-worker runs (scan and server are the two runs per chip):
+
+| Chip | BLE scan | BLE server (connect/discover/read/write) |
+| --- | --- | --- |
+| S3 | 0.28 s / 741 ms / 7,992,260 insns / 10.79 MIPS / 0.38 | 7.74 s / 7,950 ms / 40,840,581 insns / 5.14 MIPS / 0.97 |
+| C3 | 1.14 s / 1,297 ms / 182,400,576 insns / 140.63 MIPS / 0.88 | 7.50 s / 7,698 ms / 1,200,000,192 insns / 155.88 MIPS / 0.97 |
+| C6 | 1.32 s / 1,529 ms / 211,201,089 insns / 138.13 MIPS / 0.86 | 7.48 s / 7,693 ms / 1,196,804,672 insns / 155.57 MIPS / 0.97 |
+
+The S3 wall-clock numbers include one-off JIT setup and a loaded host; they are
+measurements of these runs, not a chip ranking. WiFi uses a local HTTP server,
+BLE uses the emulator's virtual controller/peer: no RF, QoS or external-network
+claim is made.
+
+### Radio iterations and root causes fixed
+
+1. WiFi DNS first answered `127.0.0.1`: the guest treated the HTTP connection
+   as loopback, so no NAT `TCP_CONNECT` record appeared and `HTTP=-1`. The reply
+   is now a routable address while the host relay terminates on localhost.
+2. WiFi's synchronous run loop starved Node's socket events: `TCP_CONNECT` was
+   seen but `connect` never fired. Added a `setImmediate` yield before applying
+   relay events; the guest then completed the HTTP round trip.
+3. BLE browser page initially 404'd on the worker path, then on `jit.mjs` /
+   `pacing.mjs`; those files were added/served from the clone. The page had an
+   `init`/`create` deadlock (the worker sends `ready` only after `init`), fixed
+   by posting `init` from `window.__start`, and an uninitialised `ev.log` array,
+   fixed in the page.
+4. C6's guest scan did not report the nearby peer with the default random
+   address type; adding `type=public` to the nearby spec made the C6 scan see
+   `OpenHW-Peer` without changing S3/C3 results.
+
+No Rust rebuild was required for these fixes; `cargo check -p esp32sim-wasm`
+and the ABI tests remain green, and the earlier bridge proof re-ran green.

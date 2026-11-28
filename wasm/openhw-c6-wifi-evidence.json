@@ -1,0 +1,320 @@
+{
+  "chip": "c6",
+  "board": "esp32c6",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4",
+  "ap": "ssid=esp32sim,psk=esp32sim-pass",
+  "natRelay": "flags=3 (NAT on, host DNS), HTTP 200 from 127.0.0.1:8099",
+  "component": {
+    "mode": "component",
+    "index": 0,
+    "board": {
+      "name": "none",
+      "chip": "esp32c6"
+    },
+    "setup": {
+      "wifiRc": 0,
+      "netmonRc": 0,
+      "relayRc": 0
+    },
+    "runRc": 0,
+    "slices": 309,
+    "wallMs": 803.663816,
+    "emulatedSeconds": 1.93125,
+    "insns": 309000000,
+    "mips": 384.48912822522794,
+    "ratio": 2.4030570514076746,
+    "netFrames": 20,
+    "nat": {
+      "resolve": 1,
+      "resolved": 1,
+      "tcp_connect": 1,
+      "tcp_connected": 1,
+      "tcp_failed": 0,
+      "tcp_data_out": 146,
+      "tcp_data_in": 181
+    },
+    "natTrace": [
+      {
+        "op": 8,
+        "flags": 0,
+        "port": 1,
+        "id": 1,
+        "len": 11,
+        "data": "openhw.test"
+      },
+      {
+        "event": "RESOLVED",
+        "id": 1,
+        "rc": 1
+      },
+      {
+        "op": 1,
+        "flags": 0,
+        "port": 8099,
+        "id": 1,
+        "len": 4,
+        "data": "..q."
+      },
+      {
+        "event": "CONNECTED",
+        "id": 1,
+        "rc": 1
+      },
+      {
+        "op": 2,
+        "flags": 0,
+        "port": 0,
+        "id": 1,
+        "len": 146,
+        "data": "GET / HTTP/1.1..Host: openhw.test:8099..User-Agent: ESP32HTTPClient..Connection:"
+      },
+      {
+        "event": "TX_CREDIT",
+        "id": 1,
+        "rc": 1
+      },
+      {
+        "op": 3,
+        "flags": 0,
+        "port": 0,
+        "id": 1,
+        "len": 0,
+        "data": ""
+      }
+    ],
+    "statCount": 96,
+    "lastStat": {
+      "time": 1.92,
+      "insns": 307202428
+    },
+    "serial": "ESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nWIFI-START\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
+    "serialBytes": 735,
+    "checks": {
+      "board": true,
+      "assoc": true,
+      "dhcp": true,
+      "dns": true,
+      "tcp": true,
+      "http": true,
+      "netmon": true,
+      "done": true
+    }
+  },
+  "speed": [
+    {
+      "mode": "emulated",
+      "index": 1,
+      "board": {
+        "name": "none",
+        "chip": "esp32c6"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0
+      },
+      "runRc": 0,
+      "slices": 480,
+      "wallMs": 946.5557600000001,
+      "emulatedSeconds": 3,
+      "insns": 480000000,
+      "mips": 507.1016629807419,
+      "ratio": 3.1693853936296366,
+      "netFrames": 25,
+      "nat": {
+        "resolve": 1,
+        "resolved": 1,
+        "tcp_connect": 1,
+        "tcp_connected": 1,
+        "tcp_failed": 0,
+        "tcp_data_out": 146,
+        "tcp_data_in": 181
+      },
+      "natTrace": [
+        {
+          "op": 8,
+          "flags": 0,
+          "port": 1,
+          "id": 1,
+          "len": 11,
+          "data": "openhw.test"
+        },
+        {
+          "event": "RESOLVED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 1,
+          "flags": 0,
+          "port": 8099,
+          "id": 1,
+          "len": 4,
+          "data": "..q."
+        },
+        {
+          "event": "CONNECTED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 2,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 146,
+          "data": "GET / HTTP/1.1..Host: openhw.test:8099..User-Agent: ESP32HTTPClient..Connection:"
+        },
+        {
+          "event": "TX_CREDIT",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 3,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        },
+        {
+          "op": 4,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        }
+      ],
+      "statCount": 149,
+      "lastStat": {
+        "time": 2.98,
+        "insns": 476803388
+      },
+      "serial": "ESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nWIFI-START\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
+      "serialBytes": 735,
+      "checks": {
+        "board": true,
+        "assoc": true,
+        "dhcp": true,
+        "dns": true,
+        "tcp": true,
+        "http": true,
+        "netmon": true,
+        "done": true
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 2,
+      "board": {
+        "name": "none",
+        "chip": "esp32c6"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0
+      },
+      "runRc": 0,
+      "slices": 2661,
+      "wallMs": 3000.4738759999996,
+      "emulatedSeconds": 16.63125,
+      "insns": 2661000000,
+      "mips": 886.8599127906556,
+      "ratio": 5.542874454941598,
+      "netFrames": 28,
+      "nat": {
+        "resolve": 1,
+        "resolved": 1,
+        "tcp_connect": 1,
+        "tcp_connected": 1,
+        "tcp_failed": 0,
+        "tcp_data_out": 146,
+        "tcp_data_in": 181
+      },
+      "natTrace": [
+        {
+          "op": 8,
+          "flags": 0,
+          "port": 1,
+          "id": 1,
+          "len": 11,
+          "data": "openhw.test"
+        },
+        {
+          "event": "RESOLVED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 1,
+          "flags": 0,
+          "port": 8099,
+          "id": 1,
+          "len": 4,
+          "data": "..q."
+        },
+        {
+          "event": "CONNECTED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 2,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 146,
+          "data": "GET / HTTP/1.1..Host: openhw.test:8099..User-Agent: ESP32HTTPClient..Connection:"
+        },
+        {
+          "event": "TX_CREDIT",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 3,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        },
+        {
+          "op": 4,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        }
+      ],
+      "statCount": 831,
+      "lastStat": {
+        "time": 16.62,
+        "insns": 2659212988
+      },
+      "serial": "ESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nWIFI-START\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
+      "serialBytes": 735,
+      "checks": {
+        "board": true,
+        "assoc": true,
+        "dhcp": true,
+        "dns": true,
+        "tcp": true,
+        "http": true,
+        "netmon": true,
+        "done": true
+      }
+    }
+  ],
+  "logsTail": [
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser"
+  ],
+  "allGreen": true
+}

@@ -1,0 +1,264 @@
+{
+  "chip": "s3",
+  "board": "none",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4",
+  "ap": "ssid=esp32sim,psk=esp32sim-pass",
+  "natRelay": "flags=3 (NAT on, host DNS), HTTP 200 from 127.0.0.1:8099",
+  "component": {
+    "mode": "component",
+    "index": 0,
+    "board": {
+      "name": "none",
+      "chip": "esp32s3"
+    },
+    "setup": {
+      "wifiRc": 0,
+      "netmonRc": 0,
+      "relayRc": 0
+    },
+    "runRc": 0,
+    "slices": 452,
+    "wallMs": 6285.484998999999,
+    "emulatedSeconds": 1.8833333333333333,
+    "insns": 31713409,
+    "mips": 5.045499115031776,
+    "ratio": 0.29963214193224,
+    "netFrames": 20,
+    "nat": {
+      "resolve": 1,
+      "resolved": 1,
+      "tcp_connect": 1,
+      "tcp_connected": 1,
+      "tcp_failed": 0,
+      "tcp_data_out": 146,
+      "tcp_data_in": 181
+    },
+    "natTrace": [
+      {
+        "op": 8,
+        "flags": 0,
+        "port": 1,
+        "id": 1,
+        "len": 11,
+        "data": "openhw.test"
+      },
+      {
+        "event": "RESOLVED",
+        "id": 1,
+        "rc": 1
+      },
+      {
+        "op": 1,
+        "flags": 0,
+        "port": 8099,
+        "id": 1,
+        "len": 4,
+        "data": "..q."
+      },
+      {
+        "event": "CONNECTED",
+        "id": 1,
+        "rc": 1
+      },
+      {
+        "op": 2,
+        "flags": 0,
+        "port": 0,
+        "id": 1,
+        "len": 146,
+        "data": "GET / HTTP/1.1..Host: openhw.test:8099..User-Agent: ESP32HTTPClient..Connection:"
+      },
+      {
+        "event": "TX_CREDIT",
+        "id": 1,
+        "rc": 1
+      },
+      {
+        "op": 3,
+        "flags": 0,
+        "port": 0,
+        "id": 1,
+        "len": 0,
+        "data": ""
+      }
+    ],
+    "statCount": 94,
+    "lastStat": {
+      "time": 1.88,
+      "insns": 31421171
+    },
+    "serial": "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nWIFI-START\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
+    "serialBytes": 593,
+    "checks": {
+      "board": true,
+      "assoc": true,
+      "dhcp": true,
+      "dns": true,
+      "tcp": true,
+      "http": true,
+      "netmon": true,
+      "done": true
+    }
+  },
+  "speed": [
+    {
+      "mode": "emulated",
+      "index": 1,
+      "board": {
+        "name": "none",
+        "chip": "esp32s3"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0
+      },
+      "runRc": 0,
+      "slices": 720,
+      "wallMs": 7560.97934,
+      "emulatedSeconds": 3,
+      "insns": 35113583,
+      "mips": 4.644052234640811,
+      "ratio": 0.3967739977980154,
+      "netFrames": 25,
+      "nat": {
+        "resolve": 1,
+        "resolved": 1,
+        "tcp_connect": 1,
+        "tcp_connected": 1,
+        "tcp_failed": 0,
+        "tcp_data_out": 146,
+        "tcp_data_in": 181
+      },
+      "natTrace": [
+        {
+          "op": 8,
+          "flags": 0,
+          "port": 1,
+          "id": 1,
+          "len": 11,
+          "data": "openhw.test"
+        },
+        {
+          "event": "RESOLVED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 1,
+          "flags": 0,
+          "port": 8099,
+          "id": 1,
+          "len": 4,
+          "data": "..q."
+        },
+        {
+          "event": "CONNECTED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 2,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 146,
+          "data": "GET / HTTP/1.1..Host: openhw.test:8099..User-Agent: ESP32HTTPClient..Connection:"
+        },
+        {
+          "event": "TX_CREDIT",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 3,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        },
+        {
+          "op": 4,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        }
+      ],
+      "statCount": 149,
+      "lastStat": {
+        "time": 2.98,
+        "insns": 35059583
+      },
+      "serial": "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nWIFI-START\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
+      "serialBytes": 593,
+      "checks": {
+        "board": true,
+        "assoc": true,
+        "dhcp": true,
+        "dns": true,
+        "tcp": true,
+        "http": true,
+        "netmon": true,
+        "done": true
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 2,
+      "board": {
+        "name": "none",
+        "chip": "esp32s3"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0
+      },
+      "runRc": 0,
+      "slices": 38,
+      "wallMs": 3063.2706789999975,
+      "emulatedSeconds": 0.15833333333333333,
+      "insns": 15403678,
+      "mips": 5.028506982944296,
+      "ratio": 0.051687673054416836,
+      "netFrames": 0,
+      "nat": {
+        "resolve": 0,
+        "resolved": 0,
+        "tcp_connect": 0,
+        "tcp_connected": 0,
+        "tcp_failed": 0,
+        "tcp_data_out": 0,
+        "tcp_data_in": 0
+      },
+      "natTrace": [],
+      "statCount": 7,
+      "lastStat": {
+        "time": 0.14,
+        "insns": 10554377
+      },
+      "serial": "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nWIFI-START\r\n",
+      "serialBytes": 518,
+      "checks": {
+        "board": true,
+        "assoc": false,
+        "dhcp": false,
+        "dns": false,
+        "tcp": false,
+        "http": false,
+        "netmon": false,
+        "done": false
+      }
+    }
+  ],
+  "logsTail": [
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser"
+  ],
+  "allGreen": true
+}

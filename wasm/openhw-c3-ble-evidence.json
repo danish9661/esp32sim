@@ -1,0 +1,222 @@
+{
+  "chip": "c3",
+  "board": "esp32c3",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4",
+  "worker": "wasm/worker-ble.js",
+  "nearby": "name=OpenHW-Peer,addr=60:55:f9:00:11:24,type=public,rssi=-60",
+  "runs": [
+    {
+      "example": "scan",
+      "commands": [],
+      "checks": {
+        "board": true,
+        "enable": true,
+        "nearby": true,
+        "boot": true,
+        "scan_peer": true,
+        "connected": true,
+        "read": true,
+        "write": true,
+        "commands_ok": true
+      },
+      "allGreen": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32c3"
+      },
+      "error": null,
+      "status": "started=true",
+      "wallMs": 1297,
+      "emulatedSeconds": 1.14,
+      "insns": 182400576,
+      "mips": 140.63267232074017,
+      "ratio": 0.8789514263685427,
+      "statCount": 57,
+      "pace": {
+        "behind": 0.00140000000018631,
+        "resyncs": 0,
+        "speed": 0.9985025456721712,
+        "mips": 159.7604073075474
+      },
+      "replies": [
+        {
+          "ble": 0
+        },
+        {
+          "bleNearby": 0
+        },
+        {
+          "ble": 1
+        },
+        {
+          "bleNearby": 0
+        },
+        {
+          "ble": 1
+        },
+        {
+          "bleNearby": 0
+        },
+        {
+          "ble": 1
+        },
+        {
+          "bleNearby": 0
+        }
+      ],
+      "bleLineCount": 3,
+      "bleLines": [
+        "t=0.065322s unsupported HCI opcode=0xfc01",
+        "t=0.273322s scan report name=esp32sim service=180f",
+        "t=0.273322s scan report addr=60:55:f9:00:11:24 rssi=-60 name=\"OpenHW-Peer\""
+      ],
+      "bleLinesTail": [
+        "t=0.065322s unsupported HCI opcode=0xfc01",
+        "t=0.273322s scan report name=esp32sim service=180f",
+        "t=0.273322s scan report addr=60:55:f9:00:11:24 rssi=-60 name=\"OpenHW-Peer\""
+      ],
+      "serialTail": "\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nScanning...\r\nAdvertised Device: Name: esp32sim, Address: 02:53:49:00:00:02, serviceUUID: 0000180f-0000-1000-8000-00805f9b34fb, serviceUUID: 0000180f-0000-1000-8000-00805f9b34fb, rssi: -35 \nAdvertised Device: Name: OpenHW-Peer, Address: 60:55:f9:00:11:24, rssi: -60 \n",
+      "serialBytes": 900,
+      "pageErrors": []
+    },
+    {
+      "example": "server",
+      "commands": [
+        "connect",
+        "discover",
+        "read 0x0010",
+        "write 0x0010 6869"
+      ],
+      "checks": {
+        "board": true,
+        "enable": true,
+        "nearby": true,
+        "boot": true,
+        "scan_peer": true,
+        "connected": true,
+        "read": true,
+        "write": true,
+        "commands_ok": true
+      },
+      "allGreen": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32c3"
+      },
+      "error": null,
+      "status": "started=true",
+      "wallMs": 7698,
+      "emulatedSeconds": 7.5,
+      "insns": 1200000192,
+      "mips": 155.88467030397504,
+      "ratio": 0.9742790335151987,
+      "statCount": 375,
+      "pace": {
+        "behind": 0.0006000000000931323,
+        "resyncs": 0,
+        "speed": 1.0006999237575311,
+        "mips": 160.11198780120495
+      },
+      "replies": [
+        {
+          "ble": 0
+        },
+        {
+          "bleNearby": 0
+        },
+        {
+          "ble": 1
+        },
+        {
+          "bleNearby": 0
+        },
+        {
+          "ble": 1
+        },
+        {
+          "bleNearby": 0
+        },
+        {
+          "ble": 1
+        },
+        {
+          "bleNearby": 0
+        },
+        {
+          "bleVirtualCommand": 0
+        },
+        {
+          "bleVirtualCommand": 0
+        },
+        {
+          "bleVirtualCommand": 0
+        },
+        {
+          "bleVirtualCommand": 0
+        }
+      ],
+      "bleLineCount": 32,
+      "bleLines": [
+        "t=0.077926s unsupported HCI opcode=0xfc01",
+        "t=0.289926s advertising service=4fafc201-1fb5-459e-8fcc-c5c9c331914b name=\"BLE Server Example\" data=02010611074b9131c3c9c5cc8f9e45b51f01c2af4f051206001200",
+        "t=0.301600s connected handle=0x0001 guest=peripheral",
+        "t=0.307926s unsupported HCI opcode=0x2022",
+        "t=2.101978s service start=0x0001 end=0x0005 uuid=1800",
+        "t=2.101978s service start=0x0006 end=0x000d uuid=1801",
+        "t=2.104926s service start=0x000e end=0xffff uuid=4fafc201-1fb5-459e-8fcc-c5c9c331914b",
+        "t=2.107926s characteristic declaration=0x0002 handle=0x0003 properties=0x02 uuid=2a00",
+        "t=2.107926s characteristic declaration=0x0004 handle=0x0005 properties=0x02 uuid=2a01",
+        "t=2.107926s characteristic declaration=0x0007 handle=0x0008 properties=0x20 uuid=2a05",
+        "t=2.110926s characteristic declaration=0x000a handle=0x000b properties=0x02 uuid=2b3a",
+        "t=2.110926s characteristic declaration=0x000c handle=0x000d properties=0x0a uuid=2b29",
+        "t=2.113926s characteristic declaration=0x000f handle=0x0010 properties=0x0a uuid=beb5483e-36e1-4688-b7f5-ea07361b26a8",
+        "t=2.119926s attribute handle=0x0001 uuid=2800",
+        "t=2.119926s attribute handle=0x0002 uuid=2803",
+        "t=2.119926s attribute handle=0x0003 uuid=2a00",
+        "t=2.119926s attribute handle=0x0004 uuid=2803",
+        "t=2.119926s attribute handle=0x0005 uuid=2a01",
+        "t=2.122926s attribute handle=0x0006 uuid=2800",
+        "t=2.122926s attribute handle=0x0007 uuid=2803",
+        "t=2.122926s attribute handle=0x0008 uuid=2a05",
+        "t=2.122926s attribute handle=0x0009 uuid=2902",
+        "t=2.122926s attribute handle=0x000a uuid=2803",
+        "t=2.125926s attribute handle=0x000b uuid=2b3a",
+        "t=2.125926s attribute handle=0x000c uuid=2803",
+        "t=2.125926s attribute handle=0x000d uuid=2b29",
+        "t=2.125926s attribute handle=0x000e uuid=2800",
+        "t=2.125926s attribute handle=0x000f uuid=2803",
+        "t=2.128926s attribute handle=0x0010 uuid=beb5483e-36e1-4688-b7f5-ea07361b26a8",
+        "t=2.131926s discovery complete",
+        "t=3.907985s read handle=0x0010 value=48656c6c6f20576f726c642073617973204e65696c text=\"Hello World says Neil\"",
+        "t=5.706969s write complete handle=0x0010"
+      ],
+      "bleLinesTail": [
+        "t=2.113926s characteristic declaration=0x000f handle=0x0010 properties=0x0a uuid=beb5483e-36e1-4688-b7f5-ea07361b26a8",
+        "t=2.119926s attribute handle=0x0001 uuid=2800",
+        "t=2.119926s attribute handle=0x0002 uuid=2803",
+        "t=2.119926s attribute handle=0x0003 uuid=2a00",
+        "t=2.119926s attribute handle=0x0004 uuid=2803",
+        "t=2.119926s attribute handle=0x0005 uuid=2a01",
+        "t=2.122926s attribute handle=0x0006 uuid=2800",
+        "t=2.122926s attribute handle=0x0007 uuid=2803",
+        "t=2.122926s attribute handle=0x0008 uuid=2a05",
+        "t=2.122926s attribute handle=0x0009 uuid=2902",
+        "t=2.122926s attribute handle=0x000a uuid=2803",
+        "t=2.125926s attribute handle=0x000b uuid=2b3a",
+        "t=2.125926s attribute handle=0x000c uuid=2803",
+        "t=2.125926s attribute handle=0x000d uuid=2b29",
+        "t=2.125926s attribute handle=0x000e uuid=2800",
+        "t=2.125926s attribute handle=0x000f uuid=2803",
+        "t=2.128926s attribute handle=0x0010 uuid=beb5483e-36e1-4688-b7f5-ea07361b26a8",
+        "t=2.131926s discovery complete",
+        "t=3.907985s read handle=0x0010 value=48656c6c6f20576f726c642073617973204e65696c text=\"Hello World says Neil\"",
+        "t=5.706969s write complete handle=0x0010"
+      ],
+      "serialTail": "t:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\nCharacteristic defined! Now you can read it in your phone!\r\n",
+      "serialBytes": 1024,
+      "pageErrors": []
+    }
+  ],
+  "allGreen": true
+}

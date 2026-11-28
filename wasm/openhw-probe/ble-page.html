@@ -1,0 +1,58 @@
+<!doctype html><html><head><meta charset="utf-8"><title>esp32sim BLE browser proof</title></head><body><p id="status">starting</p><script>
+(() => {
+const ev = window.__evidence = { text: [], bleLines: [], replies: [], stats: [], log: [], status: '', error: null };
+const w = new Worker('/wasm/worker-ble.js', { type: 'module' });
+let cfg = null, elf = null, started = false, sentCreate = false;
+const setStatus = s => { ev.status = s; document.getElementById('status').textContent = s; };
+w.onmessage = async e => {
+  const m = e.data;
+  if (m.log !== undefined) { ev.log.push(m.log); console.log('[worker]', m.log); }
+  if (m.text !== undefined) {
+    let j; try { j = JSON.parse(m.text); } catch { j = null; }
+    if (j && j.t === 'serial') ev.text.push(j.data);
+    else if (j && j.t === 'stat') ev.stats.push({ time: Number(j.time), insns: Number(j.insns) });
+    else if (j && j.t === 'board') ev.board = { name: j.name, chip: j.chip };
+  }
+  if (m.bleLine !== undefined) ev.bleLines.push(m.bleLine);
+  if (m.ble !== undefined || m.bleNearby !== undefined || m.bleScan !== undefined || m.bleCommand !== undefined || m.bleVirtualCommand !== undefined) ev.replies.push(m);
+  if (m.pace !== undefined) ev.pace = m.pace;
+  if (m.ready) {
+    setStatus('ready');
+    if (cfg && !sentCreate) { sentCreate = true; w.postMessage({ op: 'create', board: cfg.board, flash_mb: cfg.flash_mb, psram_mb: cfg.psram_mb, jit: true }); }
+  }
+  if (m.created !== undefined) {
+    setStatus('created=' + m.created);
+    if (!m.created) return;
+    for (let i = 0; i < cfg.files.length; i++) await loadOne(i);
+  }
+  if (m.loaded !== undefined) {
+    if (ev.loaded.length < cfg.files.length) await loadOne(ev.loaded.length);
+    else {
+      const copy = elf.slice(0);
+      w.postMessage({ op: 'ble', enable: 'virtual', elf: copy }, [copy]);
+      w.postMessage({ op: 'ble-nearby', spec: cfg.nearby });
+      w.postMessage({ op: 'start' });
+      started = true;
+      setStatus('started');
+    }
+  }
+  if (m.started !== undefined) setStatus('started=' + m.started);
+  if (m.stopped !== undefined) setStatus('stopped=' + m.stopped);
+};
+w.onerror = e => { ev.error = String(e.message || e); setStatus('error: ' + ev.error); };
+async function loadOne(i) {
+  const [kind, url] = cfg.files[i];
+  const b = await (await fetch(url)).arrayBuffer();
+  (ev.loaded ||= []).push([kind, url]);
+  w.postMessage({ op: 'load', kind, data: b }, [b]);
+}
+window.__start = async (c) => {
+  cfg = c; ev.config = c;
+  elf = await (await fetch(c.elf)).arrayBuffer();
+  const buf = await (await fetch('/wasm/esp32sim-bridge.wasm')).arrayBuffer();
+  w.postMessage({ op: 'init', wasm: buf }, [buf]);
+};
+window.__command = cmd => w.postMessage({ op: 'ble-virtual-command', command: cmd });
+window.__stop = () => w.postMessage({ op: 'stop' });
+})();
+</script></body></html>
