@@ -184,6 +184,15 @@ impl MachineKind {
     pub fn s3_mut(&mut self) -> Option<&mut esp32s3::Machine> {
         match self { Self::S3(m) => Some(m), _ => None }
     }
+    /// Re-run the board's device attachment after a host bridge device was added.
+    pub(super) fn attach_devices(&mut self) {
+        match self {
+            Self::S3(m) => m.bus.attach_board_devices(),
+            Self::C3(m) => m.bus.attach_board_devices(),
+            Self::C6(m) => m.bus.attach_board_devices(),
+            _ => {}
+        }
+    }
 }
 
 impl std::ops::Deref for MachineKind {

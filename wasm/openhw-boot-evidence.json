@@ -1,0 +1,224 @@
+{
+  "hello": {
+    "ok": true,
+    "status": "stopped=0",
+    "error": null,
+    "boardMessage": [
+      {
+        "name": "none",
+        "chip": "esp32s3"
+      }
+    ],
+    "created": true,
+    "started": true,
+    "stopped": 0,
+    "loaded": [
+      [
+        0,
+        true
+      ],
+      [
+        1,
+        true
+      ],
+      [
+        2,
+        true
+      ],
+      [
+        3,
+        true
+      ]
+    ],
+    "helloCount": 2,
+    "helloContext": [
+      "ESP-ROM:esp32s3-20210327\r",
+      "ESP-ROM:esp32s3-20210327\r",
+      "I (7) boot: ESP-IDF v5.5.4 2nd stage bootloader\r",
+      "I (7) boot: ESP-IDF v5.5.4 2nd stage bootloader\r",
+      "I (33) main_task: Calling app_main()\r",
+      "Hello world!\r",
+      "I (33) main_task: Calling app_main()\r",
+      "Hello world!\r"
+    ],
+    "serialBytes": 6420,
+    "statCount": 150,
+    "lastStat": {
+      "time": 3,
+      "insns": 4294733,
+      "gpio_in": "1fffffffffefe"
+    },
+    "maxTime": 3,
+    "maxInsns": 4294733,
+    "paces": [
+      {
+        "behind": 0.00020000000000277397,
+        "resyncs": 0,
+        "speed": 0.9998006578291609,
+        "mips": 3.731614671583763
+      },
+      {
+        "behind": 0.00319999583333356,
+        "resyncs": 0,
+        "speed": 0.9970184895315738,
+        "mips": 0.2816587159610423
+      },
+      {
+        "behind": 0.003499999999994088,
+        "resyncs": 0,
+        "speed": 0.9997001157870244,
+        "mips": 0.2759436225509812
+      }
+    ],
+    "logsTail": [],
+    "consoleErrors": []
+  },
+  "c3-hello": {
+    "ok": true,
+    "status": "started=true",
+    "error": null,
+    "boardMessage": [
+      {
+        "name": "none",
+        "chip": "esp32c3"
+      }
+    ],
+    "created": true,
+    "started": true,
+    "stopped": null,
+    "loaded": [
+      [
+        0,
+        true
+      ],
+      [
+        1,
+        true
+      ],
+      [
+        2,
+        true
+      ],
+      [
+        3,
+        true
+      ]
+    ],
+    "helloCount": 2,
+    "helloContext": [
+      "ESP-ROM:esp32c3-api1-20210207\r",
+      "ESP-ROM:esp32c3-api1-20210207\r",
+      "I (3) boot: ESP-IDF v5.5.4 2nd stage bootloader\r",
+      "I (3) boot: ESP-IDF v5.5.4 2nd stage bootloader\r",
+      "I (28) main_task: Calling app_main()\r",
+      "Hello world!\r",
+      "I (28) main_task: Calling app_main()\r",
+      "Hello world!\r"
+    ],
+    "serialBytes": 6306,
+    "statCount": 150,
+    "lastStat": {
+      "time": 3,
+      "insns": 480001534,
+      "gpio_in": "1ffffffffffff"
+    },
+    "maxTime": 3,
+    "maxInsns": 480001534,
+    "paces": [
+      {
+        "behind": 0.006599999999991269,
+        "resyncs": 0,
+        "speed": 0.9934138309550031,
+        "mips": 158.9462129528005
+      },
+      {
+        "behind": 0.006199999999994134,
+        "resyncs": 0,
+        "speed": 1.0003998800359863,
+        "mips": 160.0639808057578
+      },
+      {
+        "behind": 0.006299999999991087,
+        "resyncs": 0,
+        "speed": 0.9999005173099912,
+        "mips": 159.98408276959856
+      }
+    ],
+    "logsTail": [],
+    "consoleErrors": []
+  },
+  "c6-hello": {
+    "ok": true,
+    "status": "stopped=0",
+    "error": null,
+    "boardMessage": [
+      {
+        "name": "none",
+        "chip": "esp32c6"
+      }
+    ],
+    "created": true,
+    "started": true,
+    "stopped": 0,
+    "loaded": [
+      [
+        0,
+        true
+      ],
+      [
+        1,
+        true
+      ],
+      [
+        2,
+        true
+      ],
+      [
+        3,
+        true
+      ]
+    ],
+    "helloCount": 2,
+    "helloContext": [
+      "ESP-ROM:esp32c6-20220919\r",
+      "ESP-ROM:esp32c6-20220919\r",
+      "II (5) boot: ESP-IDF v5.5.4 2nd stage bootloader\r",
+      " (5) boot: ESP-IDF v5.5.4 2nd stage bootloader\r",
+      "I (33)I (33) main_task: Calling app_main()\r",
+      "Hello world!\r",
+      " main_task: Calling app_main()\r",
+      "Hello world!\r"
+    ],
+    "serialBytes": 6046,
+    "statCount": 150,
+    "lastStat": {
+      "time": 3,
+      "insns": 480003128,
+      "gpio_in": "1ffffffffffff"
+    },
+    "maxTime": 3,
+    "maxInsns": 480003128,
+    "paces": [
+      {
+        "behind": 0.0022999937500059104,
+        "resyncs": 0,
+        "speed": 0.9977082565264987,
+        "mips": 159.6333210442398
+      },
+      {
+        "behind": 0.0033999937500000213,
+        "resyncs": 0,
+        "speed": 0.9989015378470201,
+        "mips": 159.8242460555232
+      },
+      {
+        "behind": 0.0022999937499912446,
+        "resyncs": 0,
+        "speed": 1.0010938743039068,
+        "mips": 160.17501988862512
+      }
+    ],
+    "logsTail": [],
+    "consoleErrors": []
+  }
+}

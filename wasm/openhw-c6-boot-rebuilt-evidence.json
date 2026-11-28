@@ -1,0 +1,58 @@
+{
+  "chip": "c6",
+  "board": "esp32c6",
+  "flash_mb": 4,
+  "psram_mb": 0,
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4",
+  "loads": [
+    [
+      0,
+      "rom.elf",
+      0
+    ],
+    [
+      1,
+      "bootloader.bin",
+      0
+    ],
+    [
+      2,
+      "ptable.bin",
+      0
+    ],
+    [
+      3,
+      "hello_world.bin",
+      0
+    ]
+  ],
+  "cpuHz": 160000000,
+  "slices": 480,
+  "runRc": 0,
+  "emulatedSeconds": 3,
+  "insns": 480000000,
+  "boards": [
+    {
+      "name": "none",
+      "chip": "esp32c6"
+    }
+  ],
+  "statCount": 149,
+  "lastStat": {
+    "time": 2.98,
+    "insns": 476801914
+  },
+  "helloCount": 2,
+  "serialHead": "ESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x16f4\r\nESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x16f4\r\nload:0x4086b910,len:0xed0\r\nload:0x4086e610,len:0x319c\r\nload:0x4086b910,len:0xed0\r\nload:0x4086e610,len:0x319c\r\nentry 0x4086b91entry 0x4086b91a\r\nI (5) boot: ESP-IDF v5.5.4 2nd stage boot",
+  "serialTail": "e/Thread), silicon revision v0.1, 2MB external flash\r\nMinimum Minimum free heap size: 473128 bytes\r\nRestarting in 10 seconds...\r\nfree heap size: 473128 bytes\r\nRestarting in 10 seconds...\r\nRestarting in 9 seconds...\r\nRestarting in 9 seconds...\r\nRestarting in 8 seconds...\r\nRestarting in 8 seconds...\r\n",
+  "checks": {
+    "board": true,
+    "serial": true,
+    "threeSeconds": true,
+    "loads": true,
+    "clean": true
+  },
+  "allGreen": true,
+  "logsTail": []
+}

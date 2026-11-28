@@ -1,0 +1,42 @@
+{
+  "artifact": "wasm/esp32sim-bridge.wasm",
+  "bytes": 4277769,
+  "sha256": "ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4",
+  "exports": [
+    "esp32sim_new_bridge",
+    "esp32sim_bridge_gpio_set",
+    "esp32sim_bridge_gpio_release",
+    "esp32sim_bridge_gpio_get",
+    "esp32sim_bridge_gpio_take",
+    "esp32sim_bridge_i2c_set",
+    "esp32sim_bridge_i2c_take",
+    "esp32sim_bridge_i2c_nack",
+    "esp32sim_bridge_spi_set",
+    "esp32sim_bridge_spi_take",
+    "esp32sim_bridge_pwm_hz",
+    "esp32sim_bridge_pwm_duty",
+    "esp32sim_bridge_adc_set",
+    "esp32sim_bridge_adc_get",
+    "esp32sim_bridge_i2s_pcm"
+  ],
+  "required": [
+    "esp32sim_new_bridge",
+    "esp32sim_bridge_gpio_set",
+    "esp32sim_bridge_gpio_release",
+    "esp32sim_bridge_gpio_get",
+    "esp32sim_bridge_gpio_take",
+    "esp32sim_bridge_i2c_set",
+    "esp32sim_bridge_i2c_take",
+    "esp32sim_bridge_i2c_nack",
+    "esp32sim_bridge_spi_set",
+    "esp32sim_bridge_spi_take",
+    "esp32sim_bridge_pwm_hz",
+    "esp32sim_bridge_pwm_duty",
+    "esp32sim_bridge_adc_set",
+    "esp32sim_bridge_adc_get",
+    "esp32sim_bridge_i2s_pcm"
+  ],
+  "missing": [],
+  "ok": true,
+  "command": "tools/wasm-rustflags.sh + cargo build --release --target wasm32-unknown-unknown -p esp32sim-wasm + wasm-opt -O3 -g; Node WebAssembly.Module.exports"
+}

@@ -9,6 +9,8 @@
 use esp_soc::web::{json_escape, WebServer};
 use esp_soc::{Machine, Soc, SocBus};
 
+mod host_bridge;
+pub use host_bridge::*;
 mod machine;
 #[cfg(any(test, feature = "psram-tests"))]
 pub mod psram_tests;
@@ -47,6 +49,8 @@ fn log(s: &str) {
 
 pub struct Emu {
     m: MachineKind,
+    /// Optional host-controlled devices, installed by `esp32sim_new_bridge` only.
+    pub(crate) bridge: Option<host_bridge::Shared>,
     /// the last drained outbox: (1 text | 2 binary, payload), addressed by index from JS
     out: Vec<(u8, Vec<u8>)>,
     ethernet_out: Vec<Vec<u8>>,
@@ -122,9 +126,37 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> &'a str {
 /// configuration is module-wide, not isolated between simultaneously live emulators.
 #[no_mangle]
 pub unsafe extern "C" fn esp32sim_new(board: *const u8, board_len: usize, flash_mb: u32, psram_mb: u32) -> *mut Emu {
+    // SAFETY: forwards the caller's buffers unchanged to `new_impl`.
+    unsafe { new_impl(board, board_len, flash_mb, psram_mb, false) }
+}
+
+/// Same as `esp32sim_new`, but installs the optional host device bridge on an
+/// S3, C3 or C6 machine (see `host_bridge.rs`). Other chips are refused.
+///
+/// # Safety
+/// The caller must supply a readable board-name buffer for `board_len` bytes
+/// and must not use the returned pointer after `esp32sim_delete`.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_new_bridge(board: *const u8, board_len: usize, flash_mb: u32, psram_mb: u32) -> *mut Emu {
+    // SAFETY: forwards the caller's buffers unchanged to `new_impl`.
+    unsafe { new_impl(board, board_len, flash_mb, psram_mb, true) }
+}
+
+unsafe fn new_impl(board: *const u8, board_len: usize, flash_mb: u32, psram_mb: u32, bridge: bool) -> *mut Emu {
     std::panic::set_hook(Box::new(|info| log(&format!("[emu] panic: {}", info))));
     // SAFETY: The caller provides a readable board-name buffer for this call.
     let board = unsafe { text(board, board_len) }.to_string();
+    let bridge_state = bridge.then(host_bridge::new_state);
+    if bridge {
+        let s3 = ["atech14", "atech", "stopwatch", "m5stack-stopwatch", "waveshare-cam", "waveshare",
+                  "waveshare-lcd4b", "lcd4b", "waveshare-amoled18-v2", "amoled18-v2", "none", "bare"];
+        let c6 = ["esp32c6", "c6", "none", "bare", "waveshare-c6-lcd147", "c6-lcd147", "lcd147",
+                  "xiao-esp32c6", "xiao-c6", "xiao"];
+        if board != "esp32c3" && board != "c3" && !s3.contains(&board.as_str()) && !c6.contains(&board.as_str()) {
+            log("[emu] the host bridge supports only S3, C3 and C6 boards");
+            return std::ptr::null_mut();
+        }
+    }
     let Some(flash_bytes) = mib_bytes(flash_mb.max(1)) else { log("[emu] flash size exceeds the supported memory range"); return std::ptr::null_mut() };
     let Some(psram_bytes) = mib_bytes(psram_mb) else { log("[emu] PSRAM size exceeds the supported memory range"); return std::ptr::null_mut() };
     let c6_board = if matches!(board.as_str(), "esp32c6" | "c6") {
@@ -174,6 +206,10 @@ pub unsafe extern "C" fn esp32sim_new(board: *const u8, board_len: usize, flash_
         let mut m = esp32c3::machine([0x3c, 0x84, 0x27, 0xb6, 0xa7, 0x1c], flash_bytes);
         m.bus.set_flash_size(flash_bytes);
         m.console.mask = 2;                                  // the ROM mirrors its console to UART0 and USB-Serial/JTAG
+        if let Some(state) = &bridge_state {
+            m.bus.board = host_bridge::board(Box::new(esp_soc::NoBoard), state);
+            m.bus.attach_board_devices();                    // attach the host I2C devices on C3 too
+        }
         prepare(&mut m);
         MachineKind::C3(Box::new(m))
     } else if p4 {
@@ -210,6 +246,7 @@ pub unsafe extern "C" fn esp32sim_new(board: *const u8, board_len: usize, flash_
         MachineKind::S31(Box::new(m))
     } else if let Some(b) = c6_board {
         let mut m = esp32c6::machine([0xdc, 0x1e, 0xd5, 0x6e, 0x8c, 0xdc], flash_bytes);
+        let b = if let Some(state) = &bridge_state { host_bridge::board(b, state) } else { b };
         m.bus.board = b;
         m.bus.attach_board_devices();
         m.bus.set_flash_size(flash_bytes);
@@ -219,6 +256,7 @@ pub unsafe extern "C" fn esp32sim_new(board: *const u8, board_len: usize, flash_
     } else {
         let mut m = esp32s3::machine([0x44, 0x1b, 0xf6, 0x75, 0xdc, 0xe0]);
         let Some(b) = esp32s3::board::make_board(&board) else { log(&format!("[emu] unknown board '{}'", board)); return std::ptr::null_mut() };
+        let b = if let Some(state) = &bridge_state { host_bridge::board(b, state) } else { b };
         m.bus.board = b;
         m.bus.attach_board_devices();
         m.bus.set_flash_size(flash_bytes);
@@ -239,6 +277,7 @@ pub unsafe extern "C" fn esp32sim_new(board: *const u8, board_len: usize, flash_
     }
     Box::into_raw(Box::new(Emu {
         m,
+        bridge: bridge_state,
         out: Vec::new(), ethernet_out: Vec::new(), ble_out: String::new(), nat: None, nat_out: Vec::new(), nat_left: Vec::new(), netmon: false,
         booted: false, rom_loaded: false,
         #[cfg(target_arch = "wasm32")]

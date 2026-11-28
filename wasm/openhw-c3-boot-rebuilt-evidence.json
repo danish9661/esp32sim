@@ -1,0 +1,58 @@
+{
+  "chip": "c3",
+  "board": "esp32c3",
+  "flash_mb": 4,
+  "psram_mb": 0,
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4",
+  "loads": [
+    [
+      0,
+      "rom.elf",
+      0
+    ],
+    [
+      1,
+      "bootloader.bin",
+      0
+    ],
+    [
+      2,
+      "ptable.bin",
+      0
+    ],
+    [
+      3,
+      "hello_world.bin",
+      0
+    ]
+  ],
+  "cpuHz": 160000000,
+  "slices": 480,
+  "runRc": 0,
+  "emulatedSeconds": 3,
+  "insns": 480000000,
+  "boards": [
+    {
+      "name": "none",
+      "chip": "esp32c3"
+    }
+  ],
+  "statCount": 150,
+  "lastStat": {
+    "time": 3,
+    "insns": 480000000
+  },
+  "helloCount": 2,
+  "serialHead": "ESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x155c\r\nload:0x403cbf10,len:0xc84\r\nESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x155c\r\nload:0x403cbf10,len:0xc84\r\nload:0x403ce710,len:0x2fa4\r\nload:0x403ce710,len:0x2fa4\r\nentry 0x403cbf1a\r\nI (3) boot: ESP-IDF v5.5.4 2nd stage bootloade",
+  "serialTail": " app_main()\r\nHello world!\r\nThis is esp32c3 chip with 1 CPU core(s), WiFi/BLE, silicon revision v0.4, 2MB external flash\r\nMinimum free heap size: 331296 bytes\r\nRestarting in 10 seconds...\r\nRestarting in 9 seconds...\r\nRestarting in 9 seconds...\r\nRestarting in 8 seconds...\r\nRestarting in 8 seconds...\r\n",
+  "checks": {
+    "board": true,
+    "serial": true,
+    "threeSeconds": true,
+    "loads": true,
+    "clean": true
+  },
+  "allGreen": true,
+  "logsTail": []
+}

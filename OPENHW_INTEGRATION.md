@@ -1,0 +1,315 @@
+# esp32sim as a future OpenHW Studio engine (S3 / C3 / C6)
+
+Status: completed for S3/C3/C6 in this clone only (local branch `md` on upstream
+`62d99b74`, MIT). No changes were made under
+`OpenHW-studio-frontend` and nothing was pushed. Date: 2026-11-28.
+
+## Prior-work check (required by this repo's AGENTS.md)
+
+Searched `docs/experiments.md` by mechanism and aliases before touching S3
+execution/browser work. Related entries: **EX010** (first native board-none S3
+boot, superseded), **EX202** / **EX216** (S3/C3/C6 WASM manifests, host Ethernet
+relay and I2C timing), and the repeated "eight WASM demos pass" checks in
+EX204/EX211/EX262. What is different here: this is **not** a speed, timing-model
+or board-behaviour experiment. It asks whether the *published* unified WASM can
+be driven by a third-party host (OpenHW's runner) for S3/C3/C6, with no source
+change to the boot path, and which host-facing capabilities exist. No prior
+entry covers a host-driven bridge ABI or an OpenHW runner port, so no existing
+experiment is being retried and no existing result is superseded.
+
+## 1. The host-facing contract, layer by layer
+
+### 1.1 Worker messages (`wasm/worker.js`)
+
+Host → worker (`postMessage`):
+
+| `op` | Payload | Effect / reply |
+| --- | --- | --- |
+| `init` | `wasm` ArrayBuffer, optional `frameAck`, `touchTrace` | `WebAssembly.instantiate`; imports `env.host_log` plus `createJitHost` from `web/wasm/jit.mjs`. Replies `{ready:true}`. |
+| `create` | `board`, `flash_mb`, `psram_mb`, optional `jit`, `experiments`, `smoothDisplay`, `imuMotion` | `esp32sim_new` → `esp32sim_set_jit` → `esp32sim_cpu_hz`. Replies `{created:bool}`. |
+| `load` | `kind` (u32) + `data`, or `at` (flash offset) + `data` | `esp32sim_load` / `esp32sim_load_at`. Replies `{loaded, ok}`. |
+| `stub`, `wifi`, `wifi-nearby` | `spec` text | `esp32sim_stub_spec` / `esp32sim_wifi` / `esp32sim_wifi_nearby`. |
+| `start` | `appDirect` | Applies timing experiments, `esp32sim_boot`, starts the wall-clock loop. Replies `{started}`. |
+| `stop` | — | Stops the loop, replies `{stopped:0}`. |
+| `text` | `data` JSON string | `esp32sim_in_text` → the machine's WebSocket-protocol dispatcher. |
+| `bin` | `data` ArrayBuffer | `esp32sim_in_bin` (camera picture, ≤8 MiB). |
+| `frame-ack` | — | Display backpressure credit. |
+| `net-create`, `net-load`, `net-stub`, `net-start` | network manifest fields | `esp32sim_net_*` (a network of motes, not used in this spike). |
+
+Worker → host: `{text}` (JSON from the emulator), `{bin}` (ArrayBuffer: type 1
+TFT, 2 audio, 4 camera preview, 5 WiFi frames), `{log}`, `{ready}`, `{created}`,
+`{loaded}`, `{started}`, `{stopped}`, `{pace:{behind,resyncs,speed,mips}}`,
+`{netText}`, `{netStat}`, `{touchTrace}`.
+
+### 1.2 Page glue (`web/emu.js`, `EmuLink`)
+
+`EmuLink.connect(handler, status)` fetches the WASM, sends `init`, and returns
+`send(data, timing)`. A string goes to `op:'text'`; binary goes to `op:'bin'`
+with transfer. `boot(cfg, files)` issues `create` → `load` → `stub` → `wifi` →
+`start`; `KINDS` is `rom:0, bootloader:1, ptable:2, app:3, elf:4, flash:5,
+script:6, picture:7`, plus `+0x100` for the P4 co-processor. A manifest
+(`wasm/fw/<name>.json`) supplies `board`, `flash_mb`, `psram_mb`, `files`,
+`flash_at`, `wifi`, `wifi_nearby`, `stubs`, `app_direct`, `imu_motion`, `nodes`.
+
+### 1.3 Rust sink and dispatcher
+
+`esp-soc/src/web.rs`: `WebServer::queued()` has no sockets; `send_text` /
+`send_binary` fill `outbox`; `push_incoming` / `push_incoming_bin` accept host
+input; `poll_incoming*` drain it; `take_outbox` drains output. `wasm/src/lib.rs`
+wraps exactly these in `esp32sim_out_take/_kind/_ptr/_len` and
+`esp32sim_in_text/_in_bin`.
+
+`esp-soc/src/machine/web.rs::web_poll_input()` parses the JSON and calls the
+SoC bus. `docs/web-ui.md` is the protocol reference.
+
+## 2. Capability matrix
+
+"Reachable" means a stock host page/runner can do it with the published WASM
+and no clone source change. "Source change" names what is missing.
+
+| Capability | Reachable? | Exact op / export / Rust contract | Missing / needed |
+| --- | --- | --- | --- |
+| Boot firmware | Yes | `create` + `load` kinds 0–7 + `start`; `esp32sim_boot(emu, app_direct)`; `Machine::boot_rom/boot_app` | — |
+| UART console in | Yes | `text` `{"t":"serial","line":…,"src":"usb|uart0|uart1"}`, `{"t":"key","data":…}`, `{"t":"bytes","hex":…}`; `SocBus::serial_input`, `SocBus::uart_input` | — |
+| UART console out | Yes | `{"t":"serial","src","data"}`; `SocBus::console_take` → `WebServer::send_text`; worker `{text}` | — |
+| GPIO input drive | Yes | `text` `{"t":"btn","pin":N,"v":0\|1}` (active-**low**: `v=1` drives 0); `{"t":"gpio","pin":N,"level":"1"}` (direct); `{"t":"strap","v":…}` for ROM straps; `SocBus::gpio_set_input` + `irq_dirty` | `gpio` was documented but absent from the dispatcher; fixed in this clone (see §4). |
+| GPIO output observation | **No** (raw level) | `{"t":"stat",…,"gpio_in":"%x"}` is the *input* mask only. Board outputs appear as `ring`, `grid`, type-1 TFT frames and type-2 audio. Rust: `SocBus::gpio_state(pin) -> GpioState{output, output_enable, pull_up, pull_down}`, `observe_gpio`, `take_gpio_events`; `BoardModel::gpio_output_at/gpio_changes` | No WASM export or worker message. Added `esp32sim_bridge_gpio_get` and `esp32sim_bridge_gpio_take` here. |
+| I2C device / host reply | **No** | Rust: `BoardModel::i2c_devices() -> Vec<(bus, addr, Box<dyn I2cDevice>)>`; `I2cDevice::{start_address,start,write,read,stop,pins}` in `esp-periph/src/i2c.rs`; `I2c::attach/detach/clear_devices` | No JS op to attach a device or supply read bytes. Added pre-boot `esp32sim_bridge_i2c_set/take`. |
+| SPI device / host reply | **No** | Rust: `BoardModel::{spi_tx,spi_transfer,spi_transfer_pins,uses_spi_pins}`, `SpiPins`, `GpSpi` hosts 2/3 | No JS op. Added `esp32sim_bridge_spi_set/take` (fixed MISO per host). |
+| One-wire devices | **No** | Only RMT bit streams (`BoardModel::rmt_frame(pin, bits)`) and GPIO edges (`gpio_output_at`, `uses_gpio_waveform`); e.g. WS2812 is a board model, not a generic one-wire bus | A new board/device model is required for any new one-wire peripheral; no bus protocol message exists. |
+| PWM observation | **No** | Rust: `SocBus::pwm_output(pin) -> Option<(f64,u32)>`; LEDC/MCPWM register models documented in `docs/peripherals.md`; `BoardModel::camera_frame_with_clock` uses the same clock closure | No export/message. Could add one `esp32sim_pwm` export in the pattern of §4. |
+| ADC input | **No** | Rust: `SocBus::analog_set(pin, AnalogSource)`, `adc_set_raw(pin, raw)`, `adc_observation(pin)` | No export/message; would need new ABI (and a JS waveform source). |
+| I2S host PCM | **No** (out yes) | Out: type-2 audio from `SocBus::audio()`. In: `SocBus::i2s_input(port)`, `attach_pcm_sources`, `PcmSources` (CLI `--i2s-tone` / scripts) | No JS op to push PCM; new ABI needed. |
+| Camera | Yes (RGBA) | `bin` `[3, w u16le, h u16le, RGBA…]` → `WebServer::push_incoming_bin` → `BoardModel::set_camera_picture`; out: type-4 preview; errors `{"t":"camera-error"}` | Baseline JPEG is a Rust-only path (`BoardModel::set_camera_jpeg`). |
+| Touch / buttons / knob | Yes | `{"t":"touch","x","y","down"}`, `{"t":"btn",…}`, `{"t":"knob","d":±n}`, `{"t":"knobpress","v"}`; `SocBus::touch_input`, `BoardModel::touch/touch_at/named_pin/encoder` | — |
+| Reset / boot straps | Yes | `{"t":"reset"}`, `{"t":"strap","v":…}` | — |
+| WiFi / Ethernet / NAT / BLE | Partly | `create` → `wifi`/`wifi-nearby`; `esp32sim_netmon`, `esp32sim_ethernet_relay/take/receive`, `esp32sim_nat_relay/take/event`, `esp32sim_ble_*`; see `docs/wasm.md` | No worker ops for the relay/NAT/BLE exports yet; a custom host can call the WASM ABI directly. Out of scope for the minimal bridge. |
+| Cycle-controlled stepping | **Yes, via ABI** | `esp32sim_run(emu, cycles:u32, unix_ms:f64)` runs exactly `cycles` more emulated cycles; `esp32sim_cycles`, `esp32sim_insns`; `MachineApi::run_slice` sets `max_cycles = bus.cycles() + cycles`. `tools/wasm-test.mjs` drives 2 M-cycle slices. Worker `loop()` is deliberately wall-paced, not cycle-paced. | No worker `step` op; a deterministic runner must instantiate the WASM itself (as `wasm-test.mjs` does) rather than use `worker.js`. No source change needed for the ABI. |
+| Scheduling quantum / pacing | Yes | `create.experiments=[["esp32sim_set_quantum",N]]` (64–4096, multiple of 64, pre-boot; default 256 on wasm32, 64 native); `esp32sim_set_approximate_jit_timing(cpi,quantum)` via `experiments.mjs`; worker `pacing.mjs` caps slices at 2 M cycles, yields after 8 ms when interactive / 25 ms otherwise, resyncs when >0.5 s behind | Deterministic hosts should bypass worker pacing. |
+
+## 3. Board names for the three target chips
+
+From `esp32s3::board::make_board`, `esp32c6::board::make_board` and the
+selection logic at the top of `wasm/src/lib.rs::esp32sim_new`:
+
+- **ESP32-S3**: `atech14`/`atech`, `stopwatch`/`m5stack-stopwatch`,
+  `waveshare-cam`/`waveshare`, `waveshare-lcd4b`/`lcd4b`,
+  `waveshare-amoled18-v2`/`amoled18-v2`, bare module `none`/`bare`.
+  There is **no** board literally named `esp32s3`: use `none` for a bare S3.
+- **ESP32-C3**: `esp32c3`/`c3` only. The C3 has no `make_board`; it is a
+  console-only machine with `esp_soc::NoBoard`. Any other board name will not
+  select the C3.
+- **ESP32-C6**: `esp32c6`/`c6` (bare C6, special-cased),
+  `waveshare-c6-lcd147`/`c6-lcd147`/`lcd147`, `xiao-esp32c6`/`xiao-c6`/`xiao`.
+  **Gotcha:** `none`/`bare` selects the bare **S3**, not the C6.
+
+Mask ROM files used by the public hello manifests: `esp32s3_rev0_rom.elf`,
+`esp32c3_rev3_rom.elf`, `esp32c6_rev0_rom.elf`. Flash/PSRAM: S3 8/2, C3 4/0,
+C6 4/0 (as in `web/wasm/fw/*.json`).
+
+## 4. Source changes made in this clone (minimal bridge)
+
+Four Rust files changed; no per-chip crate or `esp-soc` bus/trait was modified
+except the four-line web input dispatcher addition. All new ABI symbols are
+additive: `esp32sim_new` still creates exactly the old machine, with no bridge
+allocated. The rebuilt artifact carrying them is
+`wasm/esp32sim-bridge.wasm` (see §7 for hash and export inspection).
+
+1. **`wasm/src/host_bridge.rs` (new)** — a `BridgeBoard` decorator around
+   `Box<dyn BoardModel>` that forwards every `BoardModel` callback and overrides
+   only `gpio_changes`, `gpio_output_at`, `i2c_devices`, `spi_tx`,
+   `spi_transfer` and `spi_transfer_pins`. Shared state is an
+   `Arc<Mutex<BridgeState>>`: 1024-entry GPIO edge ring, per `(bus,addr)` I2C
+   read queue + captured writes + NACK flag, and per GP-SPI host (2/3) MISO
+   queue with a per-transfer cursor + captured MOSI (caps 8192 bytes). Exports:
+
+   | Export | Contract |
+   | --- | --- |
+   | `esp32sim_new_bridge(...)` | Like `esp32sim_new`, with the board decorator installed on S3/C3/C6. |
+   | `esp32sim_bridge_gpio_set(e,pin,level)` | Direct, non-inverted drive; sets `irq_dirty`. 0/1. |
+   | `esp32sim_bridge_gpio_release(e,pin)` | Releases host drive so pad pulls resolve again. 0/1. |
+   | `esp32sim_bridge_gpio_get(e,pin)` | Bitmask: 1 input level, 2 output latch, 4 output enable, 8 pull-up, 16 pull-down; `-1` for unsupported pins. |
+   | `esp32sim_bridge_gpio_take(e,ptr,cap)` | Drains output edges, 16 bytes each: `u64le cycle, u8 pin, u8 level, 6 reserved`. Edges seen through `gpio_changes` (no timestamp) carry cycle 0; edges from `gpio_output_at` carry the bus cycle. |
+   | `esp32sim_bridge_i2c_set(e,bus,addr,ptr,len)` | Bytes returned to guest I2C reads in order (0xff when exhausted). Refreshes the bus device list when the machine has not booted, so a new address works before `start`. |
+   | `esp32sim_bridge_i2c_take(e,bus,addr,ptr,cap)` | Drains bytes the guest wrote to that device. |
+   | `esp32sim_bridge_i2c_nack(e,bus,addr,nack)` | Selects ACK/NACK for address and data bytes. |
+   | `esp32sim_bridge_spi_set(e,host,ptr,len)` | Scripted MISO bytes for GP-SPI host 2 or 3, consumed one transfer at a time, padded with 0xff, cursor reset here. |
+   | `esp32sim_bridge_spi_take(e,host,ptr,cap)` | Drains MOSI bytes from that host. |
+   | `esp32sim_bridge_pwm_hz(e,pin)` / `esp32sim_bridge_pwm_duty(e,pin)` | Routed LEDC/MCPWM snapshot from `SocBus::pwm_output`; -1 / `u32::MAX` when none. |
+   | `esp32sim_bridge_adc_set(e,pin,raw)` / `esp32sim_bridge_adc_get(e,pin)` | Post-attenuation 12-bit ADC input and `(generation<<16)|raw` observation. |
+   | `esp32sim_bridge_i2s_pcm(e,port,ptr,len)` | Pushes stereo i16le frames to `SocBus::i2s_input`. |
+
+2. **`wasm/src/lib.rs`** — `mod host_bridge`, an `Emu.bridge` field, a private
+   `new_impl(..., bridge: bool)`, and `esp32sim_new_bridge`, which installs the
+   decorator for S3/C3/C6 (other chips are refused with a `host_log` message and
+   a null handle). C3 gets `attach_board_devices()` in bridge mode; S3/C6 keep
+   their existing call.
+
+3. **`wasm/src/machine.rs`** — `MachineKind::attach_devices()`, used by
+   `esp32sim_bridge_i2c_set` to refresh the concrete S3/C3/C6 bus device list
+   after a new host address is configured. This was the root cause of the first
+   I2C iteration failure: `attach_board_devices` runs at `create`, before a host
+   can call `i2c_set`.
+
+4. **`esp-soc/src/machine/web.rs` (+4 lines)** — implements the `gpio` text
+   message already listed in `docs/web-ui.md:70` but missing from the
+   dispatcher. It drives pin/level directly (unlike the active-low `btn` op).
+
+Remaining limitations: no generic one-wire bus model exists to bridge (only
+RMT/GPIO waveforms), there is no worker `step` op, and chips other than
+S3/C3/C6 are refused. I2C replies are scripted per read and MOSI writes are
+captured, but replies are not keyed by the written register address; SPI replies
+are a sequential byte stream per host, not keyed by CS/pins. I2C NACK is a
+simple flag, not a per-byte script. The decorator owns no device timing —
+replies arrive through the existing board callbacks at the bus's device ticks.
+
+## 5. Build and test checks (actually run)
+
+Toolchain present: rustc / cargo **1.99.1**; target `wasm32-unknown-unknown`
+installed.
+
+- `cargo check -p esp32sim-wasm` — **pass**.
+- `cargo clippy --workspace --all-targets -- -D warnings` — **fails before
+  reaching the new code** on a pre-existing upstream lint in
+  `esp32s31/src/soc.rs:410` (`clippy::needless_range_loop`). That file is not
+  modified by this spike (clean in `git diff`). Re-running the same lint with
+  `-A clippy::needless_range_loop` is used below to check our changes.
+- `cargo clippy -p esp32sim-wasm -p esp-soc --all-targets -- -D warnings -A clippy::needless_range_loop` — result recorded in §7.
+- `cargo clippy --release --target wasm32-unknown-unknown -p esp32sim-wasm --features jit-tests -- -D warnings` — also stops on the same pre-existing S31 lint; no result is claimed from it beyond that.
+- `ESP32SIM_ROM_DIR=/tmp/opencode/esp32sim-probe/fw cargo test --workspace -- --include-ignored --skip external_` — result in §7.
+- `cargo build --release --target wasm32-unknown-unknown -p esp32sim-wasm` plus a Node `WebAssembly.Module.exports` check — result in §7.
+
+## 6. Boot proof of the prebuilt unified WASM (S3, C3, C6)
+
+Artifact: `wasm/esp32sim.wasm`, 4,868,280 bytes,
+SHA-256 `82a557c94d8bd7d0ece4c846f6f6a6cbd77349e43bedbaed35071c2d687149e9`
+(md5 `0b72c36ac59be5c3d42ea413905e124c`, per `wasm/PREBUILT.md`). This is the
+single published module containing all chips; the chip is chosen by `board` at
+`create` time.
+
+Harness (kept **outside** both repos, in `/tmp/opencode/esp32sim-probe/`):
+- `index.html` drives `wasm/worker.js` directly: `init` → `create` → four
+  `load`s → `start`; records every `{text}`, `{pace}`, `{log}` and status
+  message in `window.__evidence`.
+- `drive.cjs` loads it with Playwright from
+  `/home/danish1075/Documents/simulator/OpenHW-studio-frontend/node_modules/playwright`
+  (Chromium, headless), waits until serial output contains `Hello world!` **and**
+  the machine's `stat.time` reaches 3.00 emulated seconds, then sends `stop`.
+- Static server: `python3 -m http.server 8791 --bind 127.0.0.1` serving that
+  temp directory. `jit.mjs` and `pacing.mjs` plus the firmware images were
+  downloaded from `https://mikroverk.github.io/esp32sim/wasm/` into the temp
+  directory; nothing was written into the frontend repo.
+- Manifests: `hello.json`, `c3-hello.json`, `c6-hello.json` from that site;
+  images: `esp32s3_rev0_rom.elf`, `esp32c3_rev3_rom.elf`,
+  `esp32c6_rev0_rom.elf`, and each chip's public `*-bootloader.bin`,
+  `*-ptable.bin`, `*-hello_world.bin`. Result JSON:
+  `/tmp/opencode/esp32sim-probe/boot-evidence.json`, copied for retention to
+  `wasm/openhw-boot-evidence.json` in this clone (SHA-256
+  `a4061cd54d2c93e224252a91a4df4d70a5123519b9a7b7fc0841844d58c76bc0`).
+  The proof was re-run after a harness interruption; the numbers below are from
+  the final clean run.
+
+Results (all three loads returned `ok:true`, `{board}` announced the expected
+chip, no console errors, no emulator log errors):
+
+| Manifest / board | Serial evidence | Time and instruction evidence | Worker pace |
+| --- | --- | --- | --- |
+| `hello`, board `none` → `{"chip":"esp32s3"}` | ESP-ROM `esp32s3-20210327`, `I (33) main_task: Calling app_main()`, `Hello world!` twice (boot + `esp_restart`) | 150 `stat` messages; final `time=3.00 s`, `insns=4,294,733` (≈1.43 Minsn/s average; the hello app mostly idles) | last `mips=0.276`, `speed=0.9997` emulated s / wall s, `resyncs=0` |
+| `c3-hello`, board `esp32c3` → `{"chip":"esp32c3"}` | ESP-ROM `esp32c3-api1-20210207`, ESP-IDF v5.5.4 2nd-stage bootloader, `I (28) main_task: Calling app_main()`, `Hello world!` twice | final `time=3.00 s`, `insns=480,001,534` (≈160.0 Minsn/s average) | last `mips=159.98`, `speed=0.9999`, `resyncs=0` |
+| `c6-hello`, board `esp32c6` → `{"chip":"esp32c6"}` | ESP-ROM `esp32c6-20220919`, ESP-IDF v5.5.4 2nd-stage bootloader, `Hello world!` twice | final `time=3.00 s`, `insns=480,003,128` (≈160.0 Minsn/s average) | last `mips=160.18`, `speed=1.0011`, `resyncs=0` |
+
+The `speed` values are the worker's own emulated-seconds-per-wall-second
+telemetry, not a controlled benchmark; an earlier run showed C3 pacing windows
+between 0.890 and 1.089. No source was changed for this proof. Some console
+lines appear twice/interleaved because the ROM mirrors its console to UART0 and
+USB-Serial/JTAG and the page merges both sources. The first harness attempt used
+string load kinds and produced `invalid header` loops; the harness was corrected
+to numeric kinds (`rom:0, bootloader:1, ptable:2, app:3`) and the clean run above
+is the one reported.
+
+## 7. Check results
+
+- `cargo check -p esp32sim-wasm`: pass.
+- `cargo clippy -p esp32sim-wasm -p esp-soc --all-targets -- -D warnings -A clippy::needless_range_loop`: **pass (exit 0)**. The `-A` is only for the pre-existing upstream `esp32s31/src/soc.rs:410` lint that blocks the unmodified workspace-wide Clippy command (`cargo clippy --workspace --all-targets -- -D warnings` fails there before reaching this spike's code). `esp32s31/src/soc.rs` is not modified here.
+- The wasm32 Clippy command from CI also stops at that same pre-existing S31 lint; no independent result is claimed from it.
+- `ESP32SIM_ROM_DIR=/tmp/opencode/esp32sim-probe/fw cargo test -p esp32sim-wasm -p esp-soc -- --include-ignored --skip external_`: **all green** (254 + 18 + 7 + 13 + 1 + 5 + 14 + 7 + 5 tests, 0 failed). The first attempt failed one S31 ABI test solely because `esp32s31_rev0_rom.elf` was missing from the temp ROM directory; it was downloaded from the Pages site and the rerun passed. Nothing was changed to make that test pass.
+- Rebuild command: `. ./tools/wasm-rustflags.sh && cargo build --release --target wasm32-unknown-unknown -p esp32sim-wasm && cp target/wasm32-unknown-unknown/release/esp32sim_wasm.wasm wasm/esp32sim-bridge.wasm && wasm-opt -O3 -g -o wasm/esp32sim-bridge.wasm wasm/esp32sim-bridge.wasm` — pass.
+- Rebuilt artifact: `wasm/esp32sim-bridge.wasm`, 4,277,769 bytes, SHA-256 `ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4`. Node `WebAssembly.Module.exports` confirms all 15 bridge exports are present (`wasm/openhw-bridge-exports.json`, `missing: []`): `esp32sim_new_bridge`, the six GPIO exports, three I2C (`set/take/nack`), two SPI (`set/take`), two PWM (`hz/duty`), two ADC (`set/get`) and one I2S (`pcm`). `esp32sim_new` is unchanged and still boots all three chips (§9).
+- The original pre-built `wasm/esp32sim.wasm` has **none** of these exports; it remains the untouched published artifact used for the historical worker boot proof in §6.
+
+## 8. Verdict and estimated port size
+
+**Feasible.** The published single WASM boots unmodified IDF `hello_world` on
+S3, C3 and C6 at roughly real time with correct chip identity, console and
+instruction counters. A future OpenHW runner can reuse the manager-side
+protocol (create/load/start/stop, serial in/out, touch, camera RGBA) with no
+upstream change. The genuinely missing pieces for a runner that models external
+devices are host-controlled I2C/SPI replies and raw GPIO output reads; this
+clone now exposes a minimal additive ABI for exactly those, but it requires a
+WASM rebuild and a runner-side wrapper rather than a change to `worker.js`.
+
+Rough port size (engineering estimate, not measured):
+
+| Piece | Estimate |
+| --- | --- |
+| Runner adapter for boot, images, serial, GPIO/touch/camera via the stock ABI | 150–250 lines of TypeScript |
+| Deterministic cycle stepping through the raw WASM ABI (bypassing `worker.js` pacing) | ~50 lines + the existing `createJitHost`/`host_log` imports |
+| Runner-side device bridge over the new exports (I2C/SPI/GPIO; reply queues, edge decode) | 100–150 lines TS; Rust change here 343 new lines + 39 lines in `lib.rs` + 4 lines in `esp-soc` |
+| Full parity with today's patched `esp32-emu` (board panels, WiFi/NAT, BLE, audio, camera JPEG, PWM/ADC/I2S) | Multi-week separate effort; not required to evaluate S3/C3/C6 |
+
+Recommendation: evaluate the stock WASM first with the runner-side adapter; only
+rebuild with this bridge if the evaluation needs host-driven I2C/SPI devices.
+Do not merge this clone's source changes upstream without review: the board
+decorator forwards ~45 `BoardModel` methods and needs per-device timing tests.
+
+## 9. Completion table (S3 / C3 / C6)
+
+All rows below are checked in the evidence JSON files named in the table. The
+rebuilt WASM SHA-256 `ab1258af…` is the artifact for every row; all 15 exports
+are present (`wasm/openhw-bridge-exports.json`). Boot uses stock `esp32sim_new`;
+bus proofs use `esp32sim_new_bridge`.
+
+| Chip | Exports present | Boot proof (rebuilt module) | GPIO proof | I2C proof | SPI proof | Remaining gaps |
+| --- | --- | --- | --- | --- | --- | --- |
+| ESP32-S3 (`none`) | 15/15 | `openhw-s3-boot-rebuilt-evidence.json`: board `esp32s3`, `Hello world!` ×2, 3.00 s, 4,294,604 insns, 149 `stat`, all checks green | `openhw-s3-bridge-evidence.json`: guest prints `GPIO4=1` after host `gpio_set(4,1)`; `gpio_get(4)&1=1`; 4 captured GPIO5 edges (both levels) | guest prints `I2C=DEADBEEF` after host reply `DE AD BE EF` at bus 0 / 0x42; captured write `10` (register pointer) | guest prints `SPI=11223344` after host MISO `11 22 33 44`; captured MOSI `9abcdef0` | No generic one-wire bus; SPI replies not keyed by CS/pins; no worker `step` op |
+| ESP32-C3 (`esp32c3`) | 15/15 | `openhw-c3-boot-rebuilt-evidence.json`: board `esp32c3`, `Hello world!` ×2, 3.00 s, 480,000,000 insns, 150 `stat`, all checks green | same: `GPIO4=1`, `gpio_get&1=1`, 4 GPIO5 edges | same: `I2C=DEADBEEF`, captured write `10` | same: `SPI=11223344`, MOSI `9abcdef0` | C3 has no `make_board` (console-only); same generic gaps |
+| ESP32-C6 (`esp32c6`) | 15/15 | `openhw-c6-boot-rebuilt-evidence.json`: board `esp32c6`, `Hello world!` ×2, 3.00 s, 480,000,000 insns, 149 `stat`, all checks green | same: `GPIO4=1`, `gpio_get&1=1`, 4 GPIO5 edges | same: `I2C=DEADBEEF`, captured write `10` | same: `SPI=11223344`, MOSI `9abcdef0` | Same generic gaps |
+
+Guest firmware: a single Arduino sketch (`wasm/openhw-probe/bridge_probe.ino`)
+compiled with `arduino-cli` 1.5.1 and esp32 core 3.3.10 for FQBNs
+`esp32:esp32:esp32s3`, `esp32:esp32:esp32c3`, `esp32:esp32:esp32c6`; its app,
+bootloader and partition-table binaries are retained under
+`wasm/openhw-probe/fw/{s3,c3,c6}/`. It prints `BRIDGE-START`, drives GPIO5 high
+then low, polls GPIO4, writes `0x10` and reads four bytes from I2C 0x42, clocks
+four MOSI bytes out of GP-SPI2 and prints the four MISO bytes, then prints
+`BRIDGE-DONE`. Harnesses: `wasm/openhw-probe/boot-proof.mjs` and
+`wasm/openhw-probe/bridge-proof.mjs` drive the WASM ABI directly with the
+existing `web/wasm/jit.mjs` host imports.
+
+### Iterations and root causes fixed (all three chips re-run after each fix)
+
+1. First S3 bridge run: `board`, boot, GPIO input and `BRIDGE-DONE` passed, but
+   `I2C=`, `SPI=11111111` and four bogus `pin=0,level=0` edges. Cause: the
+   harness passed a JS `ArrayBuffer.byteOffset` as a WASM pointer, so capture
+   wrote to WASM address 0 and the JS buffers stayed zero. Fixed by allocating
+   output buffers with `esp32sim_alloc` and copying out with `memory.slice`.
+2. I2C root cause: `attach_board_devices()` ran during `esp32sim_new_bridge`,
+   before the host could call `esp32sim_bridge_i2c_set`, so no device at 0x42
+   existed. Added `MachineKind::attach_devices()` and call it from `i2c_set`
+   while `!booted`; the guest then read `DE AD BE EF` and the host captured
+   the `10` register-pointer write.
+3. SPI root cause: the bridge returned the same reply slice from index 0 for
+   every transfer, so four `SPI.transfer()` calls each got `0x11`. Added a
+   per-transaction cursor to `SpiSlot`, reset by `spi_set`; the guest then read
+   `11 22 33 44`.
+4. Added the remaining small bridges named in the request: I2C NACK flag,
+   PWM hz/duty snapshots, ADC raw set/observation and stereo I2S PCM push.
+   Clippy flagged two style issues in the I2S addition (`manual_is_multiple_of`,
+   `chunks_exact`); both were fixed, and clippy/tests/rebuild/all six proofs were
+   re-run with the final artifact.
+
+No disabled or failing check remains for these three chips. The only intentionally
+unmodelled item from the requested list is a **generic one-wire bus**: the
+emulator has RMT/GPIO waveform callbacks and board-specific one-wire-like
+devices, but no one-wire transaction model for a host device to attach to.
+Adding one would be a new peripheral model, not a bridge export.
