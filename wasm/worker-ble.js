@@ -17,6 +17,9 @@ function put(bytes) { const p = wasm.esp32sim_alloc(bytes.length); mem().set(byt
 function withBytes(bytes, f) { const p = put(bytes); try { return f(p, bytes.length); } finally { wasm.esp32sim_free(p, bytes.length); } }
 const blockJit = createJitHost(() => wasm);
 let experiments = [], setupError = null, smoothDisplay = false, imuMotion = 0, bleMode = '';
+// Optional binary WebSocket H4 relay, the browser counterpart of `--ble-hci tcp:PORT`.
+// One binary message is one complete H4 packet in either direction. Off by default.
+let bleRelay = null;
 let frameAck = false, framesInFlight = 0, pendingFrame = null;
 const imports = { env: { ...blockJit.imports, host_log: (p, n) => postMessage({ log: dec.decode(mem().subarray(p, p + n)) }) } };
 
@@ -54,6 +57,7 @@ function drain() {
       const p = wasm.esp32sim_ble_hci_ptr(emu, i), len = wasm.esp32sim_ble_hci_len(emu, i);
       const buf = new ArrayBuffer(len);
       new Uint8Array(buf).set(mem().subarray(p, p + len));
+      if (bleRelay && bleRelay.readyState === 1) bleRelay.send(buf);
       postMessage({ bleHciTx: buf }, [buf]);
     }
   }
@@ -149,6 +153,7 @@ onmessage = async (ev) => {
       pacing = createPacing();
       pendingInputTrace = [];
       bleMode = '';
+      if (bleRelay) { bleRelay.close(); bleRelay = null; }
       if (emu) { wasm.esp32sim_delete(emu); emu = 0; }
       emu = withBytes(enc.encode(m.board), (p, n) => wasm.esp32sim_new(p, n, m.flash_mb | 0, m.psram_mb | 0));
       if (emu !== 0) wasm.esp32sim_set_jit(emu, m.jit === false ? 0 : 1);
@@ -237,6 +242,25 @@ onmessage = async (ev) => {
     else if (m.op === 'ble-hci-rx') {
       const rc = withBytes(new Uint8Array(m.data), (p, n) => wasm.esp32sim_ble_hci_rx_push(emu, p, n));
       postMessage({ bleHciRx: rc });
+    }
+    else if (m.op === 'ble-hci-relay') {
+      // `url` is a ws:// or wss:// server that speaks one H4 packet per binary
+      // message, e.g. a page-side Bumble controller bridge. Empty url disconnects.
+      if (bleRelay) { bleRelay.close(); bleRelay = null; }
+      if (m.url) {
+        const ws = new WebSocket(m.url);
+        ws.binaryType = 'arraybuffer';
+        bleRelay = ws;
+        ws.onopen = () => postMessage({ bleHciRelay: 'open' });
+        ws.onclose = () => { if (bleRelay === ws) bleRelay = null; postMessage({ bleHciRelay: 'closed' }); };
+        ws.onerror = () => postMessage({ bleHciRelay: 'error' });
+        ws.onmessage = (e) => {
+          if (e.data instanceof ArrayBuffer) {
+            const rc = withBytes(new Uint8Array(e.data), (p, n) => wasm.esp32sim_ble_hci_rx_push(emu, p, n));
+            postMessage({ bleHciRx: rc });
+          }
+        };
+      } else postMessage({ bleHciRelay: 'closed' });
     }
   } catch (err) { postMessage({ log: '[worker] ' + (err && err.stack || err) }); running = false; if (m.op === 'start' || m.op === 'net-start') postMessage({ started: false, error: err.message || String(err) }); else postMessage({ stopped: 1 }); }
 };

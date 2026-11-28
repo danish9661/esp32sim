@@ -8,7 +8,7 @@
     "ptable.bin": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1",
     "app.bin": "afac73a445044111a4b14136d9059e0b3faa52ce0ed8548b31dc71898fc9206d"
   },
-  "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
   "ap": "ssid=esp32sim,psk=esp32sim-pass",
   "natRelay": "flags=3 (NAT on, host DNS), HTTP 200 from 127.0.0.1:8099",
   "component": {
@@ -25,11 +25,11 @@
     },
     "runRc": 0,
     "slices": 309,
-    "wallMs": 792.908824,
+    "wallMs": 1530.670659,
     "emulatedSeconds": 1.93125,
     "insns": 309000000,
-    "mips": 389.70432746754244,
-    "ratio": 2.4356520466721405,
+    "mips": 201.87229576992894,
+    "ratio": 1.2617018485620557,
     "netFrames": 20,
     "nat": {
       "resolve": 1,
@@ -122,11 +122,11 @@
       },
       "runRc": 0,
       "slices": 480,
-      "wallMs": 900.364545,
+      "wallMs": 1704.474364,
       "emulatedSeconds": 3,
       "insns": 480000000,
-      "mips": 533.1173941328398,
-      "ratio": 3.331983713330249,
+      "mips": 281.61174502710213,
+      "ratio": 1.7600734064193881,
       "netFrames": 25,
       "nat": {
         "resolve": 1,
@@ -225,13 +225,13 @@
         "relayRc": 0
       },
       "runRc": 0,
-      "slices": 2615,
-      "wallMs": 3000.051209,
-      "emulatedSeconds": 16.34375,
-      "insns": 2615000000,
-      "mips": 871.6517878611984,
-      "ratio": 5.447823674132491,
-      "netFrames": 28,
+      "slices": 787,
+      "wallMs": 3000.186153,
+      "emulatedSeconds": 4.91875,
+      "insns": 787000000,
+      "mips": 262.317056297673,
+      "ratio": 1.6394816018604563,
+      "netFrames": 27,
       "nat": {
         "resolve": 1,
         "resolved": 1,
@@ -298,10 +298,10 @@
           "data": ""
         }
       ],
-      "statCount": 817,
+      "statCount": 245,
       "lastStat": {
-        "time": 16.34,
-        "insns": 2614412796
+        "time": 4.9,
+        "insns": 784004992
       },
       "serial": "ESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nWIFI-START\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nerror: pll_cal exceeds 2ms!!!\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
       "serialBytes": 735,

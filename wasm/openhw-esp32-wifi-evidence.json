@@ -8,7 +8,7 @@
     "ptable.bin": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1",
     "app.bin": "ae8021b45214385310cc8e5d84201d75d4b0b85eb562d7da2f4c4021dd085f29"
   },
-  "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
   "ap": "ssid=esp32sim,psk=esp32sim-pass",
   "natRelay": "flags=3 (NAT on, host DNS), HTTP 200 from 127.0.0.1:8099",
   "component": {
@@ -25,11 +25,11 @@
     },
     "runRc": 0,
     "slices": 509,
-    "wallMs": 1990.037969,
+    "wallMs": 4062.666746,
     "emulatedSeconds": 2.120833616666667,
     "insns": 65030192,
-    "mips": 32.67786495183198,
-    "ratio": 1.0657252020836527,
+    "mips": 16.00677487613945,
+    "ratio": 0.5220299249882572,
     "netFrames": 22,
     "nat": {
       "resolve": 1,
@@ -122,11 +122,11 @@
       },
       "runRc": 0,
       "slices": 720,
-      "wallMs": 2036.5778849999997,
+      "wallMs": 6021.572091999999,
       "emulatedSeconds": 3.0000002833333332,
       "insns": 67951791,
-      "mips": 33.36567263176385,
-      "ratio": 1.4730594422286647,
+      "mips": 11.28472597551025,
+      "ratio": 0.4982088128312877,
       "netFrames": 25,
       "nat": {
         "resolve": 1,
@@ -225,95 +225,39 @@
         "relayRc": 0
       },
       "runRc": 0,
-      "slices": 1934,
-      "wallMs": 3000.214503,
-      "emulatedSeconds": 8.058333616666667,
-      "insns": 84103358,
-      "mips": 28.03244831857944,
-      "ratio": 2.6859191596497216,
-      "netFrames": 28,
+      "slices": 69,
+      "wallMs": 3069.2920520000007,
+      "emulatedSeconds": 0.28750028333333333,
+      "insns": 22698516,
+      "mips": 7.3953588043892005,
+      "ratio": 0.09366990122233348,
+      "netFrames": 0,
       "nat": {
-        "resolve": 1,
-        "resolved": 1,
-        "tcp_connect": 1,
-        "tcp_connected": 1,
+        "resolve": 0,
+        "resolved": 0,
+        "tcp_connect": 0,
+        "tcp_connected": 0,
         "tcp_failed": 0,
-        "tcp_data_out": 146,
-        "tcp_data_in": 181
+        "tcp_data_out": 0,
+        "tcp_data_in": 0
       },
-      "natTrace": [
-        {
-          "op": 8,
-          "flags": 0,
-          "port": 1,
-          "id": 1,
-          "len": 11,
-          "data": "openhw.test"
-        },
-        {
-          "event": "RESOLVED",
-          "id": 1,
-          "rc": 1
-        },
-        {
-          "op": 1,
-          "flags": 0,
-          "port": 8099,
-          "id": 1,
-          "len": 4,
-          "data": "..q."
-        },
-        {
-          "event": "CONNECTED",
-          "id": 1,
-          "rc": 1
-        },
-        {
-          "op": 2,
-          "flags": 0,
-          "port": 0,
-          "id": 1,
-          "len": 146,
-          "data": "GET / HTTP/1.1..Host: openhw.test:8099..User-Agent: ESP32HTTPClient..Connection:"
-        },
-        {
-          "event": "TX_CREDIT",
-          "id": 1,
-          "rc": 1
-        },
-        {
-          "op": 3,
-          "flags": 0,
-          "port": 0,
-          "id": 1,
-          "len": 0,
-          "data": ""
-        },
-        {
-          "op": 4,
-          "flags": 0,
-          "port": 0,
-          "id": 1,
-          "len": 0,
-          "data": ""
-        }
-      ],
-      "statCount": 402,
+      "natTrace": [],
+      "statCount": 14,
       "lastStat": {
-        "time": 8.04,
-        "insns": 84057638
+        "time": 0.28,
+        "insns": 21409727
       },
-      "serial": "ets Jul 29 2019 12:21:46\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nconfigsip: 0, SPIWP:0xee\r\nclk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\nWIFI-START\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
-      "serialBytes": 412,
+      "serial": "ets Jul 29 2019 12:21:46\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nconfigsip: 0, SPIWP:0xee\r\nclk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\nWIFI-START\r\n",
+      "serialBytes": 337,
       "checks": {
         "board": true,
-        "assoc": true,
-        "dhcp": true,
-        "dns": true,
-        "tcp": true,
-        "http": true,
-        "netmon": true,
-        "done": true
+        "assoc": false,
+        "dhcp": false,
+        "dns": false,
+        "tcp": false,
+        "http": false,
+        "netmon": false,
+        "done": false
       }
     }
   ],

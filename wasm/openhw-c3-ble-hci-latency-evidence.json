@@ -1,0 +1,238 @@
+{
+  "chip": "c3",
+  "sliceCycles": 4096,
+  "firmware": {
+    "rom.elf": "19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c",
+    "bootloader.bin": "47f8c05bd1a66e6dc4b196c618b4fd37a4de652f3096c27a1bb86adb5c6d969b",
+    "ptable.bin": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1",
+    "app.bin": "5eceb6e4ef189ad46885aed6c65205d86845dd61fbec091dfe980c59bd504310",
+    "app.elf": "0640cf2a24c4951ea90e65d561c441b6efa11f105cdb21fcbc7b279779c9c9ed"
+  },
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
+  "cpuHz": 160000000,
+  "slices": 2709,
+  "emulatedSeconds": 0.0693504,
+  "insns": 11096064,
+  "wallMs": 212.528139,
+  "stat": {
+    "count": 20,
+    "min": 172032,
+    "max": 323584,
+    "median": 319488,
+    "mean": 312730
+  },
+  "pairs": [
+    {
+      "replyTo": "0x0c03",
+      "nextCommand": "0x1001",
+      "replyAtCycle": 4841472,
+      "commandAtCycle": 5013504,
+      "cycles": 172032,
+      "microSeconds": 1075.2,
+      "tx": "01011000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x1001",
+      "nextCommand": "0x1002",
+      "replyAtCycle": 5013504,
+      "commandAtCycle": 5337088,
+      "cycles": 323584,
+      "microSeconds": 2022.4,
+      "tx": "01021000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x1002",
+      "nextCommand": "0x1003",
+      "replyAtCycle": 5337088,
+      "commandAtCycle": 5656576,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01031000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x1003",
+      "nextCommand": "0x0c01",
+      "replyAtCycle": 5656576,
+      "commandAtCycle": 5976064,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01010c089088000200800020",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x0c01",
+      "nextCommand": "0x0c63",
+      "replyAtCycle": 5976064,
+      "commandAtCycle": 6295552,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01630c080000800000000000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x0c63",
+      "nextCommand": "0x2001",
+      "replyAtCycle": 6295552,
+      "commandAtCycle": 6615040,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "010120087f06000000000000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x2001",
+      "nextCommand": "0x2002",
+      "replyAtCycle": 6615040,
+      "commandAtCycle": 6934528,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01022000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x2002",
+      "nextCommand": "0x2003",
+      "replyAtCycle": 6934528,
+      "commandAtCycle": 7254016,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01032000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x2003",
+      "nextCommand": "0x1009",
+      "replyAtCycle": 7254016,
+      "commandAtCycle": 7573504,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01091000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x1009",
+      "nextCommand": "0x2018",
+      "replyAtCycle": 7573504,
+      "commandAtCycle": 7897088,
+      "cycles": 323584,
+      "microSeconds": 2022.4,
+      "tx": "01182000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x2018",
+      "nextCommand": "0x2018",
+      "replyAtCycle": 7897088,
+      "commandAtCycle": 8216576,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01182000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x2018",
+      "nextCommand": "0x202d",
+      "replyAtCycle": 8216576,
+      "commandAtCycle": 8536064,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "012d200100",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x202d",
+      "nextCommand": "0x2029",
+      "replyAtCycle": 8536064,
+      "commandAtCycle": 8855552,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01292000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x2029",
+      "nextCommand": "0x202d",
+      "replyAtCycle": 8855552,
+      "commandAtCycle": 9175040,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "012d200101",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x202d",
+      "nextCommand": "0x200a",
+      "replyAtCycle": 9175040,
+      "commandAtCycle": 9494528,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "010a200100",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x200a",
+      "nextCommand": "0x2027",
+      "replyAtCycle": 9494528,
+      "commandAtCycle": 9814016,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01272027000000000000000000000000000000000000000000000001020304050607080102030405060708",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x2027",
+      "nextCommand": "0x204e",
+      "replyAtCycle": 9814016,
+      "commandAtCycle": 10133504,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "014e20080000000000000001",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x204e",
+      "nextCommand": "0xfc01",
+      "replyAtCycle": 10133504,
+      "commandAtCycle": 10457088,
+      "cycles": 323584,
+      "microSeconds": 2022.4,
+      "tx": "0101fc00",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0xfc01",
+      "nextCommand": "0x2018",
+      "replyAtCycle": 10457088,
+      "commandAtCycle": 10776576,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "01182000",
+      "sliceCycles": 4096
+    },
+    {
+      "replyTo": "0x2018",
+      "nextCommand": "0x2005",
+      "replyAtCycle": 10776576,
+      "commandAtCycle": 11096064,
+      "cycles": 319488,
+      "microSeconds": 1996.8,
+      "tx": "010520060102030405c6",
+      "sliceCycles": 4096
+    }
+  ],
+  "note": "latency is an upper bound: the guest command is observed at the end of the run slice in which it appeared, so add at most sliceCycles of observation error",
+  "checks": {
+    "booted": true,
+    "sawRoundTrips": true,
+    "boundedLatency": true,
+    "monotonicallyResponding": true,
+    "runClean": true
+  },
+  "allGreen": true,
+  "serialTail": "oad:0x3fcd5820,len:0x110c\r\nx110c\r\nload:0x403cbf1load:0x403cbf10,len:0xb54\r\n0,len:0xb54\r\nload:0x403ce710,len:0x2f8cload:0x403ce710,len:0x2f8c\r\n\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\n",
+  "logsTail": []
+}

@@ -174,6 +174,16 @@ pub unsafe extern "C" fn esp32sim_ble_hci_rx_push(e: *mut Emu, ptr: *const u8, l
     }
 }
 
+/// How many H4 packets the page's pushes have enqueued for the guest, after ACL
+/// fragmentation (a cumulative count, also across guest resets). Before any push it is 0;
+/// one 400-byte ACL packet must make it grow by 2.
+/// # Safety
+/// `e` must be a live emulator with exclusive access for this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_ble_hci_rx_fragments(e: *mut Emu) -> u32 {
+    unsafe { &mut *e }.m.bus().ble_hci_rx_fragments() as u32
+}
+
 /// Give the virtual peer a command, as the CLI script's `ble` commands take it: `connect`,
 /// `discover`, `read HANDLE`, `write HANDLE HEX` or `subscribe CCC_HANDLE` (the others are full
 /// BLE's). It runs from the current emulated time; the results come as `[ble]` lines. Returns 0,

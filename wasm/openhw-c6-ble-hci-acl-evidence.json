@@ -1,0 +1,41 @@
+{
+  "chip": "c6",
+  "firmware": {
+    "rom.elf": "788e1d38724aeb8fd974fa10c4a7b089c02627d35342ce84b9e0b12b239f3551",
+    "bootloader.bin": "c493007432054c421b946a05c4e4124eae969c357010ead9bc2f3249396f8123",
+    "ptable.bin": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1",
+    "app.bin": "25147b30b41da3b2da80dea8fb89bf0d244097733ecb20a2fa461bc93ab2e620",
+    "app.elf": "f60ae28dc9cb03f02c94a5fc61c9285f9113890cd472672c5ebe50e05a1eb3de"
+  },
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
+  "fragmentRule": "each H4 ACL fragment carries its own payload length; first keeps PB=0x20, rest PB=0x10; L2CAP header stays in the first",
+  "input": {
+    "bytes": 405,
+    "hexHead": "02012090018c01040041424344454647",
+    "hexTail": "595a414243444546",
+    "aclPayloadBytes": 400,
+    "l2capPduBytes": 396
+  },
+  "fragmentsBefore": 8,
+  "fragmentsAfter": 10,
+  "fragmentsEnqueued": 2,
+  "pushRc": 0,
+  "runRc": 0,
+  "cycles": 7800000,
+  "insns": 7800000,
+  "wallMs": 235.96179600000002,
+  "wasmUnitProof": "esp-soc/src/ble/peer.rs::a_long_acl_packet_from_the_host_is_fragmented_for_nimble_reassembly asserts exact bytes and reassembly",
+  "checks": {
+    "booted": true,
+    "guestCommandsSeen": true,
+    "acceptedLongAcl": true,
+    "twoFragments": true,
+    "noHostLogError": true,
+    "guestStillRunning": true,
+    "cleanRun": true
+  },
+  "allGreen": true,
+  "serialTail": "\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nStarting BLE work!\r\n",
+  "logsTail": []
+}

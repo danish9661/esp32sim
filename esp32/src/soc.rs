@@ -95,6 +95,7 @@ impl esp_soc::SocBus for SocBus {
     fn ble_hci_forwarding(&self) -> bool { self.ble.session.is_forwarding() }
     fn ble_hci_take(&mut self) -> Vec<Vec<u8>> { self.ble.session.take_hci() }
     fn ble_hci_rx_push(&mut self, packet: &[u8]) -> Result<(), String> { self.ble.session.push_hci(packet) }
+    fn ble_hci_rx_fragments(&self) -> u64 { self.ble.session.hci_rx_fragments() }
     fn set_net_tap(&mut self, tap: esp_soc::netcap::NetTap) -> Result<(), String> {
         self.periph.wifi.link.set_tap(tap);
         Ok(())

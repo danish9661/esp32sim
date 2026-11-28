@@ -805,3 +805,39 @@ counters `out:18 / in:34`. Gateway-off A/B (same harness, quiet runs):
 guest/wall **1.000 before → 0.999 after** and needle wall **2427 → 2474 ms**
 (+1.9 %, inside host noise); the adapter adds no work when disabled. No RF
 or silicon correlation is claimed.
+
+## 14. Gap-closure loop (same branch `md`, no push)
+
+Date 2026-11-28. This section continues §13. The WASM was rebuilt after adding
+ACL fragmentation and a diagnostic counter: `wasm/esp32sim-bridge.wasm`, 4,927,281→4,929,403 bytes, SHA-256
+`f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0`. The
+§13 hash `5926a757…` is historical for the earlier build. One further additive
+export was added: `esp32sim_ble_hci_rx_fragments(e) -> u32`, a cumulative count
+of H4 packets the page's pushes enqueued for the guest after ACL fragmentation.
+Everything in §13 is otherwise unchanged; forwarding is still default off.
+
+### Gap-closure table
+
+| # | Gap | Status | Evidence / precise blocker |
+| --- | --- | --- | --- |
+| 1 | H4 ACL fragmentation in `ble_hci_rx_push` | **Closed** | `Session::push_hci` now splits an ACL payload >251 bytes into fragments. Per Apache NimBLE `ble_hs_hci_evt_acl_process` each fragment's ACL length must equal its own payload length, and `ble_l2cap_rx` reassembles using the PB flag; the implementation keeps the L2CAP header in the first fragment, sets PB=0x10 on continuations and rejects packets whose declared ACL length disagrees with the H4 length. Unit test `a_long_acl_packet_from_the_host_is_fragmented_for_nimble_reassembly` asserts every header byte, both fragment lengths and exact reassembly of a 400-byte payload. `ble-hci-acl-proof.mjs` pushes a 405-byte H4 packet through the real ABI on S3/C3/C6/classic ESP32: rc 0 and exactly 2 fragments each (`wasm/openhw-{s3,c3,c6,esp32}-ble-hci-acl-evidence.json`). |
+| 2 | Host-push-driven guest wakeup | **Closed by measurement; no code change needed** | `ble-hci-latency-proof.mjs` drives the HCI round trip in 4,096-cycle slices on C3 and measures 20 command→response pairs: 172,032–323,584 cycles, median 319,488 (≈2.0 ms at 160 MHz), mean 312,730. The 24-round-trip proofs stay green. A 400,000-cycle-slice control run reports exactly 400,000 cycles only because the harness observes a command at the *end* of a slice; the small-slice bound shows the guest's injected VHCI task polls on its own tick (and yields one tick deliberately to let the host finish), not on the run-slice boundary. `next_deadline` remains None for the forwarding controller; no idle-skip change was made because a 1-cycle deadline would stall every tick. |
+| 3 | External TCP/WebSocket relay | **Closed for TCP; WebSocket relay wired, browser relay proof not run** | `ble-hci-tcp-proof.mjs` starts a real Node TCP controller peer on loopback, bridges each H4 packet from WASM to the socket and each framed reply back, and records 24 round trips on each of S3/C3/C6/classic ESP32 (`01030c00` → `040e0401030c00` → `01011000`; 255–380 bytes sent, 281–305 received). Framing is `[1\|3]` fixed-length, `[2]` 2-byte ACL length, `[4]` 1-byte event length. `wasm/worker-ble.js` gained a `ble-hci-relay` op: one H4 packet per binary WebSocket frame, `ble-hci-rx` on receive; closed on `create`. Bumble's `ws-server` transport uses the same one-packet-per-frame H4 contract, verified in gap 4. Linux `hciN` is a kernel HCI socket facility and cannot be opened from a browser or from WASM: **not supported, not claimed**. |
+| 4 | Bumble / Pyodide | **Partially closed** | Bumble 0.0.231 is installed locally. `ble-hci-bumble-peer.py` runs a real Bumble `Controller` + `Host` + `Device` GATT client over Bumble's `ws-server` H4 transport; `ble-hci-bumble-proof.mjs` bridges it to the forwarded WASM pipe with Node's WebSocket client. Real Bumble parsed the guest's commands and answered them in both directions (C3: 28,850 bytes to Bumble, 44,024 back; S3 5,922/9,045; C6 18,769/27,611), proving the H4 transport is consumable by Bumble. **GATT did not complete**: after start-up the guest either never advertises (C3/classic) or reports `no advertisement from guest` (S3/C6) while repeatedly restarting BLE init. A compatibility shim was required for Espressif vendor opcode `0xfc01` (Bumble's HCI parser cannot parse it) and for the start-up information responses; with those shims the firmware still does not reach a connectable state. No Bumble GATT read/write is claimed. Pyodide was not installed or run; no browser-level Bumble proof. |
+| 5 | Pairing / SMP and GATT over the forwarded path | **Partially closed** | `ble-hci-page-peer.mjs` implements a page-side H4 peer with ACL CID 4/6; `ble-hci-gatt-proof.mjs` proves a LE Connection Complete event from the page plus an ATT Read Request (`0x0a` handle `0x0010`) answered with `0b 48656c6c6f20576f726c642073617973204e65696c` ("Hello World says Neil") and an ATT Write Request `12 10 00 4f 48 57` answered with `13`, on S3/C3/C6 (`wasm/openhw-{s3,c3,c6}-ble-hci-gatt-evidence.json`); classic ESP32/Bluedroid needs a different handle/flow and is not proven. SMP: the guest answered our Pairing Request with Pairing Response, then Pairing Confirm, then **Pairing Failed reason 0x04**, while requesting LE Secure Connections in `auth_req` (`0x08`). Our peer only implements legacy JustWorks confirm/random; completing SC needs real P-256/f4 crypto, which is not implemented. The link is never encrypted, so this is **not** a completed JustWorks pairing; no RF or timing claim. |
+| 6 | S31 / P4 forwarding | **Blocked (no VHCI surface in this tree)** | S31: `esp32s31/src/soc.rs` `impl Soc for S31` has no `function_hooks`/`function_hook` and no BLE controller module; `esp32s31/src/bus.rs` has no `ble` field or VHCI intercept. The S31 bus's `SocBus` implementation supplies no `enable_ble`, so the ABI already returns `BLE is unsupported on this chip`. Adding forwarding would first require implementing S31's Bluedroid BTDM VHCI intercept, not just routing. P4: no radio on the die; `esp32p4/src/coproc.rs` models SDIO boot, flash, EN and faults only (no `hci`/`vhci` symbols), and `MachineApi for CoSim` routes `bus()` to the P4 bus while exposing only the C6's WiFi (`attach_wifi`, `net_monitor`, `attach_nat`). VHCI-over-SDIO (ESP-Hosted) is not modeled, so there is no HCI pipe on the co-processor to forward. No fake registration was added. |
+| 7 | BR/EDR and RF physics | **Blocked (architectural)** | The H4 pipe forwards opaque bytes, but no link manager, SCO routing, inquiry/SDP, radio front end, path loss, interference or timing model exists. `esp-soc/src/ble/vhci.rs:270` already logs that the virtual controller is LE-only in mode 2; the classic-ESP32 proof in §11 is BLE only. Real RF correlation would need a PHY/BabbleSim-style medium that esp32sim does not have. Not claimed. |
+
+### Checks re-run in the gap loop
+
+`cargo check -p esp32sim-wasm` pass. `cargo test -p esp-soc --lib -- ble::`
+19 pass (including the new fragmentation test); the BLE tests in
+`esp32s3`/`esp32c3`/`esp32c6`/`esp32` pass (14/17/43/12, one pre-existing ignored
+test). Clippy on touched packages with `--no-deps -D warnings` passes, as does
+the wasm32 `--features jit-tests --no-deps -D warnings` build; the unqualified
+workspace commands still stop at the pre-existing `esp32s31/src/soc.rs:410`
+lint (Rust 1.99.1), untouched here. Re-ran on the rebuilt WASM and all green:
+`boot-proof.mjs` S3/C3/C6, `ble-proof.mjs` S3/C3/C6/classic ESP32 (scan + server),
+`wifi-proof.mjs` S3/C3/C6/classic ESP32, `components-proof.mjs` S3/C3/classic
+ESP32, and the original 24-round-trip `ble-hci-proof.mjs` on all four chips.
+No push was made.

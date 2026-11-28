@@ -1,0 +1,268 @@
+{
+  "chip": "esp32",
+  "firmware": {
+    "rom.elf": "920b70635440517866aab2230964a570d2cf2b676658d93c52fbac108c1cca31",
+    "bootloader.bin": "f508dfe30f34c2490ec08caaa96f20dc2853f66a0a92f6fb759b205e82924f29",
+    "ptable.bin": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1",
+    "app.bin": "86c96fe0374050d4b3702898b58a068d810346d805f8f912f9d5a67120ba7b96",
+    "app.elf": "b9f4e06e62a63fbdb314bf4f68e325eff3da488d5e9641c5f8ffad775ab95e5d"
+  },
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
+  "bumbleVersion": "0.0.231 (installed locally)",
+  "transport": "Bumble ws-server H4 transport <-> worker ble-hci-relay framing",
+  "port": 46217,
+  "slices": 20000,
+  "wallMs": 3901.1645380000004,
+  "cycles": 2000000738,
+  "insns": 50676627,
+  "wireBytes": {
+    "toBumble": 120,
+    "fromBumble": 276
+  },
+  "wireHead": {
+    "toBumble": [
+      {
+        "atMs": 1310.5014390000001,
+        "hex": "01030c00",
+        "opcode": "0x0c03"
+      },
+      {
+        "atMs": 1331.2064110000001,
+        "hex": "01051000",
+        "opcode": "0x1005"
+      },
+      {
+        "atMs": 1342.3890310000002,
+        "hex": "01310c0101",
+        "opcode": "0x0c31"
+      },
+      {
+        "atMs": 1347.464878,
+        "hex": "0109fd050164001400",
+        "opcode": "0xfd09"
+      },
+      {
+        "atMs": 1357.284259,
+        "hex": "01330c079b06ff14000a00",
+        "opcode": "0x0c33"
+      },
+      {
+        "atMs": 1364.206774,
+        "hex": "01011000",
+        "opcode": "0x1001"
+      },
+      {
+        "atMs": 1374.812302,
+        "hex": "01091000",
+        "opcode": "0x1009"
+      },
+      {
+        "atMs": 1384.171756,
+        "hex": "01021000",
+        "opcode": "0x1002"
+      },
+      {
+        "atMs": 1395.993017,
+        "hex": "0104100100",
+        "opcode": "0x1004"
+      },
+      {
+        "atMs": 1404.0332580000002,
+        "hex": "016d0c020100",
+        "opcode": "0x0c6d"
+      },
+      {
+        "atMs": 1442.914516,
+        "hex": "0104100101",
+        "opcode": "0x1004"
+      },
+      {
+        "atMs": 1453.151611,
+        "hex": "0104100102",
+        "opcode": "0x1004"
+      },
+      {
+        "atMs": 1457.89992,
+        "hex": "010f2000",
+        "opcode": "0x200f"
+      },
+      {
+        "atMs": 1468.349727,
+        "hex": "01022000",
+        "opcode": "0x2002"
+      },
+      {
+        "atMs": 1475.525082,
+        "hex": "011c2000",
+        "opcode": "0x201c"
+      },
+      {
+        "atMs": 1488.13464,
+        "hex": "01032000",
+        "opcode": "0x2003"
+      },
+      {
+        "atMs": 1496.17956,
+        "hex": "012a2000",
+        "opcode": "0x202a"
+      },
+      {
+        "atMs": 1499.388524,
+        "hex": "010120087f06000000000000",
+        "opcode": "0x2001"
+      },
+      {
+        "atMs": 1502.4039500000001,
+        "hex": "01010c08ffffffffffffbf3d",
+        "opcode": "0x0c01"
+      },
+      {
+        "atMs": 1506.491131,
+        "hex": "012f0c0101",
+        "opcode": "0x0c2f"
+      },
+      {
+        "atMs": 1509.889494,
+        "hex": "015b0c0101",
+        "opcode": "0x0c5b"
+      }
+    ],
+    "fromBumble": [
+      {
+        "atMs": 1326.435095,
+        "hex": "040e0401030c00",
+        "type": 4
+      },
+      {
+        "atMs": 1334.8191120000001,
+        "hex": "040e0b010510001b000040000000",
+        "type": 4
+      },
+      {
+        "atMs": 1344.1056330000001,
+        "hex": "040e0401310c00",
+        "type": 4
+      },
+      {
+        "atMs": 1353.831566,
+        "hex": "040e040109fd00",
+        "type": 4
+      },
+      {
+        "atMs": 1360.1503050000001,
+        "hex": "040e0401330c00",
+        "type": 4
+      },
+      {
+        "atMs": 1365.861523,
+        "hex": "040e0c0101100008000008ffff0000",
+        "type": 4
+      },
+      {
+        "atMs": 1376.3280080000002,
+        "hex": "040e0a01091000554433221100",
+        "type": 4
+      },
+      {
+        "atMs": 1388.856516,
+        "hex": "040e44010210002000800000d000ab0000f0000000f822000008000000040000f7ffff080000000000f80700000004000000000000000000000000000000000000000000000000",
+        "type": 4
+      },
+      {
+        "atMs": 1399.486574,
+        "hex": "040e0e0104100000030000000060000080",
+        "type": 4
+      },
+      {
+        "atMs": 1428.6781700000001,
+        "hex": "040e04016d0c00",
+        "type": 4
+      },
+      {
+        "atMs": 1444.916476,
+        "hex": "040e0e0104100001030200000000000000",
+        "type": 4
+      },
+      {
+        "atMs": 1455.030794,
+        "hex": "040e0e0104100002030000000000000000",
+        "type": 4
+      },
+      {
+        "atMs": 1459.7805290000001,
+        "hex": "040e05010f200008",
+        "type": 4
+      },
+      {
+        "atMs": 1470.440427,
+        "hex": "040e0701022000fb0008",
+        "type": 4
+      },
+      {
+        "atMs": 1476.969351,
+        "hex": "040e0c011c2000ffff3fffff030000",
+        "type": 4
+      },
+      {
+        "atMs": 1490.2298130000001,
+        "hex": "040e0c010320004000000000000000",
+        "type": 4
+      },
+      {
+        "atMs": 1497.657029,
+        "hex": "040e05012a200008",
+        "type": 4
+      },
+      {
+        "atMs": 1500.61704,
+        "hex": "040e0401012000",
+        "type": 4
+      },
+      {
+        "atMs": 1503.473825,
+        "hex": "040e0401010c00",
+        "type": 4
+      },
+      {
+        "atMs": 1507.819179,
+        "hex": "040e04012f0c00",
+        "type": 4
+      }
+    ]
+  },
+  "events": [
+    {
+      "event": "ready",
+      "port": 46217,
+      "bumble": "0.0.231"
+    },
+    {
+      "event": "vendor-acked",
+      "opcode": "0xfd09"
+    }
+  ],
+  "peerLogTail": [
+    "ERROR:bumble.controller:Sync command handlers should return parameters, got None\n",
+    "ERROR:bumble.controller:Sync command handlers should return parameters, got None\n",
+    "ERROR:bumble.controller:Sync command handlers should return parameters, got None\n",
+    "WARNING:bumble.controller:\u001b[31m--- Unsupported command \u001b[32mHCI_WRITE_DEFAULT_ERRONEOUS_DATA_REPORTING_COMMAND\u001b[0m: 01\u001b[0m\nERROR:bumble.controller:Async command handlers should return None, got \u001b[36mstatus:\u001b[0m UNKNOWN_HCI_COMMAND_ERROR\n"
+  ],
+  "note": "GATT read/write over forwarded HCI with a real Bumble host/controller; no RF timing claimed",
+  "checks": {
+    "booted": true,
+    "bumbleStarted": true,
+    "hciToBumble": true,
+    "hciFromBumble": true,
+    "bumbleSawAdvertisement": false,
+    "bumbleConnected": false,
+    "bumbleGattRead": false,
+    "bumbleGattWrite": false,
+    "bumbleGattReadBack": false,
+    "bumbleComplete": false,
+    "runClean": true
+  },
+  "allGreen": false,
+  "serialTail": ",cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\nStarting BLE work!\r\n",
+  "logsTail": []
+}

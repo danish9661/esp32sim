@@ -136,6 +136,9 @@ pub trait SocBus: Bus {
     fn ble_hci_take(&mut self) -> Vec<Vec<u8>> { Vec::new() }
     /// One complete H4 packet from the page to the guest.
     fn ble_hci_rx_push(&mut self, _packet: &[u8]) -> Result<(), String> { Err("BLE HCI forwarding is not available".into()) }
+    /// How many H4 packets the page's pushes have enqueued for the guest, after ACL
+    /// fragmentation; a page can use it to check that one long ACL became N fragments.
+    fn ble_hci_rx_fragments(&self) -> u64 { 0 }
     /// Put a virtual access point (`--wifi`) and the network behind it, with `nat` to the host if
     /// given, on the air the chip's WiFi MAC hears, logging as the bus's debug flags say. They
     /// survive a guest reboot. A second call replaces them and restarts the link's queues, pacing

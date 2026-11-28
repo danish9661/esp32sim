@@ -604,14 +604,50 @@ impl Session {
         self.forward.as_ref().map_or_else(Vec::new, |queue| queue.borrow_mut().tx.drain(..).collect())
     }
     /// One complete H4 packet from the host to the guest: a command, ACL, SCO or event
-    /// whose type byte is 1..=4 and whose length is 1..=MAX_HCI_PACKET.
+    /// whose type byte is 1..=4 and whose length is 1..=MAX_HCI_PACKET. An ACL packet
+    /// whose payload is longer than `ACL_FRAGMENT_PAYLOAD` is split into fragments the
+    /// guest's host stack reassembles, as `--ble-hci tcp:` / esp-emulator's
+    /// `ble_hci_rx_push` do. Each fragment carries its own payload length in the ACL
+    /// header, the first keeps the original packet-boundary flag and the rest use
+    /// "continuing fragment"; the L2CAP header stays at the start of the first one.
     pub fn push_hci(&mut self, packet: &[u8]) -> Result<(), String> {
         let queue = self.forward.as_ref().ok_or("BLE HCI forwarding is not enabled")?;
         if packet.is_empty() || packet.len() > super::MAX_HCI_PACKET || !matches!(packet[0], 1..=4) {
             return Err(format!("invalid H4 packet: type must be 1..=4 and length 1..={}", super::MAX_HCI_PACKET));
         }
-        queue.borrow_mut().rx.push_back(packet.to_vec());
+        let mut fragments = Vec::new();
+        if packet[0] == super::H4_ACL {
+            let header = super::H4_HEADER + super::ACL_HEADER;
+            if packet.len() < header + 4 {
+                return Err("invalid H4 ACL packet: shorter than an L2CAP header".into());
+            }
+            let declared = u16::from_le_bytes([packet[3], packet[4]]) as usize;
+            if declared != packet.len() - header {
+                return Err(format!("invalid H4 ACL packet: header says {declared} bytes, got {}", packet.len() - header));
+            }
+            for (i, chunk) in packet[header..].chunks(super::ACL_FRAGMENT_PAYLOAD).enumerate() {
+                let mut fragment = Vec::with_capacity(header + chunk.len());
+                fragment.push(super::H4_ACL);
+                fragment.push(packet[1]);
+                // Preserve the broadcast flag; only the packet-boundary bits change.
+                let flags = if i == 0 { packet[2] } else { (packet[2] & 0x03) | super::PB_CONTINUE };
+                fragment.push(flags);
+                fragment.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
+                fragment.extend_from_slice(chunk);
+                fragments.push(fragment);
+            }
+        } else {
+            fragments.push(packet.to_vec());
+        }
+        let mut queue = queue.borrow_mut();
+        queue.rx_fragments += fragments.len() as u64;
+        queue.rx.extend(fragments);
         Ok(())
+    }
+    /// How many H4 packets have been enqueued for the guest by `push_hci`, after
+    /// fragmentation of long ACL packets.
+    pub fn hci_rx_fragments(&self) -> u64 {
+        self.forward.as_ref().map_or(0, |queue| queue.borrow().rx_fragments)
     }
     pub fn advance_to(&mut self, cycles: u64) {
         self.cycles = cycles;
@@ -663,6 +699,57 @@ mod tests {
         c.command("connect").unwrap();
         while c.pop_packet().is_some() {}
     }
+    #[test]
+    fn a_long_acl_packet_from_the_host_is_fragmented_for_nimble_reassembly() {
+        let mut c = Session::default();
+        c.forward_hci();
+        // One 400-byte ACL payload (4-byte L2CAP header + 396 bytes), as a page-side
+        // controller might hand it to `ble_hci_rx_push`.
+        let payload: Vec<u8> = (0..396u16).map(|i| (i & 0xff) as u8).collect();
+        let mut acl = vec![2, 1, 0x20, (payload.len() + 4) as u8, ((payload.len() + 4) >> 8) as u8];
+        acl.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        acl.extend_from_slice(&[4, 0]); // ATT CID
+        acl.extend_from_slice(&payload);
+        assert_eq!(acl.len(), 405);
+        c.push_hci(&acl).unwrap();
+        assert_eq!(c.hci_rx_fragments(), 2);
+
+        let first = c.pop_packet().unwrap();
+        let second = c.pop_packet().unwrap();
+        assert!(c.pop_packet().is_none());
+        // Each fragment's own ACL header length is its own payload length, as NimBLE's
+        // `ble_hs_hci_evt_acl_process` requires.
+        assert_eq!(first.len(), 1 + 4 + 251);
+        assert_eq!(u16::from_le_bytes([first[3], first[4]]), 251);
+        assert_eq!(first[2], 0x20, "first fragment keeps the original PB flag");
+        assert_eq!(&first[5..9], &[0x8c, 0x01, 4, 0], "L2CAP header stays in the first fragment");
+        assert_eq!(second.len(), 1 + 4 + (400 - 251));
+        assert_eq!(u16::from_le_bytes([second[3], second[4]]), (400 - 251) as u16);
+        assert_eq!(second[2], 0x10, "continuing fragment");
+        assert_eq!(first[1], 1, "connection handle is preserved");
+        assert_eq!(second[1], 1);
+        // Reassembling the fragments exactly reproduces the page's ACL payload.
+        let mut reassembled = Vec::new();
+        for fragment in [&first, &second] {
+            let n = u16::from_le_bytes([fragment[3], fragment[4]]) as usize;
+            reassembled.extend_from_slice(&fragment[5..5 + n]);
+        }
+        assert_eq!(&reassembled, &acl[5..]);
+        assert_eq!(c.hci_rx_fragments(), 2, "cumulative diagnostic counter");
+
+        // A short ACL fits in one fragment and keeps its bytes unchanged.
+        let short = [2, 1, 0x20, 8, 0, 4, 0, 4, 0, 0x0a, 3, 0, 99];
+        c.push_hci(&short).unwrap();
+        assert_eq!(c.pop_packet().unwrap(), short.to_vec());
+        assert_eq!(c.hci_rx_fragments(), 3);
+        // Malformed H4 lengths are refused without queuing anything.
+        let mut bad = acl.clone();
+        bad[3] = 1;
+        assert!(c.push_hci(&bad).is_err());
+        assert!(c.pop_packet().is_none());
+        assert!(c.push_hci(&[2, 1, 0, 12, 0, 0, 0]).is_err(), "L2CAP header must fit");
+    }
+
     #[test]
     fn opt_in_hci_forwarding_pipes_h4_packets_to_and_from_the_host() {
         let mut c = Session::default();
@@ -1125,3 +1212,4 @@ mod tests {
         assert!(c.drain_log().iter().all(|l| !l.contains("unsupported")));
     }
 }
+
