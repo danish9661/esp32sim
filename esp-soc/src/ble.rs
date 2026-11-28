@@ -4,7 +4,9 @@ pub mod log;
 pub mod peer;
 pub mod vhci;
 use opcodes::*;
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 /// Complete H4 packets, including the type byte. Time is monotonic guest CPU cycles.
 /// `next_deadline` is the next desired service cycle, or None while idle. The machine
@@ -19,6 +21,44 @@ pub trait HciController {
     fn reset(&mut self);
     fn advance_to(&mut self, cycles: u64);
     fn next_deadline(&self) -> Option<u64>;
+}
+
+/// The limit of one H4 packet passed across the host ABI. A guest ACL packet can be longer
+/// than the 251-byte LE ACL payload: it is still carried as one H4 packet, as the guest's
+/// VHCI driver handed it to us. A host sending a longer ACL packet must fragment it itself.
+pub const MAX_HCI_PACKET: usize = 1024;
+
+/// Opt-in external controller: guest H4 packets go to `tx` for the page instead of the
+/// built-in controller, and H4 packets the page puts in `rx` are delivered to the guest.
+/// No radio, link layer or GATT is modeled here — the page owns all of it, as with
+/// `--ble-hci tcp:` / `hciN` natively. Both queues are drained by the host; nothing here
+/// schedules guest time from them.
+#[derive(Default)]
+pub struct Forwarding {
+    pub tx: VecDeque<Vec<u8>>,
+    pub rx: VecDeque<Vec<u8>>,
+}
+pub type ForwardingQueue = Rc<RefCell<Forwarding>>;
+
+struct ForwardingController {
+    queue: ForwardingQueue,
+}
+impl HciController for ForwardingController {
+    fn send_h4(&mut self, packet: &[u8]) {
+        // H4 types: 1 command, 2 ACL, 3 SCO, 4 event. Keep the exact bytes the guest sent,
+        // including the type byte; anything else is not an H4 packet we can carry.
+        if packet.first().is_some_and(|&kind| (1..=4).contains(&kind)) && packet.len() <= MAX_HCI_PACKET {
+            self.queue.borrow_mut().tx.push_back(packet.to_vec());
+        }
+    }
+    fn poll_h4(&mut self) -> Option<Vec<u8>> { self.queue.borrow_mut().rx.pop_front() }
+    fn reset(&mut self) {
+        let mut queue = self.queue.borrow_mut();
+        queue.tx.clear();
+        queue.rx.clear();
+    }
+    fn advance_to(&mut self, _cycles: u64) {}
+    fn next_deadline(&self) -> Option<u64> { None }
 }
 
 /// Put back the flash bytes a controller adapter patched (VHCI on classic/S3/C3, NimBLE on C6).

@@ -646,3 +646,131 @@ still only for the pre-existing upstream S31 lint, §7);
 tests, 0 failed). Earlier proofs re-ran green: boot S3/C3/C6, bridge S3/C3/C6,
 components S3/C3/C6/classic ESP32, WiFi and BLE S3/C3/C6. No golden output or
 Rust source changed; no push was made.
+
+## 13. Opt-in external BLE HCI forwarding (page-side controller / Bumble-style host)
+
+Date: 2026-11-28. Branch `md` in this clone; no push.
+
+### What Espressif does (research)
+
+Espressif's `espressif/esp-emulator` (v1.0.0 release notes, 2026-11-13;
+`docs/guides/BROWSER.md`, "HCI forwarding"; `docs/guides/BLE.md`;
+`tools/bumble_test.py`) exposes a browser API with four calls:
+`enable_ble_forwarding()` (before `load_app_elf`, so the ELF symbols that locate
+the controller hooks are installed first), `ble_hci_tx_drain()` (guest H4
+packets as `[u32 len LE][H4 packet]...`), `ble_hci_has_tx()` and
+`ble_hci_rx_push(packet)` (one H4 packet from the page, ACLs longer than 251
+bytes fragmented). The page runs its own BLE host stack (Google Bumble under
+Pyodide) against those packets; natively the same role is played by
+`--ble-hci tcp:HOST:PORT` (a Bumble virtual controller or BSController) or
+`--ble-hci hciN` (a physical Linux HCI adapter). In esp-emulator the firmware's
+packets are **not** processed by its built-in virtual controller while
+forwarding is on. Sources: `https://github.com/espressif/esp-emulator/blob/main/docs/guides/BROWSER.md`,
+`.../docs/guides/BLE.md`, `.../tools/bumble_test.py`, and the v1.0.0 release
+notes at `https://github.com/espressif/esp-emulator/releases/tag/v1.0.0`.
+Espressif's source tree does not contain the Rust module with these calls
+(it is published as WebAssembly in the `www/pkg/` bundle), so the names and
+framing above come from its public API docs, not from reading its WASM ABI.
+
+### Contract added here (additive; stock behaviour unchanged)
+
+A new `SocBus` capability (`esp-soc/src/soc.rs`) is implemented on the S3, C3,
+C6 and classic ESP32 buses that already host the VHCI/NimBLE controller. It
+swaps the `Session`'s controller for a pure H4 pipe and back:
+
+| C ABI export (WASM) | Meaning |
+| --- | --- |
+| `esp32sim_ble_forward(e, enabled)` | `enabled != 0` installs the pipe; `0` restores the built-in controller. Must be called before boot; needs the virtual controller's ELF (`esp32sim_ble_virtual`), either call order works. |
+| `esp32sim_ble_forwarding(e)` | 1 while forwarding is installed, else 0. |
+| `esp32sim_ble_hci_take(e)` | Number of complete H4 packets from the guest since the last take; takes/drains them all. |
+| `esp32sim_ble_hci_ptr(e, i)` / `esp32sim_ble_hci_len(e, i)` | Bytes / length of taken packet `i`, including its H4 type byte; valid until the next take or deletion. |
+| `esp32sim_ble_hci_rx_push(e, ptr, len)` | One H4 packet from the page (type 1..=4, length 1..=1024) into the guest's receive path; 0 on success, 1 otherwise. |
+
+The guest never sees a change in its VHCI/NimBLE transport: `Hook::Send` /
+`ble_transport_to_ll_*` still read the guest's packet as before, but
+`Session::send` now queues it for the page; the injected task's receive callback
+gets only packets the page pushed. Guest resets keep the pipe and drop both H4
+queues. The built-in controller, virtual peer, GATT scripts, `--ble-nearby` and
+C3 `--ble full` are untouched; forwarding defaults off and is a no-op on
+S31/P4 (their buses return "not available").
+
+The copied worker `wasm/worker-ble.js` gained `ble-forward` and `ble-hci-rx`
+ops and a `{bleHciTx}` ArrayBuffer message per taken packet; stock
+`wasm/worker.js` was not changed. A caller can also skip the worker entirely
+and drive the ABI directly, which is what the proof does.
+
+### What worked — HCI evidence
+
+`wasm/openhw-probe/ble-hci-proof.mjs` instantiates the rebuilt WASM directly
+(with `web/wasm/jit.mjs` host imports), loads the pinned S3/C3/C6/classic
+firmware (ELF with the required controller/VHCI symbols), installs the virtual
+controller, opts in, boots, and acts as a minimal page-side controller: every
+guest H4 command is answered with an H4 Command Complete (0x0e, status 0), or
+a Command Status for LE Create Connection. It asserts that a first command is
+seen, the page answers it, and the guest sends a **different next command only
+after** that answer is pushed back. The first round trip is
+`01 03 0c 00` (HCI Reset) → `04 0e 04 01 03 0c 00`, the next is
+`01 01 10 00` (Read Local Version). Firmware then proceeds through LE Rand,
+the resolving-list setup, LE Set Advertising Enable and vendor commands;
+evidence records every packet's bytes, opcode, emulated cycle, wall time and
+speed. A control run with forwarding off shows no HCI packets published.
+
+| Chip | Command/event round trips (24 recorded) | Emulated s / wall ms / insns / MIPS / guest:wall | Result |
+| --- | --- | --- | --- |
+| S3 | first `01030c00` → `040e0401030c00`; next `01011000`. 18 distinct opcodes | 0.068 / 2,633 / 6,794,645 / 2.6 / 0.03 | green |
+| C3 | same first pair; next `01011000`. 18 distinct opcodes | 0.09 / 180 / 14,400,000 / 79.9 / 0.60 | green |
+| C6 | same first pair; next `01011000`. 17 distinct opcodes | 0.095 / 164 / 15,200,000 / 92.6 / 0.58 | green |
+| classic ESP32 | same first pair; next `01051000` (Read Buffer Size). 19 distinct opcodes | 0.200 / 699 / 16,549,629 / 23.7 / 0.29 | green |
+
+Files: `wasm/openhw-{s3,c3,c6,esp32}-ble-hci-evidence.json`. The S3 numbers
+are unusually slow because that run was paced by the JIT warm-up on this host;
+all values are direct measurements, not a chip ranking. These are HCI transport
+proofs, **not** GATT or Bumble interoperability proofs: the page-side responder
+is a small hand-written controller, not Bumble, and no real HCI adapter was
+used.
+
+### Rebuild and regression checks
+
+Rebuilt with `. ./tools/wasm-rustflags.sh` then `cargo build --release
+--target wasm32-unknown-unknown -p esp32sim-wasm`; artifact
+`wasm/esp32sim-bridge.wasm`, 4,927,281 bytes, SHA-256
+`5926a75722d82a3a390a309bb336b904c02047480c92f1d81373871ef1c19a3a` (the
+pre-change rebuild on this toolchain was `73b6a5ba...` from the same source;
+the committed historical artifact was `895173d6...`). Node
+`WebAssembly.Module.exports` confirms the six new `esp32sim_ble_*` HCI exports
+plus the previous `esp32sim_ble_virtual*` set. Checks: `cargo check -p
+esp32sim-wasm` pass; targeted `cargo test -p esp-soc --lib -- ble::` (18 tests)
+and the BLE tests in `esp32s3`/`esp32c3`/`esp32c6`/`esp32` (14 + 17 + 43 + 12)
+pass; Clippy on the touched packages with `--no-deps -D warnings` passes, as
+does the wasm32 `--features jit-tests --no-deps -D warnings` command. Both
+unqualified workspace Clippy commands still fail at the pre-existing
+`esp32s31/src/soc.rs:410` `needless_range_loop` lint on Rust 1.99.1, before
+reaching this code; that file was not touched. The existing built-in proofs
+were rerun on the rebuilt WASM and remain green: `ble-proof.mjs s3|c3|c6|esp32`
+(scan + connect/discover/read/write for each), `boot-proof.mjs s3|c3|c6`.
+
+### Honest gaps
+
+- **No Bumble/Pyodide or Linux HCI parity claim.** No Bumble process, Pyodide,
+  BlueZ, `hciN`, TCP relay or physical adapter was involved. The proof uses a
+  minimal page-side H4 responder driven from Node. The wire contract is
+  compatible with a host that speaks H4 (so a Bumble-like page can be plugged
+  in), but interoperability with Bumble or BlueZ was not tested.
+- **No link layer, RF or GATT in the forwarded path.** The host owns the
+  controller entirely: advertising, scanning, connection events, ACL
+  reassembly, pairing and encryption are the page's responsibility. The
+  built-in virtual peer (and its script commands and `--ble-nearby`) is
+  bypassed while forwarding is on.
+- **BR/EDR is not modeled** on this path either. HCI packets are carried as
+  opaque H4 bytes, but no Classic link manager, SCO routing or SDP exists;
+  the classic ESP32 proof above is BLE only.
+- **Pairing / SMP not modeled.** A page that wants pairing must implement SMP
+  and the controller's encryption events itself; the guest's `LE Encrypt`
+  command is just forwarded.
+- **ACL fragmentation is the page's job.** Packets up to 1024 bytes are
+  carried whole in either direction; unlike esp-emulator's
+  `ble_hci_rx_push`, no automatic ACL fragmentation is performed.
+- **No event-driven guest wakeup from the queue.** As with the built-in
+  controller, packets are consumed when the guest's injected VHCI task polls;
+  `next_deadline` stays None for the forwarding controller, so host pushes do
+  not schedule emulator time by themselves.

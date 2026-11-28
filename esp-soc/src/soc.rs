@@ -127,6 +127,15 @@ pub trait SocBus: Bus {
     fn ble_log_take(&mut self) -> Option<String> { None }
     /// The Bluetooth devices around the station (`--ble-nearby`) the virtual controller's scans report.
     fn ble_nearby(&mut self, _list: Vec<crate::ble::peer::Nearby>) -> Result<(), String> { Err("BLE is not enabled".into()) }
+    /// Opt in / out of external (page-side) HCI: the guest's H4 packets go to `ble_hci_take`
+    /// instead of the built-in virtual controller, and `ble_hci_rx_push` carries the page's
+    /// H4 packets back. Default off; a chip without the virtual controller refuses it.
+    fn ble_hci_forward(&mut self, _enabled: bool) -> Result<(), String> { Err("BLE HCI forwarding is not available".into()) }
+    fn ble_hci_forwarding(&self) -> bool { false }
+    /// Complete H4 packets from the guest since the last take, oldest first.
+    fn ble_hci_take(&mut self) -> Vec<Vec<u8>> { Vec::new() }
+    /// One complete H4 packet from the page to the guest.
+    fn ble_hci_rx_push(&mut self, _packet: &[u8]) -> Result<(), String> { Err("BLE HCI forwarding is not available".into()) }
     /// Put a virtual access point (`--wifi`) and the network behind it, with `nat` to the host if
     /// given, on the air the chip's WiFi MAC hears, logging as the bus's debug flags say. They
     /// survive a guest reboot. A second call replaces them and restarts the link's queues, pacing

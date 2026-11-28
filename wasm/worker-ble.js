@@ -46,6 +46,17 @@ function drain() {
       postMessage({ bleLine: dec.decode(mem().subarray(p, p + n)) });
     }
   }
+  // Opt-in HCI forwarding: hand the page each complete H4 packet from the guest. The
+  // page's controller answers with a `ble-hci-rx` op. Stock runs never enter this branch.
+  if (wasm && emu && wasm.esp32sim_ble_hci_take && wasm.esp32sim_ble_forwarding && wasm.esp32sim_ble_forwarding(emu)) {
+    const n = wasm.esp32sim_ble_hci_take(emu);
+    for (let i = 0; i < n; i++) {
+      const p = wasm.esp32sim_ble_hci_ptr(emu, i), len = wasm.esp32sim_ble_hci_len(emu, i);
+      const buf = new ArrayBuffer(len);
+      new Uint8Array(buf).set(mem().subarray(p, p + len));
+      postMessage({ bleHciTx: buf }, [buf]);
+    }
+  }
 }
 
 function loop() {
@@ -222,5 +233,10 @@ onmessage = async (ev) => {
     else if (m.op === 'ble-scan') { const rc = wasm.esp32sim_ble_scan(emu, m.enabled === false ? 0 : 1); postMessage({ bleScan: rc }); }
     else if (m.op === 'ble-command') { const rc = withBytes(enc.encode(m.command), (p, n) => wasm.esp32sim_ble_command(emu, p, n)); postMessage({ bleCommand: rc }); }
     else if (m.op === 'ble-virtual-command') { const rc = withBytes(enc.encode(m.command), (p, n) => wasm.esp32sim_ble_virtual_command(emu, p, n)); postMessage({ bleVirtualCommand: rc }); }
+    else if (m.op === 'ble-forward') { const rc = wasm.esp32sim_ble_forward(emu, m.enabled === false ? 0 : 1); postMessage({ bleForward: rc }); }
+    else if (m.op === 'ble-hci-rx') {
+      const rc = withBytes(new Uint8Array(m.data), (p, n) => wasm.esp32sim_ble_hci_rx_push(emu, p, n));
+      postMessage({ bleHciRx: rc });
+    }
   } catch (err) { postMessage({ log: '[worker] ' + (err && err.stack || err) }); running = false; if (m.op === 'start' || m.op === 'net-start') postMessage({ started: false, error: err.message || String(err) }); else postMessage({ stopped: 1 }); }
 };

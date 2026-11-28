@@ -55,6 +55,11 @@ pub struct Emu {
     out: Vec<(u8, Vec<u8>)>,
     ethernet_out: Vec<Vec<u8>>,
     ble_out: String,
+    /// H4 packets the guest sent while BLE HCI forwarding was on, last taken by
+    /// `esp32sim_ble_hci_take`. Each is kept as a separate index for the ptr/len pair.
+    hci_tx: Vec<Vec<u8>>,
+    /// Forwarding requested before `esp32sim_ble_virtual` (the ELF installs the hooks).
+    ble_forward: bool,
     /// the host side of the station's NAT queue (`esp32sim_nat_relay`), and the records last taken
     nat: Option<esp_soc::nat::QueueHandle>,
     nat_out: Vec<u8>,
@@ -282,7 +287,7 @@ unsafe fn new_impl(board: *const u8, board_len: usize, flash_mb: u32, psram_mb: 
     Box::into_raw(Box::new(Emu {
         m,
         bridge: bridge_state,
-        out: Vec::new(), ethernet_out: Vec::new(), ble_out: String::new(), nat: None, nat_out: Vec::new(), nat_left: Vec::new(), netmon: false,
+        out: Vec::new(), ethernet_out: Vec::new(), ble_out: String::new(), hci_tx: Vec::new(), ble_forward: false, nat: None, nat_out: Vec::new(), nat_left: Vec::new(), netmon: false,
         booted: false, rom_loaded: false,
         #[cfg(target_arch = "wasm32")]
         jit: BrowserJit::default(),

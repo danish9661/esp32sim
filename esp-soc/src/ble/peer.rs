@@ -557,6 +557,12 @@ pub struct Session {
     pub controller: Box<dyn HciController>,
     pub peer: Peer,
     cycles: u64,
+    /// The guest's link endpoints, kept so a controller restored from forwarding shares
+    /// the peer's link rather than starting with a disconnected one.
+    link: Link,
+    /// Set only while HCI forwarding is on; the queue is shared with the controller so
+    /// the host can take/push packets through the bus without borrowing the controller.
+    forward: Option<super::ForwardingQueue>,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -565,14 +571,47 @@ impl Default for Session {
     }
 }
 impl Session {
-    pub fn new(controller: Box<dyn HciController>, link: Link) -> Self { Self { controller, peer: Peer::new(link), cycles: 0 } }
-    /// A guest reset; the devices around stay, as they are not the chip's.
+    pub fn new(controller: Box<dyn HciController>, link: Link) -> Self {
+        Self { controller, peer: Peer::new(link.clone()), cycles: 0, link, forward: None }
+    }
+    /// A guest reset; the devices around stay, as they are not the chip's. Forwarding
+    /// stays installed across a reset, but both H4 queues are dropped with the controller.
     pub fn reset(&mut self) {
         self.controller.reset();
         let nearby = std::mem::take(&mut self.peer.nearby);
         self.peer = Peer::new(self.peer.link.clone());
         self.peer.nearby = nearby;
         self.cycles = 0;
+        if let Some(queue) = self.forward.clone() {
+            self.controller = Box::new(super::ForwardingController { queue });
+        }
+    }
+    pub fn is_forwarding(&self) -> bool { self.forward.is_some() }
+    /// Replace the built-in controller with an H4 pipe to the host. Idempotent: an
+    /// already-forwarding session keeps its queued packets.
+    pub fn forward_hci(&mut self) {
+        let queue = self.forward.get_or_insert_with(|| Rc::new(RefCell::new(super::Forwarding::default()))).clone();
+        self.controller = Box::new(super::ForwardingController { queue });
+    }
+    /// Go back to the built-in controller, dropping packets still queued for either side.
+    pub fn stop_forwarding(&mut self) {
+        if self.forward.take().is_some() {
+            self.controller = Box::new(Controller::new(self.link.clone()));
+        }
+    }
+    /// Complete H4 packets from the guest since the last take, oldest first.
+    pub fn take_hci(&mut self) -> Vec<Vec<u8>> {
+        self.forward.as_ref().map_or_else(Vec::new, |queue| queue.borrow_mut().tx.drain(..).collect())
+    }
+    /// One complete H4 packet from the host to the guest: a command, ACL, SCO or event
+    /// whose type byte is 1..=4 and whose length is 1..=MAX_HCI_PACKET.
+    pub fn push_hci(&mut self, packet: &[u8]) -> Result<(), String> {
+        let queue = self.forward.as_ref().ok_or("BLE HCI forwarding is not enabled")?;
+        if packet.is_empty() || packet.len() > super::MAX_HCI_PACKET || !matches!(packet[0], 1..=4) {
+            return Err(format!("invalid H4 packet: type must be 1..=4 and length 1..={}", super::MAX_HCI_PACKET));
+        }
+        queue.borrow_mut().rx.push_back(packet.to_vec());
+        Ok(())
     }
     pub fn advance_to(&mut self, cycles: u64) {
         self.cycles = cycles;
@@ -624,6 +663,43 @@ mod tests {
         c.command("connect").unwrap();
         while c.pop_packet().is_some() {}
     }
+    #[test]
+    fn opt_in_hci_forwarding_pipes_h4_packets_to_and_from_the_host() {
+        let mut c = Session::default();
+        cmd(&mut c, 0x0c03, &[]);
+        assert_eq!(c.pop_packet().unwrap(), [4, 14, 4, 1, 3, 12, 0], "stock controller answers before opt-in");
+        assert!(!c.is_forwarding());
+
+        c.forward_hci();
+        c.forward_hci(); // idempotent
+        assert!(c.is_forwarding());
+        cmd(&mut c, 0x0c03, &[]);
+        assert_eq!(c.take_hci(), vec![vec![1, 3, 12, 0]]);
+        assert!(c.take_hci().is_empty(), "a take drains the queue");
+        assert!(c.pop_packet().is_none(), "the built-in controller no longer answers");
+
+        let event = vec![4, 14, 4, 1, 3, 12, 0];
+        c.push_hci(&event).unwrap();
+        assert_eq!(c.pop_packet(), Some(event.clone()), "the page's event reaches the guest");
+        for bad in [&[][..], &[5, 0][..], &vec![4; super::MAX_HCI_PACKET + 1][..]] {
+            assert!(c.push_hci(bad).is_err());
+        }
+        cmd(&mut c, 0x1001, &[]);
+        assert_eq!(c.take_hci(), vec![vec![1, 1, 16, 0]]);
+        c.reset();
+        assert!(c.is_forwarding(), "a guest reset keeps the pipe");
+        assert!(c.take_hci().is_empty());
+        assert!(c.pop_packet().is_none());
+        cmd(&mut c, 0x1001, &[]);
+        assert_eq!(c.take_hci(), vec![vec![1, 1, 16, 0]]);
+
+        c.stop_forwarding();
+        assert!(!c.is_forwarding());
+        assert!(c.push_hci(&event).is_err());
+        cmd(&mut c, 0x0c03, &[]);
+        assert_eq!(c.pop_packet().unwrap(), [4, 14, 4, 1, 3, 12, 0], "the built-in controller is back");
+    }
+
     #[test]
     fn full_controller_commands_do_not_queue_in_hci_mode() {
         let mut session = Session::default();

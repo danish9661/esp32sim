@@ -79,10 +79,99 @@ pub unsafe extern "C" fn esp32sim_ble_virtual(e: *mut Emu, ptr: *const u8, len: 
         Ok(elf) => elf,
         Err(reason) => { log(&format!("[emu] ble: {reason}")); return 1 }
     };
+    let forward = e.ble_forward;
     let bus = e.m.bus();
     if let Err(reason) = bus.enable_ble(&elf) { log(&format!("[emu] ble: {reason}")); return 1 }
+    if forward {
+        if let Err(reason) = bus.ble_hci_forward(true) { log(&format!("[emu] ble: {reason}")); return 1 }
+    }
     bus.ble_keep_log();
     0
+}
+
+/// Opt in (`enabled != 0`) or out (`enabled == 0`) of page-side HCI forwarding: the guest's
+/// controller VHCI/H4 packets are handed to `esp32sim_ble_hci_take` instead of the built-in
+/// virtual controller, and the page's replies go in through `esp32sim_ble_hci_rx_push`.
+/// Call before boot. Needs the virtual controller's ELF (`esp32sim_ble_virtual`); either order
+/// works, so a page may enable forwarding before it has the ELF. Stock runs leave this off.
+/// Returns 0 on success, 1 after boot, for a chip without the virtual controller, or on an
+/// inconsistent transition; the reason goes to `host_log`.
+/// # Safety
+/// `e` must be a live emulator with exclusive access for this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_ble_forward(e: *mut Emu, enabled: u32) -> u32 {
+    let e = unsafe { &mut *e };
+    if e.booted { log("[emu] BLE HCI forwarding must be enabled before boot"); return 1 }
+    let on = enabled != 0;
+    if on {
+        if e.m.bus().ble_hci_forwarding() { return 0 }
+        // Without hooks there is nothing to forward yet: remember the request for
+        // `esp32sim_ble_virtual`, which installs the controller's guest-side intercept.
+        if e.m.bus().ble_enabled() {
+            if let Err(reason) = e.m.bus().ble_hci_forward(true) { log(&format!("[emu] ble: {reason}")); return 1 }
+        }
+        e.ble_forward = true;
+    } else {
+        e.ble_forward = false;
+        e.hci_tx.clear();
+        if e.m.bus().ble_hci_forwarding() {
+            if let Err(reason) = e.m.bus().ble_hci_forward(false) { log(&format!("[emu] ble: {reason}")); return 1 }
+        }
+    }
+    0
+}
+
+/// Whether HCI forwarding is currently installed on this emulator (0 or 1). Only true
+/// after the virtual controller's ELF has been accepted and `esp32sim_ble_forward(1)` called.
+/// # Safety
+/// `e` must be a live emulator with exclusive access for this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_ble_forwarding(e: *mut Emu) -> u32 {
+    u32::from(unsafe { &mut *e }.m.bus().ble_hci_forwarding())
+}
+
+/// Take the guest's H4 packets since the last take (or since forwarding was enabled),
+/// oldest first, and return their count. Each packet is a separate index for
+/// `esp32sim_ble_hci_ptr` / `esp32sim_ble_hci_len` and includes the H4 type byte.
+/// Returns zero when forwarding is off or nothing has been sent.
+/// # Safety
+/// `e` must be a live emulator with exclusive access for this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_ble_hci_take(e: *mut Emu) -> u32 {
+    let e = unsafe { &mut *e };
+    e.hci_tx = e.m.bus().ble_hci_take();
+    e.hci_tx.len() as u32
+}
+
+/// Bytes of taken packet `i`, valid until the next `esp32sim_ble_hci_take` or emulator
+/// deletion. Returns null when `i` is out of range; the bytes must not be modified.
+/// # Safety
+/// `e` must be live; the returned bytes must not be modified.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_ble_hci_ptr(e: *const Emu, i: u32) -> *const u8 {
+    unsafe { &*e }.hci_tx.get(i as usize).map_or(std::ptr::null(), Vec::as_ptr)
+}
+
+/// Length of taken packet `i`, or zero when `i` is out of range.
+/// # Safety
+/// `e` must be live and readable.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_ble_hci_len(e: *const Emu, i: u32) -> usize {
+    unsafe { &*e }.hci_tx.get(i as usize).map_or(0, Vec::len)
+}
+
+/// Give the guest one complete H4 packet from the page's controller: a command, ACL, SCO
+/// or event with its type byte first. Returns 0, or 1 when forwarding is off or the packet
+/// is empty, longer than 1024 bytes, or of an unknown H4 type; the reason goes to `host_log`.
+/// # Safety
+/// `e` must be live and exclusive; for nonzero `len`, `ptr` must be readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_ble_hci_rx_push(e: *mut Emu, ptr: *const u8, len: usize) -> u32 {
+    let e = unsafe { &mut *e };
+    match e.m.bus().ble_hci_rx_push(unsafe { super::bytes(ptr, len) }) {
+        Ok(()) => 0,
+        Err(reason) => { log(&format!("[emu] ble: {reason}")); 1 }
+    }
 }
 
 /// Give the virtual peer a command, as the CLI script's `ble` commands take it: `connect`,

@@ -49,6 +49,14 @@ impl esp_soc::SocBus for SocBus {
     fn ble_keep_log(&mut self) { self.ble.lines.keep(); }
     fn ble_log_take(&mut self) -> Option<String> { self.ble.lines.take() }
     fn ble_nearby(&mut self, list: Vec<esp_soc::ble::peer::Nearby>) -> Result<(), String> { self.ble.set_nearby(list, self.cycles, periph::CPU_HZ) }
+    fn ble_hci_forward(&mut self, enabled: bool) -> Result<(), String> {
+        if self.ble.hooks.is_empty() { return Err("BLE HCI forwarding requires the virtual BLE controller and the application ELF".into()) }
+        if enabled { self.ble.session.forward_hci(); } else { self.ble.session.stop_forwarding(); }
+        Ok(())
+    }
+    fn ble_hci_forwarding(&self) -> bool { self.ble.session.is_forwarding() }
+    fn ble_hci_take(&mut self) -> Vec<Vec<u8>> { self.ble.session.take_hci() }
+    fn ble_hci_rx_push(&mut self, packet: &[u8]) -> Result<(), String> { self.ble.session.push_hci(packet) }
     fn set_net_tap(&mut self, tap: esp_soc::netcap::NetTap) -> Result<(), String> {
         self.periph.wifi.link.set_tap(tap);
         Ok(())

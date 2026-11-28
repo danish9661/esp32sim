@@ -4,7 +4,7 @@
   "flash_mb": 8,
   "psram_mb": 2,
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4",
+  "wasmSha256": "5926a75722d82a3a390a309bb336b904c02047480c92f1d81373871ef1c19a3a",
   "loads": [
     [
       0,

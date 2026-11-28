@@ -1,0 +1,303 @@
+{
+  "chip": "c6",
+  "board": "esp32c6",
+  "firmware": {
+    "rom.elf": "788e1d38724aeb8fd974fa10c4a7b089c02627d35342ce84b9e0b12b239f3551",
+    "bootloader.bin": "c493007432054c421b946a05c4e4124eae969c357010ead9bc2f3249396f8123",
+    "ptable.bin": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1",
+    "app.bin": "25147b30b41da3b2da80dea8fb89bf0d244097733ecb20a2fa461bc93ab2e620",
+    "app.elf": "f60ae28dc9cb03f02c94a5fc61c9285f9113890cd472672c5ebe50e05a1eb3de"
+  },
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "5926a75722d82a3a390a309bb336b904c02047480c92f1d81373871ef1c19a3a",
+  "abi": [
+    "esp32sim_ble_forward",
+    "esp32sim_ble_hci_take",
+    "esp32sim_ble_hci_ptr",
+    "esp32sim_ble_hci_len",
+    "esp32sim_ble_hci_rx_push"
+  ],
+  "bootRc": 0,
+  "bleRc": 0,
+  "forwardRc": 0,
+  "forwarding": 1,
+  "protocol": "one H4 packet per ABI call; command/event round trip; Command Complete 0x0e with status 0",
+  "off": {
+    "loads": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "ble": 0,
+    "boot": 0,
+    "hciPackets": 0,
+    "cycles": 10000000
+  },
+  "rounds": [
+    {
+      "n": 1,
+      "tx": "01030c00",
+      "opcode": "0x0c03",
+      "cycles": 6000000,
+      "atMs": 125.60648500000002,
+      "rx": "040e0401030c00",
+      "rxAtMs": 125.78671700000001
+    },
+    {
+      "n": 2,
+      "tx": "01011000",
+      "opcode": "0x1001",
+      "cycles": 6400000,
+      "atMs": 126.888104,
+      "rx": "040e0c0101100008000008ffff0000",
+      "rxAtMs": 126.908954
+    },
+    {
+      "n": 3,
+      "tx": "01021000",
+      "opcode": "0x1002",
+      "cycles": 6800000,
+      "atMs": 127.92826300000002,
+      "rx": "040e44010210002000800000d000ab0000f0000000f822000008000000040000f7ffff080000000000f80700000004000000000000000000000000000000000000000000000000",
+      "rxAtMs": 127.95609300000001
+    },
+    {
+      "n": 4,
+      "tx": "01010c089088000200800020",
+      "opcode": "0x0c01",
+      "cycles": 7200000,
+      "atMs": 128.48164000000003,
+      "rx": "040e0401010c00",
+      "rxAtMs": 128.50115900000003
+    },
+    {
+      "n": 5,
+      "tx": "01630c080000800000000000",
+      "opcode": "0x0c63",
+      "cycles": 7600000,
+      "atMs": 129.16731700000003,
+      "rx": "040e0401630c00",
+      "rxAtMs": 129.18646800000005
+    },
+    {
+      "n": 6,
+      "tx": "010120087f06000000000000",
+      "opcode": "0x2001",
+      "cycles": 8000000,
+      "atMs": 129.715166,
+      "rx": "040e0401012000",
+      "rxAtMs": 129.72305300000005
+    },
+    {
+      "n": 7,
+      "tx": "01022000",
+      "opcode": "0x2002",
+      "cycles": 8400000,
+      "atMs": 130.36584300000004,
+      "rx": "040e0701022000fb0008",
+      "rxAtMs": 130.37000700000004
+    },
+    {
+      "n": 8,
+      "tx": "01032000",
+      "opcode": "0x2003",
+      "cycles": 8800000,
+      "atMs": 131.04047100000003,
+      "rx": "040e0c010320004000000000000000",
+      "rxAtMs": 131.045703
+    },
+    {
+      "n": 9,
+      "tx": "01091000",
+      "opcode": "0x1009",
+      "cycles": 9200000,
+      "atMs": 131.599013,
+      "rx": "040e0a01091000010000495302",
+      "rxAtMs": 131.60512500000004
+    },
+    {
+      "n": 10,
+      "tx": "01182000",
+      "opcode": "0x2018",
+      "cycles": 9600000,
+      "atMs": 142.33928100000003,
+      "rx": "040e0c011820000102030405060708",
+      "rxAtMs": 142.35446000000002
+    },
+    {
+      "n": 11,
+      "tx": "01182000",
+      "opcode": "0x2018",
+      "cycles": 10000000,
+      "atMs": 143.16688100000005,
+      "rx": "040e0c011820000102030405060708",
+      "rxAtMs": 143.17244400000004
+    },
+    {
+      "n": 12,
+      "tx": "012d200100",
+      "opcode": "0x202d",
+      "cycles": 10400000,
+      "atMs": 145.96944200000002,
+      "rx": "040e04012d2000",
+      "rxAtMs": 145.98087900000002
+    },
+    {
+      "n": 13,
+      "tx": "01292000",
+      "opcode": "0x2029",
+      "cycles": 10800000,
+      "atMs": 147.11053400000003,
+      "rx": "040e0401292000",
+      "rxAtMs": 147.11800700000003
+    },
+    {
+      "n": 14,
+      "tx": "012d200101",
+      "opcode": "0x202d",
+      "cycles": 11200000,
+      "atMs": 147.80906500000003,
+      "rx": "040e04012d2000",
+      "rxAtMs": 147.814006
+    },
+    {
+      "n": 15,
+      "tx": "010a200100",
+      "opcode": "0x200a",
+      "cycles": 11600000,
+      "atMs": 148.69710000000003,
+      "rx": "040e04010a2000",
+      "rxAtMs": 148.70394100000004
+    },
+    {
+      "n": 16,
+      "tx": "01272027000000000000000000000000000000000000000000000001020304050607080102030405060708",
+      "opcode": "0x2027",
+      "cycles": 12000000,
+      "atMs": 149.32430100000005,
+      "rx": "040e0401272000",
+      "rxAtMs": 149.32842900000003
+    },
+    {
+      "n": 17,
+      "tx": "014e20080000000000000001",
+      "opcode": "0x204e",
+      "cycles": 12400000,
+      "atMs": 149.890784,
+      "rx": "040e04014e2000",
+      "rxAtMs": 149.89474
+    },
+    {
+      "n": 18,
+      "tx": "0101fc00",
+      "opcode": "0xfc01",
+      "cycles": 12800000,
+      "atMs": 152.699676,
+      "rx": "040e040101fc00",
+      "rxAtMs": 152.70702800000004
+    },
+    {
+      "n": 19,
+      "tx": "01182000",
+      "opcode": "0x2018",
+      "cycles": 13200000,
+      "atMs": 157.45339800000005,
+      "rx": "040e0c011820000102030405060708",
+      "rxAtMs": 157.46491500000002
+    },
+    {
+      "n": 20,
+      "tx": "010520060102030405c6",
+      "opcode": "0x2005",
+      "cycles": 13600000,
+      "atMs": 158.304056,
+      "rx": "040e0401052000",
+      "rxAtMs": 158.31028700000002
+    },
+    {
+      "n": 21,
+      "tx": "01030c00",
+      "opcode": "0x0c03",
+      "cycles": 14000000,
+      "atMs": 159.8478,
+      "rx": "040e0401030c00",
+      "rxAtMs": 159.86373000000003
+    },
+    {
+      "n": 22,
+      "tx": "01011000",
+      "opcode": "0x1001",
+      "cycles": 14400000,
+      "atMs": 161.71867100000003,
+      "rx": "040e0c0101100008000008ffff0000",
+      "rxAtMs": 161.725483
+    },
+    {
+      "n": 23,
+      "tx": "01021000",
+      "opcode": "0x1002",
+      "cycles": 14800000,
+      "atMs": 162.49807200000004,
+      "rx": "040e44010210002000800000d000ab0000f0000000f822000008000000040000f7ffff080000000000f80700000004000000000000000000000000000000000000000000000000",
+      "rxAtMs": 162.516387
+    },
+    {
+      "n": 24,
+      "tx": "01010c089088000200800020",
+      "opcode": "0x0c01",
+      "cycles": 15200000,
+      "atMs": 164.05929600000002,
+      "rx": "040e0401010c00",
+      "rxAtMs": 164.07001000000002
+    }
+  ],
+  "firstTx": {
+    "n": 1,
+    "tx": "01030c00",
+    "opcode": "0x0c03",
+    "cycles": 6000000,
+    "atMs": 125.60648500000002,
+    "rx": "040e0401030c00",
+    "rxAtMs": 125.78671700000001
+  },
+  "firstReplyAtMs": 125.78855200000004,
+  "afterReply": {
+    "n": 2,
+    "tx": "01011000",
+    "opcode": "0x1001",
+    "cycles": 6400000,
+    "atMs": 126.888104,
+    "rx": "040e0c0101100008000008ffff0000",
+    "rxAtMs": 126.908954
+  },
+  "checks": {
+    "exports": true,
+    "elfAccepted": true,
+    "forwardAccepted": true,
+    "forwardingOn": true,
+    "booted": true,
+    "loads": true,
+    "defaultOff": true,
+    "guestHciSeen": true,
+    "pageAnswered": true,
+    "guestContinued": true,
+    "runClean": true
+  },
+  "allGreen": true,
+  "speed": {
+    "wallMs": 164.071031,
+    "emulatedSeconds": 0.095,
+    "insns": 15200000,
+    "mips": 92.64280176309735,
+    "ratio": 0.5790175110193584,
+    "slices": 38,
+    "roundTrips": 24,
+    "msPerRoundTrip": 6.836292958333334
+  },
+  "bleLineCount": 0,
+  "bleLinesHead": [],
+  "serialBytes": 558,
+  "serialTail": "ESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nStarting BLE work!\r\nE (161) NimBLE: Received status 0 \r\n\r\nE (161) NimBLE: Received status 0 \r\n\r\n",
+  "logsTail": []
+}
