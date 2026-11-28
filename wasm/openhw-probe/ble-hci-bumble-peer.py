@@ -85,10 +85,45 @@ class VendorCommandShim:
         if len(packet) >= 4 and packet[0] == 1:
             op = packet[1] | (packet[2] << 8)
             if op & 0xFC00 == 0xFC00:  # vendor-specific command
+                # Bluedroid expects its adv-report-flow-control vendor commands to
+                # succeed; NimBLE's 0xfc01 probe must report Unknown Command.
+                status = 0 if op in (0xFD09, 0xFD0A, 0xFD0C, 0xFD12, 0xFD16) else 1
+                self.target.send_hci_packet(hci.HCI_Command_Complete_Event(
+                    num_hci_command_packets=1, command_opcode=op,
+                    return_parameters=hci.HCI_GenericReturnParameters(data=bytes([status]))))
+                emit('vendor-acked', opcode=f'0x{op:04x}')
+                return
+            if op in (0x2022, 0x2020, 0x2023):
+                # LE Set Data Length / Read Suggested Data Length / Read Max Data
+                # Length: Bumble's controller has no handler; NimBLE expects success.
                 self.target.send_hci_packet(hci.HCI_Command_Complete_Event(
                     num_hci_command_packets=1, command_opcode=op,
                     return_parameters=hci.HCI_GenericReturnParameters(data=bytes([0]))))
-                emit('vendor-acked', opcode=f'0x{op:04x}')
+                emit('data-length-acked', opcode=f'0x{op:04x}')
+                return
+            if op == 0x041D:
+                # Read Remote Version Information is a BR/EDR command Bumble has
+                # no handler for. NimBLE sends it after an LE link is up and waits
+                # for the ack; without it the host resets 2 s later. Mirror the
+                # built-in controller: Command Status followed by event 0x0c.
+                handle = packet[4] | (packet[5] << 8)
+                # NimBLE treats a Command Status for this command as a malformed
+                # ack and resets; answer with Command Complete instead.
+                self.target.send_hci_packet(hci.HCI_Command_Complete_Event(
+                    num_hci_command_packets=1, command_opcode=op,
+                    return_parameters=hci.HCI_GenericReturnParameters(
+                        data=bytes([0, handle & 255, handle >> 8, 8, 0xFF, 0xFF, 0, 0]))))
+                emit('remote-version-acked', handle=handle)
+                return
+            if op == 0x2016:
+                handle = packet[4] | (packet[5] << 8)
+                self.target.send_hci_packet(hci.HCI_Command_Complete_Event(
+                    num_hci_command_packets=1, command_opcode=op,
+                    return_parameters=hci.HCI_GenericReturnParameters(data=bytes([0]))))
+                self.target.send_hci_packet(hci.HCI_LE_Read_Remote_Features_Complete_Event(
+                    status=hci.HCI_ErrorCode.SUCCESS, connection_handle=handle,
+                    le_features=bytes.fromhex('ff49010000000000')))
+                emit('remote-features-acked', handle=handle)
                 return
         self.target.on_packet(packet)
 
@@ -120,6 +155,8 @@ async def main():
         'on_hci_read_local_version_information_command': 0x1001,
         'on_hci_read_local_supported_commands_command': 0x1002,
         'on_hci_read_local_features_command': 0x1003,
+        'on_hci_read_buffer_size_command': 0x1005,
+        'on_hci_write_default_erroneous_data_reporting_command': 0x0C5B,
         'on_hci_le_read_buffer_size_command': 0x2002,
         'on_hci_le_read_local_supported_features_command': 0x2003,
     }
@@ -131,8 +168,18 @@ async def main():
     fixed('on_hci_read_local_version_information_command', [0, 8, 0, 0, 8, 0xff, 0xff, 0, 0])
     fixed('on_hci_read_local_supported_commands_command', commands)
     fixed('on_hci_read_local_features_command', [0, 0, 0, 0, 0, 0x40, 0, 0, 0x80])
+    fixed('on_hci_read_buffer_size_command', [0, 0xfb, 0, 0, 8, 0, 0, 0])
+    fixed('on_hci_write_default_erroneous_data_reporting_command', [0])
     fixed('on_hci_le_read_buffer_size_command', [0, 0xfb, 0, 8])
-    fixed('on_hci_le_read_local_supported_features_command', [0, 0x40, 0, 0, 0, 0, 0, 0, 0])
+    fixed('on_hci_le_read_local_supported_features_command', [0, 0x41, 0, 0, 0, 0, 0, 0, 0])
+
+    # Keep the controller's link-layer address at the public address the phone
+    # connected to. If we let the guest's LE Set Random Address change it,
+    # Bumble's LocalLink cannot find the connection for subsequent ACL traffic
+    # and logs "no connection for <random address>".
+    def keep_public_address(self, _command):
+        return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+    controller.on_hci_le_set_random_address_command = keep_public_address.__get__(controller, Controller)
     phone_controller = Controller('phone-controller', link=link, public_address='AA:BB:CC:DD:EE:FF')
     host = Host()
     host.controller = phone_controller
@@ -168,6 +215,14 @@ async def main():
     try:
         connection = await phone.connect(target.address, timeout=10)
         emit('connected', address=str(target.address))
+        try:
+            emit('pairing-start')
+            await asyncio.wait_for(phone.pair(connection), timeout=15)
+            emit('pairing-complete', encrypted=bool(getattr(connection, 'encrypted', False)),
+                 encryption=str(getattr(connection, 'encryption', None)))
+        except Exception as error:
+            emit('pairing-failed', reason=f'{type(error).__name__}: {error}',
+                 encryption=str(getattr(connection, 'encryption', None)))
         peer = Peer(connection)
         await peer.discover_services()
         for service in peer.services:

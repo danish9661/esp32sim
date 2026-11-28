@@ -24,7 +24,7 @@
   "runRc": 0,
   "cycles": 7600000,
   "insns": 7600000,
-  "wallMs": 180.588096,
+  "wallMs": 138.341243,
   "wasmUnitProof": "esp-soc/src/ble/peer.rs::a_long_acl_packet_from_the_host_is_fragmented_for_nimble_reassembly asserts exact bytes and reassembly",
   "checks": {
     "booted": true,

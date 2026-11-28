@@ -1,0 +1,92 @@
+<!doctype html><html><head><meta charset="utf-8"><title>esp32sim Pyodide HCI relay proof</title></head><body><p id="status">starting</p><script type="module">
+// Browser page: Worker(WASM guest) <-> WebSocket echo <-> Pyodide Python H4 client.
+const ev = window.__evidence = { text: [], replies: [], tx: [], rx: [], pyReplies: [], pyodide: null, status: '', error: null };
+const w = new Worker('/wasm/worker-ble.js', { type: 'module' });
+let cfg = null, elf = null, started = false, sentCreate = false, ws = null;
+const setStatus = s => { ev.status = s; document.getElementById('status').textContent = s; };
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+w.onmessage = async e => {
+  const m = e.data;
+  if (m.log !== undefined) { (ev.log ||= []).push(m.log); }
+  if (m.text !== undefined) { let j; try { j = JSON.parse(m.text); } catch { return; } if (j.t === 'serial') ev.text.push(j.data); }
+  if (m.ble !== undefined || m.bleForward !== undefined || m.bleHciRx !== undefined || m.started !== undefined) ev.replies.push(m);
+  if (m.bleHciTx !== undefined) {
+    const bytes = new Uint8Array(m.bleHciTx);
+    const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    ev.tx.push(hex);
+    // One H4 packet per binary WebSocket frame; the Node relay echoes it back.
+    if (ws && ws.readyState === 1) ws.send(bytes);
+  }
+  if (m.ready) {
+    setStatus('ready');
+    if (cfg && !sentCreate) { sentCreate = true; w.postMessage({ op: 'create', board: cfg.board, flash_mb: cfg.flash_mb, psram_mb: cfg.psram_mb, jit: true }); }
+  }
+  if (m.created !== undefined) {
+    if (!m.created) return;
+    for (const [kind, url] of cfg.files) {
+      const b = await (await fetch(url)).arrayBuffer();
+      w.postMessage({ op: 'load', kind, data: b }, [b]);
+    }
+  }
+  if (m.loaded !== undefined && m.loaded === cfg.files.at(-1)[0]) {
+    const copy = elf.slice(0);
+    w.postMessage({ op: 'ble', enable: 'virtual', elf: copy }, [copy]);
+    w.postMessage({ op: 'ble-forward', enabled: true });
+    w.postMessage({ op: 'start' });
+    started = true;
+    setStatus('started');
+  }
+};
+w.onerror = e => { ev.error = String(e.message || e); setStatus('error: ' + ev.error); };
+
+window.__start = async (c) => {
+  cfg = c; ev.config = c;
+  elf = await (await fetch(c.elf)).arrayBuffer();
+  // Pyodide runs a minimal Python HCI client in this page.
+  const { loadPyodide } = await import('https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.mjs');
+  const py = await loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/' });
+  ev.pyodide = { version: py.version, python: await py.runPythonAsync('import sys; sys.version.split()[0]') };
+  await py.runPythonAsync(`
+OK = {0x0c03, 0x1001, 0x1002, 0x1003, 0x0c01, 0x0c63, 0x2001, 0x2002, 0x2003,
+      0x0c14, 0x1005, 0x1009, 0x2018, 0x202d, 0x2029, 0x200a, 0x2027, 0x204e,
+      0xfc01, 0x2008, 0x2009, 0x2005, 0x2006, 0x200b, 0x200c}
+TABLE = {
+  0x1001: bytes([0,8,0,0,8,0xff,0xff,0,0]),
+  0x1002: bytes([0,0x20,0,0x80,0,0,0,0,0xd0,0,0xab,0,0,0,0,0xf0,0,0,0,0,0xf8,0,0x22,0,0,0,0,0,8,0,0,0,4,0,0,0,0xf7,0xff,0xff,0,8,0,0,0,0,0xf8,7,0,0,0,0,0,4,0,0,0,0,0,0,0,0]),
+  0x1003: bytes([0,0,0,0,0,0x40,0,0,0x80]),
+  0x1005: bytes([0,0xfb,0,0,8,0,0,0]),
+  0x1009: bytes([0,1,0,0,0x49,0x53,2]),
+  0x2002: bytes([0,0xfb,0,8]),
+  0x2003: bytes([0,0x40,0,0,0,0,0,0,0]),
+  0x2018: bytes([0,1,2,3,4,5,6,7,8]),
+}
+def answer(h):
+    b = bytes.fromhex(h)
+    if len(b) < 4 or b[0] != 1 or len(b) != 4 + b[3]:
+        return ''
+    op = b[1] | (b[2] << 8)
+    params = TABLE.get(op)
+    if params is None:
+        params = bytes([0 if op in OK else 1])
+    return (bytes([4, 14, 3 + len(params), 1, op & 255, op >> 8]) + params).hex()
+`);
+  window.__answer = (h) => py.globals.get('answer')(h);
+
+  ws = new WebSocket(c.wsUrl);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => setStatus('ws-open');
+  ws.onmessage = async (m) => {
+    const bytes = new Uint8Array(m.data);
+    ev.rx.push([...bytes].map(b => b.toString(16).padStart(2, '0')).join(''));
+    const reply = window.__answer([...bytes].map(b => b.toString(16).padStart(2, '0')).join(''));
+    if (reply) {
+      ev.pyReplies.push(reply);
+      const out = Uint8Array.from(reply.match(/../g).map(h => parseInt(h, 16)));
+      w.postMessage({ op: 'ble-hci-rx', data: out.buffer }, [out.buffer]);
+    }
+  };
+  const buf = await (await fetch('/wasm/esp32sim-bridge.wasm')).arrayBuffer();
+  w.postMessage({ op: 'init', wasm: buf }, [buf]);
+};
+</script></body></html>

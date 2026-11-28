@@ -841,3 +841,27 @@ lint (Rust 1.99.1), untouched here. Re-ran on the rebuilt WASM and all green:
 `wifi-proof.mjs` S3/C3/C6/classic ESP32, `components-proof.mjs` S3/C3/classic
 ESP32, and the original 24-round-trip `ble-hci-proof.mjs` on all four chips.
 No push was made.
+
+## 15. Gap-closure loop, round 2 (same branch `md`, no push)
+
+Date 2026-11-28. No Rust or WASM source changed in this round: the artifact is
+still `f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0`.
+Only probe harnesses, evidence and this document changed.
+
+### Round-2 status (supersedes the open rows of §14)
+
+| Item | Status | Evidence / blocker |
+| --- | --- | --- |
+| Bumble GATT interop | **Closed for C3 / S3 / C6**; classic ESP32 blocked | `ble-hci-bumble-proof.mjs` + `ble-hci-bumble-peer.py` now drive a real Bumble 0.0.231 Controller/Host/Device over Bumble's `ws-server` H4 transport. The C3/S3/C6 runs report `{"allGreen":true}` with events `advertisement`, `connected`, `gatt-complete`, and on C3 `disconnected`. The custom characteristic read returned `48656c6c6f20576f726c642073617973204e65696c` ("Hello World says Neil"), Bumble wrote `4f4857` and read it back as `4f4857`; 838 bytes guest→Bumble and 1,093 back on C3 (C6: 834/1,078). The missing pieces that made the guest connectable were: answer vendor `0xfc01` as Unknown Command (`0xfc00` vendors `0xfd09/0xfd0a/0xfd0c/0xfd12/0xfd16` must succeed for Bluedroid); shim start-up information responses to the values the guest accepts; answer `0x1005` (the first opcode map entry was missing); answer `Read Remote Version Information` (`0x041d`) with **Command Complete**, not Command Status (a Command Status made NimBLE log `Received status 0` and reset); answer `0x2016` and `0x2022` with Command Complete; and stop Bumble's `LE Set Random Address` handler from changing the link address (otherwise `LocalLink` logs "no connection for <random address>" and drops the ATT traffic). Classic ESP32 gets past several of these but then crashes under Bumble (`Guru Meditation` / `ELF file SHA256` in its serial, no advertisement): Bluedroid over a Bumble controller is **not** proven. |
+| JustWorks / LE Secure Connections | **Partially closed: encryption proven, pairing not fully complete** | With `phone.pair(connection)` in the Bumble peer, the H4 wire contains a full SC exchange on CID 6: Pairing Request `0103000d100303`, Pairing Response `02030008100303`, public keys (`0c`), confirm (`03`), random (`04`) and DHKey checks (`0d`) in both directions (10 SMP packets on C3). HCI Encryption Change `04080400010001` (status 0, handle 1, encryption enabled) was observed, and the subsequent Bumble GATT read/write succeeded while encrypted. The guest nevertheless ends with SMP Pairing Failed bytes `0508` (reason 0x08, UNSPECIFIED_REASON) and Bumble reports `smp/UNSPECIFIED_REASON [0x8]`; the link is encrypted but Bumble does not call the pairing complete. This is reported honestly, not claimed as full pairing or authenticated bonding. |
+| Pyodide / browser relay | **Closed** | `ble-hci-pyodide-page.html` + `ble-hci-pyodide-proof.mjs` load Pyodide 0.27.7 (Python 3.12.7) from jsDelivr in headless Chromium, run a minimal Python HCI client in the page, and bridge the WASM guest's forwarded H4 through a binary WebSocket echo relay: 9 echoes, 6 guest commands, 6 Python answers, first command `01030c00`, first Python reply `040e0401030c00`, `bleForward === 0` and `bleHciRx === 0` replies, no page errors, 3,398 ms wall (`wasm/openhw-c3-ble-hci-pyodide-evidence.json`). This proves a browser-page H4 round trip with Python; it is not a Pyodide+Bumble proof. |
+| Linux `hciN` sockets | **Blocked** | `hci0` exists and BlueZ reports it powered (`AC:F2:...`, version 0x0c). As uid 1000 with `CapEff 0x0000000000000000`, a Python `AF_BLUETOOTH`/`SOCK_RAW`/`BTPROTO_HCI` socket opens and binds and `send()` succeeds, but `HCI_Read_Local_Version_Information` gets no event (`recv` timeout after 3 s); setting `HCI_FILTER` returns `EINVAL` in this environment. BlueZ owns the adapter and there is no `CAP_NET_ADMIN`; a real `--ble-hci hciN` backend needs either root/`setcap cap_net_admin` or a dedicated adapter. Browser/WASM has no `AF_BLUETOOTH` API at all. Evidence: `wasm/openhw-linux-hci-socket-evidence.json`. |
+| BR/EDR and RF physics | **Blocked (architectural, unchanged)** | The forwarded H4 pipe is transport-only. There is no link manager, SCO, inquiry/SDP, radio front end, path loss or interference model; `esp-soc/src/ble/vhci.rs:270` states the virtual controller is LE-only in mode 2. No registration or timing was faked. |
+
+### Round-2 checks
+
+No Rust changes, so the §14 `cargo check`, targeted tests, Clippy results and
+WASM hash still apply. Re-ran on the unchanged artifact: Bumble proofs
+C3/S3/C6 all green (including the encrypted GATT and SMP byte capture),
+Pyodide browser proof green, and the pre-existing boot/BLE/WiFi/component/HCI
+proofs remain green. No push was made.

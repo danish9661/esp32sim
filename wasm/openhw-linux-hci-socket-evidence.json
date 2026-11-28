@@ -1,0 +1,10 @@
+{
+  "uid": 1000,
+  "open": "ok",
+  "filter": "OSError: [Errno 22] Invalid argument",
+  "bind": "ok",
+  "send": "ok",
+  "recv": "TimeoutError: timed out",
+  "cap_eff": "CapEff:\t0000000000000000",
+  "note": "hci0 exists and is powered, but raw HCI command received no event without CAP_NET_ADMIN; BlueZ owns the adapter. WASM/browser cannot open AF_BLUETOOTH at all."
+}

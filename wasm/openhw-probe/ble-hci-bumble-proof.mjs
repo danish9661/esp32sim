@@ -63,7 +63,7 @@ await new Promise((resolve, reject) => {
 });
 
 let slices = 0, runRc = 0;
-while (slices < 20000) {
+while (slices < 60000) {
   runRc = r.run(100_000);
   slices++;
   for (const packet of r.takeHci()) {
@@ -85,16 +85,34 @@ const write = events.find((e) => e.event === 'write');
 const readBack = events.find((e) => e.event === 'read-back');
 const complete = events.find((e) => e.event === 'gatt-complete');
 const failed = events.find((e) => e.event === 'failed');
+// H4 HCI Encryption Change (0x08): status 0, handle 1, encryption enabled (1).
+const encryptionEvents = wire.fromBumble.filter((p) => p.hex.startsWith('0408'));
+const encrypted = encryptionEvents.some((p) => p.hex === '04080400010001');
+// SMP on CID 6: 0x05 is Pairing Failed; the guest's is reason 0x08.
+function smpOnCid6(p) {
+  const h = p.hex, b = h.length / 2;
+  if (b < 9 || h.slice(0, 2) !== '02') return null;
+  const n = parseInt(h.slice(6, 8), 16) | (parseInt(h.slice(8, 10), 16) << 8);
+  if (n !== b - 5 || n < 4) return null;
+  const cid = parseInt(h.slice(14, 16), 16) | (parseInt(h.slice(16, 18), 16) << 8);
+  return cid === 6 ? h.slice(18) : null;
+}
+const smp = { toBumble: wire.toBumble.map(smpOnCid6).filter(Boolean), fromBumble: wire.fromBumble.map(smpOnCid6).filter(Boolean) };
+const pairingFailedBytes = smp.toBumble.filter((s) => s.startsWith('05'));
 const checks = {
   booted: r.bootRc === 0 && r.bleRc === 0 && r.forwardRc === 0,
+  hciEncryptionEnabled: encrypted,
+  scPublicKeysExchanged: smp.toBumble.some((s) => s.startsWith('0c')) && smp.fromBumble.some((s) => s.startsWith('0c')),
+  scConfirmRandomDhkey: smp.toBumble.some((s) => s.startsWith('03'))
+    && ['04', '0d'].every((code) => smp.toBumble.some((s) => s.startsWith(code)) && smp.fromBumble.some((s) => s.startsWith(code))),
   bumbleStarted: events.some((e) => e.event === 'ready'),
   hciToBumble: wire.toBumble.length >= 8,
   hciFromBumble: wire.fromBumble.length >= 8,
   bumbleSawAdvertisement: !!adv,
   bumbleConnected: !!connected,
-  bumbleGattRead: !!read && read.value.length > 0,
-  bumbleGattWrite: !!write && write.value === '4f4857',
-  bumbleGattReadBack: !!readBack && readBack.value === '4f4857',
+  bumbleGattRead: events.some((e) => e.event === 'read' && e.value === '48656c6c6f20576f726c642073617973204e65696c'),
+  bumbleGattWrite: events.some((e) => e.event === 'write' && e.value === '4f4857'),
+  bumbleGattReadBack: events.some((e) => e.event === 'read-back' && e.value === '4f4857'),
   bumbleComplete: !!complete && !failed,
   runClean: runRc === 0 && !r.logs.some((l) => l.includes('panic')),
 };
@@ -107,11 +125,22 @@ const ev = {
     fromBumble: wire.fromBumble.reduce((n, p) => n + p.hex.length / 2, 0) },
   wireHead: { toBumble: wire.toBumble.slice(0, 60), fromBumble: wire.fromBumble.slice(0, 60) },
   events, failed, peerLogTail: peerLog.slice(-4),
-  note: 'GATT read/write over forwarded HCI with a real Bumble host/controller; no RF timing claimed',
+  pairing: {
+    check: 'Bumble host pairing over the forwarded H4 link; the guest is the peripheral',
+    events: events.filter((e) => e.event.includes('pair')),
+    smp, smpCid: 6, smpBytes: { toBumble: smp.toBumble.length, fromBumble: smp.fromBumble.length },
+    hciEncryptionEvents: encryptionEvents.map((p) => p.hex), encryptionEnabled: encrypted,
+    guestPairingFailed: pairingFailedBytes,
+    status: encrypted
+      ? 'link encryption enabled and encrypted GATT succeeded, but guest sent SMP Pairing Failed 0x08 at the end: pairing NOT fully complete'
+      : 'no HCI Encryption Change with encryption enabled observed',
+  },
+  note: 'GATT read/write and HCI encryption over forwarded HCI with a real Bumble host/controller; guest Pairing Failed 0x08 is reported honestly; no RF timing claimed',
   checks, allGreen: Object.values(checks).every(Boolean),
   serialTail: r.text().slice(-200), logsTail: r.logs.slice(-8),
 };
 fs.writeFileSync(path.join(rootDir, 'wasm', `openhw-${chip}-ble-hci-bumble-evidence.json`), JSON.stringify(ev, null, 2));
+if (process.env.BLE_HCI_DUMP) fs.writeFileSync(process.env.BLE_HCI_DUMP, JSON.stringify(wire));
 console.log(chip, JSON.stringify({ ok: ev.allGreen, events: events.map((e) => e.event),
   read: read?.value, write: write?.value, readBack: readBack?.value, failed: failed?.reason,
   wire: ev.wireBytes, wallMs: Math.round(wallMs),

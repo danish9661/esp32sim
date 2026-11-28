@@ -25,11 +25,11 @@
     },
     "runRc": 0,
     "slices": 306,
-    "wallMs": 2087.521739,
+    "wallMs": 1381.700232,
     "emulatedSeconds": 1.9125,
     "insns": 306000000,
-    "mips": 146.58529982379267,
-    "ratio": 0.9161581238987042,
+    "mips": 221.4662724323839,
+    "ratio": 1.3841642027023995,
     "netFrames": 19,
     "nat": {
       "resolve": 1,
@@ -122,11 +122,11 @@
       },
       "runRc": 0,
       "slices": 480,
-      "wallMs": 2928.3581580000005,
+      "wallMs": 1754.378727,
       "emulatedSeconds": 3,
       "insns": 480000000,
-      "mips": 163.91437594089538,
-      "ratio": 1.0244648496305961,
+      "mips": 273.60112877155285,
+      "ratio": 1.7100070548222055,
       "netFrames": 25,
       "nat": {
         "resolve": 1,
@@ -225,13 +225,13 @@
         "relayRc": 0
       },
       "runRc": 0,
-      "slices": 496,
-      "wallMs": 3001.710065,
-      "emulatedSeconds": 3.1,
-      "insns": 496000000,
-      "mips": 165.2391434413903,
-      "ratio": 1.0327446465086894,
-      "netFrames": 25,
+      "slices": 781,
+      "wallMs": 3000.0103200000003,
+      "emulatedSeconds": 4.88125,
+      "insns": 781000000,
+      "mips": 260.3324377897473,
+      "ratio": 1.6270777361859206,
+      "netFrames": 27,
       "nat": {
         "resolve": 1,
         "resolved": 1,
@@ -298,10 +298,10 @@
           "data": ""
         }
       ],
-      "statCount": 154,
+      "statCount": 244,
       "lastStat": {
-        "time": 3.08,
-        "insns": 492802876
+        "time": 4.88,
+        "insns": 780804028
       },
       "serial": "ESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nWIFI-START\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
       "serialBytes": 559,
