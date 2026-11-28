@@ -774,3 +774,34 @@ were rerun on the rebuilt WASM and remain green: `ble-proof.mjs s3|c3|c6|esp32`
   controller, packets are consumed when the guest's injected VHCI task polls;
   `next_deadline` stays None for the forwarding controller, so host pushes do
   not schedule emulator time by themselves.
+
+## 13. Unified-gateway frame relay (OpenHW frontend `esp32sc`)
+
+The rebuilt WASM exports `esp32sim_ethernet_relay/take/ptr/len/receive`
+(frame-level, 14–1518 byte Ethernet, no FCS). Source inspection shows
+implementations in **all four** relevant SoC crates: `esp32/src/soc.rs:107`,
+`esp32s3/src/soc.rs:91`, `esp32c3/src/soc.rs:74`, `esp32c6/src/soc.rs:62`
+(`set_ethernet_relay`, `take_ethernet_frames`, `receive_ethernet_frame`).
+The socket-level `esp32sim_nat_relay` is deliberately not used.
+
+Frontend `src/worker/runners/esp32sc-runner.ts` now has a small adapter:
+board attrs `gateway:1` / `gatewayUrl` (or runner options) opt in; when absent
+no link is created and the per-tick pump is skipped by a single boolean test.
+On opt-in it configures a virtual AP (`ssid=ESP-GUEST` by default), calls
+`esp32sim_ethernet_relay(e,1)`, opens `GatewayLink` to
+`ws://127.0.0.1:5030/api/network-gateway?sessionId=<room>`, drains ≤64 TX
+frames per pump via `take/ptr/len` (fresh WASM memory view after every call)
+and feeds ≤8 RX frames per pump into `esp32sim_ethernet_receive`.
+`BOARD_IP` status is handled by `onFrame`/`onStatus`; this gateway build did
+not emit `BOARD_IP` in frame-relay mode (status `ip` empty) — the DHCP lease
+arrives as a relay frame. `close()`/`resetEngine()` close the link and turn
+the relay back off, restoring the internal VirtualNet path.
+
+`tests/e2e/esp32sc-gateway.spec.js` (built `dist`, static :5174) proves
+`STATUS=3`, `IP=192.168.4.3`, `HTTP-CODE:200`, `HTTP-BODY:hello-openhw`
+through the gateway NAT to `10.150.211.85:8092`, room `esp32sc-gw-room`,
+worker status `{"room":"esp32sc-gw-room","ip":"","up":true}`, relay frame
+counters `out:18 / in:34`. Gateway-off A/B (same harness, quiet runs):
+guest/wall **1.000 before → 0.999 after** and needle wall **2427 → 2474 ms**
+(+1.9 %, inside host noise); the adapter adds no work when disabled. No RF
+or silicon correlation is claimed.
