@@ -16,6 +16,9 @@ const CFG = {
   s3: { board: 'none', chipName: 'esp32s3', flash_mb: 4, psram_mb: 2 },
   c3: { board: 'esp32c3', chipName: 'esp32c3', flash_mb: 4, psram_mb: 0 },
   c6: { board: 'esp32c6', chipName: 'esp32c6', flash_mb: 4, psram_mb: 0 },
+  esp32: { board: 'esp32', chipName: 'esp32', flash_mb: 4, psram_mb: 0, dir: 'esp32' },
+  'ttgo-tdisplay': { board: 'ttgo-tdisplay', chipName: 'esp32', flash_mb: 4, psram_mb: 0, dir: 'esp32' },
+  'ai-thinker-cam': { board: 'ai-thinker-cam', chipName: 'esp32', flash_mb: 4, psram_mb: 0, dir: 'esp32' },
 }[chip];
 if (!CFG) throw new Error('unknown chip');
 const NEARBY = 'name=OpenHW-Peer,addr=60:55:f9:00:11:24,type=public,rssi=-60';
@@ -23,7 +26,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const sleepPage = (page, ms) => page.waitForTimeout(ms);
 
 async function run(page, example) {
-  const d = `${chip}-ble-${example}`;
+  const d = `${CFG.dir || chip}-ble-${example}`;
   const files = [[0, `/wasm/openhw-probe/fw/${d}/rom.elf`], [1, `/wasm/openhw-probe/fw/${d}/bootloader.bin`],
                  [2, `/wasm/openhw-probe/fw/${d}/ptable.bin`], [3, `/wasm/openhw-probe/fw/${d}/app.bin`]];
   const t0 = Date.now();
@@ -31,17 +34,37 @@ async function run(page, example) {
     board: CFG.board, flash_mb: CFG.flash_mb, psram_mb: CFG.psram_mb,
     elf: `/wasm/openhw-probe/fw/${d}/app.elf`, files, nearby: NEARBY,
   });
-  const needle = example === 'scan' ? 'Advertised Device:' : 'Characteristic defined!';
+  // Wait for the virtual peer itself: a scan can print a real-looking local
+  // advertisement before the nearby peer is reported (classic ESP32).
+  const needle = example === 'scan' ? 'OpenHW-Peer' : 'Characteristic defined!';
   let booted = true;
   try {
     await page.waitForFunction((n) => window.__evidence.text.join('').includes(n) || window.__evidence.error, needle, { timeout: 60000 });
   } catch { booted = false; }
   const commands = [];
+  // The custom characteristic's value handle differs between chips (0x0010 on
+  // S3/C3/C6, 0x002a on classic ESP32): discover it from the ATT table first.
+  let handle = null;
   if (example === 'server' && booted) {
-    for (const cmd of ['connect', 'discover', 'read 0x0010', 'write 0x0010 6869']) {
+    const until = async (re, cmd) => {
       await page.evaluate((c) => window.__command(c), cmd);
       commands.push(cmd);
-      await sleepPage(page, 1800);
+      for (let i = 0; i < 60; i++) {
+        await sleepPage(page, 200);
+        const lines = await page.evaluate(() => window.__evidence.bleLines);
+        const hit = lines.find((l) => re.test(l));
+        if (hit) return hit;
+      }
+      return null;
+    };
+    await until(/connected handle=/, 'connect');
+    await until(/discovery complete/, 'discover');
+    const att = await page.evaluate(() => window.__evidence.bleLines);
+    const line = att.find((l) => /attribute handle=0x[0-9a-f]+ uuid=beb5483e-36e1-4688-b7f5-ea07361b26a8/.test(l));
+    if (line) handle = line.match(/handle=(0x[0-9a-f]+)/)[1];
+    if (handle) {
+      await until(new RegExp(`read handle=${handle}`), `read ${handle}`);
+      await until(new RegExp(`write complete handle=${handle}`), `write ${handle} 6869`);
     }
   }
   const ev = await page.evaluate(() => window.__evidence);
@@ -58,13 +81,14 @@ async function run(page, example) {
     boot: text.includes(needle),
     scan_peer: example !== 'scan' || /OpenHW-Peer/.test(text),
     connected: example !== 'server' || lines.some((l) => /connected handle=/.test(l)),
-    read: example !== 'server' || lines.some((l) => /read handle=0x0010/.test(l)),
-    write: example !== 'server' || lines.some((l) => /write complete handle=0x0010/.test(l)),
+    att_handle: example !== 'server' || handle !== null,
+    read: example !== 'server' || !!handle && lines.some((l) => l.includes(`read handle=${handle}`)),
+    write: example !== 'server' || !!handle && lines.some((l) => l.includes(`write complete handle=${handle}`)),
     commands_ok: example !== 'server' || replies.filter((r) => r.bleVirtualCommand !== undefined).length === 4
       && replies.filter((r) => r.bleVirtualCommand !== undefined).every((r) => r.bleVirtualCommand === 0),
   };
   return {
-    example, commands, checks, allGreen: Object.values(checks).every(Boolean),
+    example, commands, attHandle: handle, checks, allGreen: Object.values(checks).every(Boolean),
     board: ev.board || null, error: ev.error, status: ev.status,
     wallMs, emulatedSeconds: last.time, insns: last.insns,
     mips: last.insns / (wallMs / 1000) / 1e6, ratio: last.time / (wallMs / 1000),
@@ -92,8 +116,11 @@ for (const example of ['scan', 'server']) {
 }
 await browser.close();
 const wasmBytes = fs.readFileSync(path.join(root, 'wasm', 'esp32sim-bridge.wasm'));
+const fwDir = path.join(here, 'fw');
+const firmware = Object.fromEntries(['scan', 'server'].flatMap((ex) => ['rom.elf', 'bootloader.bin', 'ptable.bin', 'app.bin', 'app.elf']
+  .map((f) => [`${ex}/${f}`, crypto.createHash('sha256').update(fs.readFileSync(path.join(fwDir, `${CFG.dir || chip}-ble-${ex}`, f))).digest('hex')])));
 const ev = {
-  chip, board: CFG.board, wasm: 'wasm/esp32sim-bridge.wasm',
+  chip, board: CFG.board, wasm: 'wasm/esp32sim-bridge.wasm', firmware,
   wasmSha256: crypto.createHash('sha256').update(wasmBytes).digest('hex'),
   worker: 'wasm/worker-ble.js', nearby: NEARBY,
   runs, allGreen: runs.every((r) => r.allGreen),

@@ -1,0 +1,104 @@
+{
+  "p4": {
+    "board": "esp32p4-rev3",
+    "chip": "esp32p4",
+    "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+    "elf": "wasm/openhw-probe/fw/esp32-ble-server/app.elf",
+    "elfSha256": "b9f4e06e62a63fbdb314bf4f68e325eff3da488d5e9641c5f8ffad775ab95e5d",
+    "wifi": {
+      "rc": 1,
+      "hostLog": [
+        "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+        "[emu] wifi: this chip has no WiFi"
+      ]
+    },
+    "ble": {
+      "rc": 1,
+      "hostLog": [
+        "[emu] ble: BLE is unsupported on this chip"
+      ]
+    },
+    "bleFull": null,
+    "natRelay": {
+      "rc": 1,
+      "hostLog": [
+        "[emu] nat relay: this chip has no WiFi"
+      ]
+    }
+  },
+  "p4c6": {
+    "board": "esp32p4-rev3+c6",
+    "chip": "esp32p4",
+    "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+    "elf": "wasm/openhw-probe/fw/esp32-ble-server/app.elf",
+    "elfSha256": "b9f4e06e62a63fbdb314bf4f68e325eff3da488d5e9641c5f8ffad775ab95e5d",
+    "wifi": {
+      "rc": 0,
+      "hostLog": [
+        "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser"
+      ]
+    },
+    "ble": {
+      "rc": 1,
+      "hostLog": [
+        "[emu] ble: BLE is unsupported on this chip"
+      ]
+    },
+    "bleFull": null,
+    "natRelay": {
+      "rc": 0,
+      "hostLog": []
+    }
+  },
+  "s31": {
+    "board": "mosaico",
+    "chip": "esp32s31",
+    "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+    "elf": "wasm/openhw-probe/fw/esp32-ble-server/app.elf",
+    "elfSha256": "b9f4e06e62a63fbdb314bf4f68e325eff3da488d5e9641c5f8ffad775ab95e5d",
+    "wifi": {
+      "rc": 0,
+      "hostLog": [
+        "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser"
+      ]
+    },
+    "ble": {
+      "rc": 1,
+      "hostLog": [
+        "[emu] ble: BLE is unsupported on this chip"
+      ]
+    },
+    "bleFull": null,
+    "natRelay": {
+      "rc": 0,
+      "hostLog": []
+    }
+  },
+  "esp32": {
+    "board": "esp32",
+    "chip": "esp32",
+    "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+    "elf": "wasm/openhw-probe/fw/esp32-ble-server/app.elf",
+    "elfSha256": "b9f4e06e62a63fbdb314bf4f68e325eff3da488d5e9641c5f8ffad775ab95e5d",
+    "wifi": {
+      "rc": 0,
+      "hostLog": [
+        "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser"
+      ]
+    },
+    "ble": {
+      "rc": 0,
+      "hostLog": []
+    },
+    "bleFull": {
+      "rc": 1,
+      "hostLog": [
+        "[emu] full BLE requires C3"
+      ]
+    },
+    "natRelay": {
+      "rc": 0,
+      "hostLog": []
+    }
+  }
+}

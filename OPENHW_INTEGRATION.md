@@ -440,22 +440,26 @@ emulated s / wall ms / instructions / MIPS / guest-to-wall ratio.
 
 | Chip | WiFi component | WiFi emulated-3s | WiFi wall-~3s |
 | --- | --- | --- | --- |
-| S3 | 1.88 / 6,285.5 / 31,713,409 / 5.05 / 0.30 | 3.000 / 7,561.0 / 35,113,583 / 4.64 / 0.40 | 0.16 / 3,063.3 / 15,403,678 / 5.03 / 0.05 |
-| C3 | 1.91 / 1,231.7 / 306,000,000 / 248.43 / 1.55 | 3.000 / 1,717.8 / 480,000,000 / 279.42 / 1.75 | 6.47 / 3,001.9 / 1,035,000,000 / 344.78 / 2.15 |
-| C6 | 1.93 / 803.7 / 309,000,000 / 384.49 / 2.40 | 3.000 / 946.6 / 480,000,000 / 507.10 / 3.17 | 16.63 / 3,000.5 / 2,661,000,000 / 886.86 / 5.54 |
+| S3 | 1.88 / 3,777.3 / 31,713,409 / 8.4 / 0.50 | 3.00 / 5,220.9 / 35,113,583 / 6.7 / 0.57 | 0.28 / 3,037.6 / 17,141,751 / 5.6 / 0.09 |
+| C3 | 1.91 / 1,124.9 / 306,000,000 / 272.0 / 1.70 | 3.00 / 1,470.6 / 480,000,000 / 326.4 / 2.04 | 7.15 / 3,001.5 / 1,144,000,000 / 381.1 / 2.38 |
+| C6 | 1.93 / 792.9 / 309,000,000 / 389.7 / 2.44 | 3.00 / 900.4 / 480,000,000 / 533.1 / 3.33 | 16.34 / 3,000.1 / 2,615,000,000 / 871.7 / 5.45 |
 
 BLE browser-worker runs (scan and server are the two runs per chip):
 
 | Chip | BLE scan | BLE server (connect/discover/read/write) |
 | --- | --- | --- |
-| S3 | 0.28 s / 741 ms / 7,992,260 insns / 10.79 MIPS / 0.38 | 7.74 s / 7,950 ms / 40,840,581 insns / 5.14 MIPS / 0.97 |
-| C3 | 1.14 s / 1,297 ms / 182,400,576 insns / 140.63 MIPS / 0.88 | 7.50 s / 7,698 ms / 1,200,000,192 insns / 155.88 MIPS / 0.97 |
-| C6 | 1.32 s / 1,529 ms / 211,201,089 insns / 138.13 MIPS / 0.86 | 7.48 s / 7,693 ms / 1,196,804,672 insns / 155.57 MIPS / 0.97 |
+| S3 | 0.32 s / 721 ms / 8,144,227 insns / 11.3 MIPS / 0.44 | 1.36 s / 1,564 ms / 12,904,390 insns / 8.3 MIPS / 0.87 |
+| C3 | 0.26 s / 425 ms / 41,600,318 insns / 97.9 MIPS / 0.61 | 1.10 s / 1,268 ms / 176,000,830 insns / 138.8 MIPS / 0.87 |
+| C6 | 0.28 s / 424 ms / 44,800,257 insns / 105.7 MIPS / 0.66 | 1.10 s / 1,263 ms / 176,000,961 insns / 139.4 MIPS / 0.87 |
 
-The S3 wall-clock numbers include one-off JIT setup and a loaded host; they are
-measurements of these runs, not a chip ranking. WiFi uses a local HTTP server,
-BLE uses the emulator's virtual controller/peer: no RF, QoS or external-network
-claim is made.
+These are the final re-runs: the BLE harness now waits for the virtual peer and
+discovers the custom characteristic's ATT value handle from the guest's own
+attribute table instead of assuming `0x0010`; the fixed sleeps that previously
+kept a server run open for ~7.5 emulated seconds are gone, so the BLE wall times
+above reflect the shorter runs. Every green check still passes. The S3 wall-clock
+numbers include one-off JIT setup and a loaded host; they are measurements of
+these runs, not a chip ranking. WiFi uses a local HTTP server, BLE uses the
+emulator's virtual controller/peer: no RF, QoS or external-network claim is made.
 
 ### Radio iterations and root causes fixed
 
@@ -520,4 +524,125 @@ I2C host-model cell is **BLOCKED** in the runner, not weakened: the MPU6050 at
 read bytes, although the direct classic ABI proof above shows I2C device
 replies working at 0x42/0x3c. It is an explicit `test.skip` with that evidence.
 One-wire/RMT, camera, WiFi and BLE cells are explicit skips with missing-model
-reasons. No RF or hardware correlation is claimed.
+reasons. No RF or hardware correlation is claimed. The direct ABI proofs in §13
+now cover WiFi and BLE for that same classic board; the frontend cells were not
+touched by this work.
+
+## 13. Radio coverage for every remaining variant (2026-11-28)
+
+Unchanged artifact: `wasm/esp32sim-bridge.wasm`, SHA-256
+`895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b`
+(the one rebuilt in §12). No Rust source or WASM rebuild was needed; all new
+proofs call the existing ABI. All evidence files include per-image SHA-256
+hashes of the staged ROM, bootloader, partition table and app binaries.
+
+Harnesses and firmware provenance:
+
+- `wasm/openhw-probe/wifi-proof.mjs` gained `esp32`, `ttgo-tdisplay` and
+  `ai-thinker-cam` boards. They boot the *same* Arduino guest
+  (`wasm/openhw-probe/wifi_probe.ino`, `arduino-cli` 1.5.1 / esp32 core 3.3.10,
+  FQBN `esp32:esp32:esp32`) from `wasm/openhw-probe/fw/esp32-wifi/` and the
+  public `esp32_rev300_rom.elf` (SHA-256
+  `920b70635440517866aab2230964a570d2cf2b676658d93c52fbac108c1cca31`).
+  `ble-proof.mjs` uses the installed Arduino `BLE/examples/Scan` and `Server`
+  sketches built for the same FQBN; the guest's ATT value handle is discovered
+  from its own attribute table (`0x002a` on classic, `0x0010` on S3/C3/C6).
+- `wasm/openhw-probe/idf-wifi-proof.mjs` boots the pinned IDF station images:
+  S31 (`mosaico`, 16 MiB flash, `esp32s31_rev0_rom.elf`,
+  `s31-wifi_station.bin` from `tools/fetch-s31-firmware.sh`) and P4+C6
+  (`esp32p4-rev3+c6`, `esp32p4_rev300_rom.elf` plus the C6 ROM and ESP-Hosted
+  slave fetched by `tools/fetch-p4-firmware.sh`; stub `c6:0x420bac5c=0` from
+  `web/wasm/fw/p4-c6-hosted.json`). Mask ROM ELFs were fetched by
+  `tools/fetch-rom-elfs.sh` into `/tmp/opencode/esp32sim-probe/fw`.
+- `wasm/openhw-probe/radio-limits-proof.mjs` records ABI return codes and the
+  exact `host_log` lines for each capability that is **not** proven.
+- Commands: `node wasm/openhw-probe/{wifi-proof,ble-proof}.mjs <variant>`,
+  `node wasm/openhw-probe/idf-wifi-proof.mjs s31|p4c6`,
+  `node wasm/openhw-probe/radio-limits-proof.mjs` (BLE proofs served from
+  `python3 -m http.server 8792 --bind 127.0.0.1`; HTTP relay on 127.0.0.1:8099).
+
+### Radio matrix (all chip variants exposed by this repo)
+
+| Variant / board | WiFi association + DHCP | NAT data | BLE scan/connect/ATT | Result |
+| --- | --- | --- | --- | --- |
+| S3 `none`, C3 `esp32c3`, C6 `esp32c6` | green (§11, re-run green) | DNS + TCP + HTTP 200, 146 B out / 181 B in | green, handle `0x0010` | green, preserved |
+| classic `esp32` | `WIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2` | 1 resolve, 1 TCP connect, `HTTP=200,OPENHW-WIFI-OK`, 22 netmon frames | peer `OpenHW-Peer`, `connected handle=0x0001`, `read`/`write complete handle=0x002a`, 27 `[ble]` lines | green |
+| `ttgo-tdisplay`, `ai-thinker-cam` | same guest and needles as classic | same (22 frames each) | same as classic | green |
+| S31 `mosaico` | `CONNECTED channel=6` + `GOT_IP ip=10.0.2.15`; gateway ping `5 sent / 5 received`, 22 netmon frames | **0 NAT records**: this pinned IDF station opens no TCP/UDP socket beyond the gateway; its ICMP ping is answered by the virtual AP, not relayed | `esp32sim_ble_virtual` → 1, `[emu] ble: BLE is unsupported on this chip` | WiFi association/DHCP green; app-level NAT round trip and BLE not proven (see gaps) |
+| P4+C6 `esp32p4-rev3+c6` | C6 joins AP; P4 prints `got ip:10.0.2.15` and `connected to ap SSID:esp32sim`; 7 netmon frames | **0 NAT records**: the pinned ESP-Hosted station only takes a lease, it opens no TCP/UDP socket | `esp32sim_ble_virtual` → 1, `[emu] ble: BLE is unsupported on this chip` | WiFi through co-processor green; app-level NAT round trip and BLE not proven |
+| P4 standalone `esp32p4-rev3` | `esp32sim_wifi` → 1, `[emu] wifi: this chip has no WiFi`; `nat_relay` → 1 | none | `esp32sim_ble_virtual` → 1, `[emu] ble: BLE is unsupported on this chip` | documented no-radio chip, not a pass |
+
+`wasm/openhw-{esp32,ttgo-tdisplay,ai-thinker-cam,s31,p4c6}-wifi-evidence.json`,
+`wasm/openhw-{esp32,ttgo-tdisplay,ai-thinker-cam}-ble-evidence.json`, the three
+blocked-variant `wasm/openhw-{p4,p4-c6,s31}-ble-evidence.json` and
+`wasm/openhw-radio-limits-evidence.json` hold the full serial tails, `[ble]`
+lines, NAT traces, `stat` telemetry and artifact hashes.
+
+### Speed, final evidence numbers (emulated s / wall ms / instructions / MIPS / guest-wall)
+
+WiFi component run (until the guest's done needle) and two fixed-window runs:
+
+| Variant | WiFi component | emulated-3s run | wall-~3s run |
+| --- | --- | --- | --- |
+| S3 | 1.88 / 3,777.3 / 31,713,409 / 8.4 / 0.50 | 3.00 / 5,220.9 / 35,113,583 / 6.7 / 0.57 | 0.28 / 3,037.6 / 17,141,751 / 5.6 / 0.09 |
+| C3 | 1.91 / 1,124.9 / 306,000,000 / 272.0 / 1.70 | 3.00 / 1,470.6 / 480,000,000 / 326.4 / 2.04 | 7.15 / 3,001.5 / 1,144,000,000 / 381.1 / 2.38 |
+| C6 | 1.93 / 792.9 / 309,000,000 / 389.7 / 2.44 | 3.00 / 900.4 / 480,000,000 / 533.1 / 3.33 | 16.34 / 3,000.1 / 2,615,000,000 / 871.7 / 5.45 |
+| classic ESP32 | 2.12 / 1,990.0 / 65,030,192 / 32.7 / 1.07 | 3.00 / 2,036.6 / 67,951,791 / 33.4 / 1.47 | 8.06 / 3,000.2 / 84,103,358 / 28.0 / 2.69 |
+| ttgo-tdisplay | 2.12 / 1,948.5 / 65,030,192 / 33.4 / 1.09 | 3.00 / 3,010.1 / 67,951,791 / 22.6 / 1.00 | 6.70 / 3,000.3 / 79,856,276 / 26.6 / 2.23 |
+| ai-thinker-cam | 2.12 / 1,977.1 / 65,030,192 / 32.9 / 1.07 | 3.00 / 2,067.8 / 67,951,791 / 32.9 / 1.45 | 6.50 / 3,000.3 / 79,208,213 / 26.4 / 2.17 |
+| S31 `mosaico` (component ends at `PING done`, 12.57 s guest) | 12.57 / 10,220.7 / 8,036,028,480 / 786.2 / 1.23 | 3.00 / 3,009.2 / 1,914,028,480 / 636.0 / 1.00 | 2.92 / 3,001.8 / 1,866,028,480 / 621.6 / 0.97 |
+| P4+C6 (component ends at first lease, 3.71 s guest) | 3.71 / 6,323.6 / 3,261,515,632 / 515.8 / 0.59 | 3.00 / 5,245.0 / 2,635,237,232 / 502.4 / 0.57 | 1.40 / 3,007.0 / 1,226,110,832 / 407.8 / 0.47 |
+
+BLE browser-worker runs (scan and the connect/discover/read/write server run):
+
+| Variant | BLE scan | BLE server |
+| --- | --- | --- |
+| S3 | 0.32 s / 721 ms / 8,144,227 / 11.3 / 0.44 | 1.36 s / 1,564 ms / 12,904,390 / 8.3 / 0.87 |
+| C3 | 0.26 s / 425 ms / 41,600,318 / 97.9 / 0.61 | 1.10 s / 1,268 ms / 176,000,830 / 138.8 / 0.87 |
+| C6 | 0.28 s / 424 ms / 44,800,257 / 105.7 / 0.66 | 1.10 s / 1,263 ms / 176,000,961 / 139.4 / 0.87 |
+| classic ESP32 | 0.48 s / 713 ms / 19,169,423 / 26.9 / 0.67 | 1.34 s / 1,592 ms / 24,717,917 / 15.5 / 0.84 |
+| ttgo-tdisplay | 0.44 s / 826 ms / 18,989,827 / 23.0 / 0.53 | 1.44 s / 1,694 ms / 25,128,456 / 14.8 / 0.85 |
+| ai-thinker-cam | 0.46 s / 759 ms / 19,568,023 / 25.8 / 0.61 | 1.40 s / 1,563 ms / 24,485,797 / 15.7 / 0.90 |
+
+S31 and P4+C6 have no BLE speed row: the ABI call itself returns 1 with the
+logged reason above, so there is no run to time. MIPS and guest/wall ratios are
+measurements of these particular runs on this host, not a chip ranking; the P4
+row co-simulates two chips on one thread.
+
+### Honest gaps
+
+- **App-level NAT data on S31 and P4+C6.** Association, DHCP and the guest's
+  own network check are real (S31: ICMP `PING done sent=5 received=5`; P4+C6:
+  ESP-Hosted SDIO path and lease), but both pinned guests open no TCP or UDP
+  socket past the gateway: every counter in their evidence's `nat` object is 0.
+  An app-level TCP/UDP round trip through the relay is therefore **not claimed**
+  for those two images. Proving it needs a different S31/P4 guest (an IDF HTTP
+  client built with the preview toolchains); none of the pinned or fetched
+  images provides one. This is a guest-image gap, not an emulator NAT failure —
+  the same ABI/NAT path is green on six Arduino guests above.
+- **BLE on S31 and P4+C6.** `MachineKind::bus()` routes the virtual BLE ABI to
+  the S31 bus or the P4 bus; neither implements `enable_ble`, so the exact ABI
+  result is rc 1 / `[emu] ble: BLE is unsupported on this chip`. The P4's C6
+  co-processor exposes WiFi through `MachineApi::attach_wifi`, not BLE; no
+  VHCI-over-SDIO claim is made.
+- **P4 standalone.** No radio on the die: `esp32sim_wifi` and `nat_relay` both
+  return 1 with `this chip has no WiFi`. Only the C6 co-processor variant has
+  WiFi.
+- **BR/EDR on classic ESP32.** The virtual HCI is LE-only:
+  `esp-soc/src/ble/vhci.rs:270` logs
+  `the virtual controller is LE-only: enabled in mode 2 (BR/EDR), its commands get Unknown HCI Command`;
+  `docs/esp32.md:68-76` records the model. The green classic proof is BLE only.
+- **RF / real-network correlation.** All radios are virtual: the AP, DHCP, DNS,
+  TCP peer and nearby BLE device live in the emulator and the host process. No
+  over-the-air, silicon, QoS, range or power measurement is claimed.
+
+### Checks re-run with this work
+
+`cargo check -p esp32sim-wasm` pass; `cargo clippy -p esp32sim-wasm -p esp-soc
+--all-targets -- -D warnings -A clippy::needless_range_loop` pass (the `-A` is
+still only for the pre-existing upstream S31 lint, §7);
+`ESP32SIM_ROM_DIR=/tmp/opencode/esp32sim-probe/fw cargo test -p esp32sim-wasm
+--release -- --include-ignored --skip external_` pass (5 + 14 + 7 + 5 + 0
+tests, 0 failed). Earlier proofs re-ran green: boot S3/C3/C6, bridge S3/C3/C6,
+components S3/C3/C6/classic ESP32, WiFi and BLE S3/C3/C6. No golden output or
+Rust source changed; no push was made.

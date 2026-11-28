@@ -1,0 +1,326 @@
+{
+  "chip": "ttgo-tdisplay",
+  "board": "ttgo-tdisplay",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "firmware": {
+    "rom.elf": "920b70635440517866aab2230964a570d2cf2b676658d93c52fbac108c1cca31",
+    "bootloader.bin": "f508dfe30f34c2490ec08caaa96f20dc2853f66a0a92f6fb759b205e82924f29",
+    "ptable.bin": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1",
+    "app.bin": "ae8021b45214385310cc8e5d84201d75d4b0b85eb562d7da2f4c4021dd085f29"
+  },
+  "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+  "ap": "ssid=esp32sim,psk=esp32sim-pass",
+  "natRelay": "flags=3 (NAT on, host DNS), HTTP 200 from 127.0.0.1:8099",
+  "component": {
+    "mode": "component",
+    "index": 0,
+    "board": {
+      "name": "ttgo-tdisplay",
+      "chip": "esp32"
+    },
+    "setup": {
+      "wifiRc": 0,
+      "netmonRc": 0,
+      "relayRc": 0
+    },
+    "runRc": 0,
+    "slices": 509,
+    "wallMs": 1948.5058219999999,
+    "emulatedSeconds": 2.120833616666667,
+    "insns": 65030192,
+    "mips": 33.37438937352069,
+    "ratio": 1.088440995516136,
+    "netFrames": 22,
+    "nat": {
+      "resolve": 1,
+      "resolved": 1,
+      "tcp_connect": 1,
+      "tcp_connected": 1,
+      "tcp_failed": 0,
+      "tcp_data_out": 146,
+      "tcp_data_in": 181
+    },
+    "natTrace": [
+      {
+        "op": 8,
+        "flags": 0,
+        "port": 1,
+        "id": 1,
+        "len": 11,
+        "data": "openhw.test"
+      },
+      {
+        "event": "RESOLVED",
+        "id": 1,
+        "rc": 1
+      },
+      {
+        "op": 1,
+        "flags": 0,
+        "port": 8099,
+        "id": 1,
+        "len": 4,
+        "data": "..q."
+      },
+      {
+        "event": "CONNECTED",
+        "id": 1,
+        "rc": 1
+      },
+      {
+        "op": 2,
+        "flags": 0,
+        "port": 0,
+        "id": 1,
+        "len": 146,
+        "data": "GET / HTTP/1.1..Host: openhw.test:8099..User-Agent: ESP32HTTPClient..Connection:"
+      },
+      {
+        "event": "TX_CREDIT",
+        "id": 1,
+        "rc": 1
+      },
+      {
+        "op": 3,
+        "flags": 0,
+        "port": 0,
+        "id": 1,
+        "len": 0,
+        "data": ""
+      }
+    ],
+    "statCount": 106,
+    "lastStat": {
+      "time": 2.12,
+      "insns": 65027546
+    },
+    "serial": "ets Jul 29 2019 12:21:46\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nconfigsip: 0, SPIWP:0xee\r\nclk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\nWIFI-START\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
+    "serialBytes": 412,
+    "checks": {
+      "board": true,
+      "assoc": true,
+      "dhcp": true,
+      "dns": true,
+      "tcp": true,
+      "http": true,
+      "netmon": true,
+      "done": true
+    }
+  },
+  "speed": [
+    {
+      "mode": "emulated",
+      "index": 1,
+      "board": {
+        "name": "ttgo-tdisplay",
+        "chip": "esp32"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0
+      },
+      "runRc": 0,
+      "slices": 720,
+      "wallMs": 3010.0854379999996,
+      "emulatedSeconds": 3.0000002833333332,
+      "insns": 67951791,
+      "mips": 22.574705070547573,
+      "ratio": 0.9966495453785633,
+      "netFrames": 25,
+      "nat": {
+        "resolve": 1,
+        "resolved": 1,
+        "tcp_connect": 1,
+        "tcp_connected": 1,
+        "tcp_failed": 0,
+        "tcp_data_out": 146,
+        "tcp_data_in": 181
+      },
+      "natTrace": [
+        {
+          "op": 8,
+          "flags": 0,
+          "port": 1,
+          "id": 1,
+          "len": 11,
+          "data": "openhw.test"
+        },
+        {
+          "event": "RESOLVED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 1,
+          "flags": 0,
+          "port": 8099,
+          "id": 1,
+          "len": 4,
+          "data": "..q."
+        },
+        {
+          "event": "CONNECTED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 2,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 146,
+          "data": "GET / HTTP/1.1..Host: openhw.test:8099..User-Agent: ESP32HTTPClient..Connection:"
+        },
+        {
+          "event": "TX_CREDIT",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 3,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        },
+        {
+          "op": 4,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        }
+      ],
+      "statCount": 149,
+      "lastStat": {
+        "time": 2.98,
+        "insns": 67900991
+      },
+      "serial": "ets Jul 29 2019 12:21:46\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nconfigsip: 0, SPIWP:0xee\r\nclk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\nWIFI-START\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
+      "serialBytes": 412,
+      "checks": {
+        "board": true,
+        "assoc": true,
+        "dhcp": true,
+        "dns": true,
+        "tcp": true,
+        "http": true,
+        "netmon": true,
+        "done": true
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 2,
+      "board": {
+        "name": "ttgo-tdisplay",
+        "chip": "esp32"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0
+      },
+      "runRc": 0,
+      "slices": 1609,
+      "wallMs": 3000.324715999999,
+      "emulatedSeconds": 6.70416695,
+      "insns": 79856276,
+      "mips": 26.615877799541487,
+      "ratio": 2.2344804594810403,
+      "netFrames": 28,
+      "nat": {
+        "resolve": 1,
+        "resolved": 1,
+        "tcp_connect": 1,
+        "tcp_connected": 1,
+        "tcp_failed": 0,
+        "tcp_data_out": 146,
+        "tcp_data_in": 181
+      },
+      "natTrace": [
+        {
+          "op": 8,
+          "flags": 0,
+          "port": 1,
+          "id": 1,
+          "len": 11,
+          "data": "openhw.test"
+        },
+        {
+          "event": "RESOLVED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 1,
+          "flags": 0,
+          "port": 8099,
+          "id": 1,
+          "len": 4,
+          "data": "..q."
+        },
+        {
+          "event": "CONNECTED",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 2,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 146,
+          "data": "GET / HTTP/1.1..Host: openhw.test:8099..User-Agent: ESP32HTTPClient..Connection:"
+        },
+        {
+          "event": "TX_CREDIT",
+          "id": 1,
+          "rc": 1
+        },
+        {
+          "op": 3,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        },
+        {
+          "op": 4,
+          "flags": 0,
+          "port": 0,
+          "id": 1,
+          "len": 0,
+          "data": ""
+        }
+      ],
+      "statCount": 335,
+      "lastStat": {
+        "time": 6.7,
+        "insns": 79846116
+      },
+      "serial": "ets Jul 29 2019 12:21:46\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nconfigsip: 0, SPIWP:0xee\r\nclk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\nWIFI-START\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
+      "serialBytes": 412,
+      "checks": {
+        "board": true,
+        "assoc": true,
+        "dhcp": true,
+        "dns": true,
+        "tcp": true,
+        "http": true,
+        "netmon": true,
+        "done": true
+      }
+    }
+  ],
+  "logsTail": [
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser"
+  ],
+  "allGreen": true
+}

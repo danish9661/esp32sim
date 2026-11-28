@@ -1,0 +1,233 @@
+{
+  "chip": "s31",
+  "board": "mosaico",
+  "guest": "IDF v6.1 c6-wifi-station (S31 build)",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "firmware": {
+    "app.bin": "e0e0fcfa27528765915a337f1da904c99cf7fe2b63a88042d48e3d839c8fb0c3",
+    "bootloader.bin": "3d4dbd111b594348ac8e284a646d4a6930aaa239fbdecf65157ae14d99211b66",
+    "ptable.bin": "5295e8c42d6fb5f95e4e8a185932c6191d27cfc5078322475347e40e71af815a",
+    "rom.elf": "a52ad7513deb656a910a5740125f1cce2c7941f11ce57213b7b43aea93d5ab87"
+  },
+  "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+  "ap": "ssid=esp32sim,psk=esp32sim-pass",
+  "natRelay": "flags=3 (NAT on, host DNS)",
+  "component": {
+    "mode": "component",
+    "index": 0,
+    "board": {
+      "name": "mosaico",
+      "chip": "esp32s31"
+    },
+    "setup": {
+      "wifiRc": 0,
+      "netmonRc": 0,
+      "relayRc": 0,
+      "stubRc": null
+    },
+    "loads": [
+      [
+        0,
+        "rom.elf",
+        0
+      ],
+      [
+        1,
+        "bootloader.bin",
+        0
+      ],
+      [
+        2,
+        "ptable.bin",
+        0
+      ],
+      [
+        3,
+        "app.bin",
+        0
+      ]
+    ],
+    "runRc": 0,
+    "slices": 4021,
+    "wallMs": 10220.733496,
+    "emulatedSeconds": 12.565625,
+    "insns": 8036028480,
+    "mips": 786.2477270486497,
+    "ratio": 1.2294249727690971,
+    "doneAt": {
+      "emulatedSeconds": 12.565625,
+      "wallMs": 10220.729392000001
+    },
+    "netFrames": 22,
+    "nat": {
+      "resolve": 0,
+      "resolved": 0,
+      "tcp_connect": 0,
+      "tcp_connected": 0,
+      "tcp_failed": 0,
+      "tcp_data_out": 0,
+      "tcp_data_in": 0
+    },
+    "natTrace": [],
+    "statCount": 628,
+    "lastStat": {
+      "time": 12.56,
+      "insns": 8032446784
+    },
+    "serial": "149) station: STARTED\r\nI (2649) station: SCAN found=1\r\nI (2649) station: SCAN 1 ssid=\"esp32sim\" channel=6 rssi=-40 auth=WPA2 bssid=02:53:49:4d:00:01\r\nI (2649) station: CONNECT attempt=1 ssid=\"esp32sim\" ESP_OK\r\nI (3269) wifi:new:<6,0>, old:<1,0>, ap:<255,255>, sta:<6,0>, prof:1, snd_ch_cfg:0x0\r\nI (3269) wifi:(connect)dot11_authmode:0x3, pairwise_cipher:0x3, group_cipher:0x3\r\nI (3269) wifi:state: init -> auth (0xb0)\r\nI (3269) wifi:state: auth -> assoc (0x0)\r\nI (3269) wifi:state: assoc -> run (0x10)\r\nI (3269) wifi:(trc)phytype:OFDM, snr:50, maxRate:108, highestRateIdx:0\r\nI (3269) wifi:ifidx:0, rssi:-40, nf:-90, phytype(0x1, OFDM), phymode(0x2, 11bg), max_rate:108, he:0, vht:0, ht:0\r\nI (3299) wifi:connected with esp32sim, aid = 1, channel 6, BW20, bssid = 02:53:49:4d:00:01\r\nI (3299) wifi:security: WPA2-PSK, phy: bg, rssi: -40, cipher(pairwise:0x3, group:0x3), pmf:0\r\nI (3299) wifi:pm start, type: 1, twt_start:0\r\n\r\nI (3299) wifi:pm start, type:1, aid:0x1, trans-BSSID:02:53:49:4d:00:01, BSSID[5]:0x1, mbssid(max-indicator:0, index:0), he:0\r\nI (3299) wifi:set rx beacon pti, rx_bcn_pti: 10, bcn_timeout: 25000, mt_pti: 10, mt_time: 10000\r\nI (3299) station: CONNECTED channel=6 bssid=02:53:49:4d:00:01\r\nI (3359) wifi:AP's beacon interval = 102400 us, DTIM period = 1\r\nI (4299) esp_netif_handlers: sta ip: 10.0.2.15, mask: 255.255.255.0, gw: 10.0.2.2\r\nI (4299) station: GOT_IP ip=10.0.2.15 mask=255.255.255.0 gw=10.0.2.2\r\nI (7649) station: STATUS state=connected rssi=-40 channel=6\r\nI (7649) station: PING seq=1 time=0 ms\r\nI (8649) station: PING seq=2 time=0 ms\r\nI (9649) station: PING seq=3 time=0 ms\r\nI (10649) station: PING seq=4 time=0 ms\r\nI (11649) station: PING seq=5 time=0 ms\r\nI (12649) station: PING done sent=5 received=5\r\nI (12649) station: STATUS state=connected rssi=-40 channel=6\r\n",
+    "serialBytes": 7629,
+    "checks": {
+      "board": true,
+      "assoc": true,
+      "dhcp": true,
+      "netmon": true,
+      "done": true
+    }
+  },
+  "speed": [
+    {
+      "mode": "emulated",
+      "index": 1,
+      "board": {
+        "name": "mosaico",
+        "chip": "esp32s31"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0,
+        "stubRc": null
+      },
+      "loads": [
+        [
+          0,
+          "rom.elf",
+          0
+        ],
+        [
+          1,
+          "bootloader.bin",
+          0
+        ],
+        [
+          2,
+          "ptable.bin",
+          0
+        ],
+        [
+          3,
+          "app.bin",
+          0
+        ]
+      ],
+      "runRc": 0,
+      "slices": 960,
+      "wallMs": 3009.248437,
+      "emulatedSeconds": 3,
+      "insns": 1914028480,
+      "mips": 636.0486746345696,
+      "ratio": 0.9969266621903706,
+      "doneAt": null,
+      "netFrames": 0,
+      "nat": {
+        "resolve": 0,
+        "resolved": 0,
+        "tcp_connect": 0,
+        "tcp_connected": 0,
+        "tcp_failed": 0,
+        "tcp_data_out": 0,
+        "tcp_data_in": 0
+      },
+      "natTrace": [],
+      "statCount": 149,
+      "lastStat": {
+        "time": 2.98,
+        "insns": 1901233472
+      },
+      "serial": "x2(LP-5.5Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x3( LP-11Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x5(  SP-2Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x6(SP-5.5Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x7( SP-11Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x8(    48Mbps), pwr:18, txing:18\r\nW (149) wifi:(phy)rate:0x9(    24Mbps), pwr:19, txing:19\r\nW (149) wifi:(phy)rate:0xa(    12Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0xb(     6Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0xc(    54Mbps), pwr:18, txing:18\r\nW (149) wifi:(phy)rate:0xd(    36Mbps), pwr:19, txing:19\r\nW (149) wifi:(phy)rate:0xe(    18Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0xf(     9Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x10, mcs:0x0, pwr(bw20:20, bw40:19), txing:20\r\nW (149) wifi:(phy)rate:0x11, mcs:0x1, pwr(bw20:20, bw40:19), txing:20\r\nW (149) wifi:(phy)rate:0x12, mcs:0x2, pwr(bw20:20, bw40:19), txing:20\r\nW (149) wifi:(phy)rate:0x13, mcs:0x3, pwr(bw20:20, bw40:19), txing:20\r\nW (149) wifi:(phy)rate:0x14, mcs:0x4, pwr(bw20:19, bw40:18), txing:19\r\nW (149) wifi:(phy)rate:0x15, mcs:0x5, pwr(bw20:19, bw40:18), txing:19\r\nW (149) wifi:(phy)rate:0x16, mcs:0x6, pwr(bw20:18, bw40:17), txing:18\r\nW (149) wifi:(phy)rate:0x17, mcs:0x7, pwr(bw20:18, bw40:17), txing:18\r\nW (149) wifi:(phy)rate:0x18, mcs:0x8, pwr(bw20:16, bw40:16), txing:16\r\nW (149) wifi:(phy)rate:0x19, mcs:0x9, pwr(bw20:15, bw40:15), txing:15\r\nI (149) wifi:11ax coex: WDEVAX_PTI0(0x55777555), WDEVAX_PTI1(0x00003377).\r\n\r\nI (149) wifi:mode : sta (10:20:30:40:50:60)\r\nI (149) wifi:enable tsf\r\nI (149) station: STARTED\r\nI (2649) station: SCAN found=1\r\nI (2649) station: SCAN 1 ssid=\"esp32sim\" channel=6 rssi=-40 auth=WPA2 bssid=02:53:49:4d:00:01\r\nI (2649) station: CONNECT attempt=1 ssid=\"esp32sim\" ESP_OK\r\n",
+      "serialBytes": 6039,
+      "checks": {
+        "board": true,
+        "assoc": false,
+        "dhcp": false,
+        "netmon": false,
+        "done": false
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 2,
+      "board": {
+        "name": "mosaico",
+        "chip": "esp32s31"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0,
+        "stubRc": null
+      },
+      "loads": [
+        [
+          0,
+          "rom.elf",
+          0
+        ],
+        [
+          1,
+          "bootloader.bin",
+          0
+        ],
+        [
+          2,
+          "ptable.bin",
+          0
+        ],
+        [
+          3,
+          "app.bin",
+          0
+        ]
+      ],
+      "runRc": 0,
+      "slices": 936,
+      "wallMs": 3001.8161130000008,
+      "emulatedSeconds": 2.925,
+      "insns": 1866028480,
+      "mips": 621.6331746367701,
+      "ratio": 0.9744101203710206,
+      "doneAt": null,
+      "netFrames": 0,
+      "nat": {
+        "resolve": 0,
+        "resolved": 0,
+        "tcp_connect": 0,
+        "tcp_connected": 0,
+        "tcp_failed": 0,
+        "tcp_data_out": 0,
+        "tcp_data_in": 0
+      },
+      "natTrace": [],
+      "statCount": 146,
+      "lastStat": {
+        "time": 2.92,
+        "insns": 1862833344
+      },
+      "serial": "x2(LP-5.5Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x3( LP-11Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x5(  SP-2Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x6(SP-5.5Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x7( SP-11Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x8(    48Mbps), pwr:18, txing:18\r\nW (149) wifi:(phy)rate:0x9(    24Mbps), pwr:19, txing:19\r\nW (149) wifi:(phy)rate:0xa(    12Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0xb(     6Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0xc(    54Mbps), pwr:18, txing:18\r\nW (149) wifi:(phy)rate:0xd(    36Mbps), pwr:19, txing:19\r\nW (149) wifi:(phy)rate:0xe(    18Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0xf(     9Mbps), pwr:20, txing:20\r\nW (149) wifi:(phy)rate:0x10, mcs:0x0, pwr(bw20:20, bw40:19), txing:20\r\nW (149) wifi:(phy)rate:0x11, mcs:0x1, pwr(bw20:20, bw40:19), txing:20\r\nW (149) wifi:(phy)rate:0x12, mcs:0x2, pwr(bw20:20, bw40:19), txing:20\r\nW (149) wifi:(phy)rate:0x13, mcs:0x3, pwr(bw20:20, bw40:19), txing:20\r\nW (149) wifi:(phy)rate:0x14, mcs:0x4, pwr(bw20:19, bw40:18), txing:19\r\nW (149) wifi:(phy)rate:0x15, mcs:0x5, pwr(bw20:19, bw40:18), txing:19\r\nW (149) wifi:(phy)rate:0x16, mcs:0x6, pwr(bw20:18, bw40:17), txing:18\r\nW (149) wifi:(phy)rate:0x17, mcs:0x7, pwr(bw20:18, bw40:17), txing:18\r\nW (149) wifi:(phy)rate:0x18, mcs:0x8, pwr(bw20:16, bw40:16), txing:16\r\nW (149) wifi:(phy)rate:0x19, mcs:0x9, pwr(bw20:15, bw40:15), txing:15\r\nI (149) wifi:11ax coex: WDEVAX_PTI0(0x55777555), WDEVAX_PTI1(0x00003377).\r\n\r\nI (149) wifi:mode : sta (10:20:30:40:50:60)\r\nI (149) wifi:enable tsf\r\nI (149) station: STARTED\r\nI (2649) station: SCAN found=1\r\nI (2649) station: SCAN 1 ssid=\"esp32sim\" channel=6 rssi=-40 auth=WPA2 bssid=02:53:49:4d:00:01\r\nI (2649) station: CONNECT attempt=1 ssid=\"esp32sim\" ESP_OK\r\n",
+      "serialBytes": 6039,
+      "checks": {
+        "board": true,
+        "assoc": false,
+        "dhcp": false,
+        "netmon": false,
+        "done": false
+      }
+    }
+  ],
+  "logsTail": [
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser"
+  ],
+  "allGreen": true
+}

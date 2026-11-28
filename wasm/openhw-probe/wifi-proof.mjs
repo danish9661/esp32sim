@@ -17,6 +17,9 @@ const CFG = {
   s3: { board: 'none', chipName: 'esp32s3', flash_mb: 4, psram_mb: 2 },
   c3: { board: 'esp32c3', chipName: 'esp32c3', flash_mb: 4, psram_mb: 0 },
   c6: { board: 'esp32c6', chipName: 'esp32c6', flash_mb: 4, psram_mb: 0 },
+  esp32: { board: 'esp32', chipName: 'esp32', flash_mb: 4, psram_mb: 0, dir: 'esp32-wifi' },
+  'ttgo-tdisplay': { board: 'ttgo-tdisplay', chipName: 'esp32', flash_mb: 4, psram_mb: 0, dir: 'esp32-wifi' },
+  'ai-thinker-cam': { board: 'ai-thinker-cam', chipName: 'esp32', flash_mb: 4, psram_mb: 0, dir: 'esp32-wifi' },
 }[chip];
 if (!CFG) throw new Error('unknown chip');
 const wasmBytes = fs.readFileSync(path.join(root, 'wasm', 'esp32sim-bridge.wasm'));
@@ -42,7 +45,7 @@ async function runOnce(mode, index) {
   const e = withText(CFG.board, (p, n) => wasm.esp32sim_new(p, n, CFG.flash_mb, CFG.psram_mb));
   if (!e) throw new Error(`create failed: ${logs.join(' | ')}`);
   wasm.esp32sim_set_jit(e, 1);
-  const dir = path.join(here, 'fw', `${chip}-wifi`);
+  const dir = path.join(here, 'fw', CFG.dir || `${chip}-wifi`);
   for (const [kind, file] of [[0, 'rom.elf'], [1, 'bootloader.bin'], [2, 'ptable.bin'], [3, 'app.bin']]) {
     if (withBytes(fs.readFileSync(path.join(dir, file)), (p, n) => wasm.esp32sim_load(e, kind, p, n)) !== 0) throw new Error(`load ${file}: ${logs.join(' | ')}`);
   }
@@ -159,8 +162,11 @@ async function runOnce(mode, index) {
 const component = await runOnce('component', 0);
 const speed = [await runOnce('emulated', 1), await runOnce('wall', 2)];
 const checks = component.checks;
+const fwDir = path.join(here, 'fw', CFG.dir || `${chip}-wifi`);
+const firmware = Object.fromEntries(['rom.elf', 'bootloader.bin', 'ptable.bin', 'app.bin']
+  .map((f) => [f, crypto.createHash('sha256').update(fs.readFileSync(path.join(fwDir, f))).digest('hex')]));
 const ev = {
-  chip, board: CFG.board, wasm: 'wasm/esp32sim-bridge.wasm',
+  chip, board: CFG.board, wasm: 'wasm/esp32sim-bridge.wasm', firmware,
   wasmSha256: crypto.createHash('sha256').update(wasmBytes).digest('hex'),
   ap: 'ssid=esp32sim,psk=esp32sim-pass', natRelay: 'flags=3 (NAT on, host DNS), HTTP 200 from 127.0.0.1:8099',
   component, speed, logsTail: logs.slice(-8),

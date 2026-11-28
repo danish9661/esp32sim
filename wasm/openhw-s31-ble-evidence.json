@@ -1,0 +1,35 @@
+{
+  "variant": "s31",
+  "board": "mosaico",
+  "allGreen": false,
+  "supported": {
+    "wifi": true,
+    "ble": false
+  },
+  "blocker": "The S31 WiFi MAC is modelled; its BLE controller is not in the WASM ABI: \"BLE is unsupported on this chip\".",
+  "limits": {
+    "board": "mosaico",
+    "chip": "esp32s31",
+    "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+    "elf": "wasm/openhw-probe/fw/esp32-ble-server/app.elf",
+    "elfSha256": "b9f4e06e62a63fbdb314bf4f68e325eff3da488d5e9641c5f8ffad775ab95e5d",
+    "wifi": {
+      "rc": 0,
+      "hostLog": [
+        "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser"
+      ]
+    },
+    "ble": {
+      "rc": 1,
+      "hostLog": [
+        "[emu] ble: BLE is unsupported on this chip"
+      ]
+    },
+    "bleFull": null,
+    "natRelay": {
+      "rc": 0,
+      "hostLog": []
+    }
+  },
+  "evidence": "wasm/openhw-radio-limits-evidence.json"
+}

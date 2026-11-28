@@ -1,0 +1,316 @@
+{
+  "chip": "p4c6",
+  "board": "esp32p4-rev3+c6",
+  "guest": "IDF v5.5.4 ESP-Hosted station + C6 slave",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "firmware": {
+    "app.bin": "0a99eb9dbcf11a9b22740b4d524e44b022e327adbe737fd82390353200a11367",
+    "bootloader.bin": "42d99a6f7470a7324077cf29de6dd5012aa2d4fbfd0f2ee0a55ba376981b86ed",
+    "c6-app.bin": "7192ec47329c8f3d91e30f5f1da4ba9ee89a86cf1a363f27531c316f971cf44a",
+    "c6-bootloader.bin": "42ae8347814c4e2ac477caede2797d798261ef253c114dffc344068783f9d643",
+    "c6-otadata.bin": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f",
+    "c6-ptable.bin": "dbbebb5ee220599f4b12fb5c43c01c38b59b2720b5df0d14f7d1b857f6524c92",
+    "c6-rom.elf": "788e1d38724aeb8fd974fa10c4a7b089c02627d35342ce84b9e0b12b239f3551",
+    "ptable.bin": "7f00b6c042a89b15b0cac534f82ed988caf29278ff5700b0c511eb1b5bb7c820",
+    "rom.elf": "90e723f71fe4701adee7e40bfab6971d8ecf5e356f4d5a81e77743248abc3a97"
+  },
+  "wasmSha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
+  "ap": "ssid=esp32sim,psk=esp32sim-pass",
+  "natRelay": "flags=3 (NAT on, host DNS)",
+  "component": {
+    "mode": "component",
+    "index": 0,
+    "board": {
+      "name": "esp32p4-rev3-c6",
+      "chip": "esp32p4"
+    },
+    "setup": {
+      "wifiRc": 0,
+      "netmonRc": 0,
+      "relayRc": 0,
+      "stubRc": 0
+    },
+    "loads": [
+      [
+        0,
+        "rom.elf",
+        0
+      ],
+      [
+        1,
+        "bootloader.bin",
+        0
+      ],
+      [
+        2,
+        "ptable.bin",
+        0
+      ],
+      [
+        3,
+        "app.bin",
+        0
+      ],
+      [
+        256,
+        "c6-rom.elf",
+        0
+      ],
+      [
+        257,
+        "c6-bootloader.bin",
+        0
+      ],
+      [
+        258,
+        "c6-ptable.bin",
+        0
+      ],
+      [
+        259,
+        "c6-app.bin",
+        0
+      ],
+      [
+        "flash",
+        "c6-otadata.bin",
+        0
+      ]
+    ],
+    "runRc": 0,
+    "slices": 1336,
+    "wallMs": 6323.615759,
+    "emulatedSeconds": 3.71408,
+    "insns": 3261515632,
+    "mips": 515.7675223005276,
+    "ratio": 0.5873348637152702,
+    "doneAt": {
+      "emulatedSeconds": 3.71408,
+      "wallMs": 6323.612241
+    },
+    "netFrames": 7,
+    "nat": {
+      "resolve": 0,
+      "resolved": 0,
+      "tcp_connect": 0,
+      "tcp_connected": 0,
+      "tcp_failed": 0,
+      "tcp_data_out": 0,
+      "tcp_data_in": 0
+    },
+    "natTrace": [],
+    "statCount": 185,
+    "lastStat": {
+      "time": 3.7,
+      "insns": 2658725232
+    },
+    "serial": ",0>, old:<1,0>, ap:<255,255>, sta:<6,0>, prof:1, snd_ch_cfg:0x0\nI (2690) wifi:(connect)dot11_authmode:0x3, pairwise_cipher:0x3, group_cipher:0x3\nI (2690) wifi:state: init -> auth (0xb0)\nI (2690) slave_rpc: Sending Wi-Fi event [43]\nI (2690) wifi:state: auth -> assoc (0x0)\nI (2691) wifi:state: assoc -> run (0x10)\nI (2691) wifi:(trc)phytype:OFDM, snr:50, maxRate:108, highestRateIdx:0\nI (2691) wifi:ifidx:0, rssi:-40, nf:-90, phytype(0x1, OFDM), phymode(0x2, 11bg), max_rate:108, he:0, vht:0, ht:0\nI (2724) wifi:connected with esp32sim, aid = 1, channel 6, BW20, bssid = 02:53:49:4d:00:01\nI (2724) wifi:security: WPA2-PSK, phy:bg, rssi:-40, cipher(pairwise:0x3, group:0x3), pmf:0, \nI (2766) RPC_WRAP: ESP Event: Station mode: Connected\r\nI (2766) RPC_WRAP: ESP Event: Station mode: Connected\r\nI (2766) esp_wifi_remote: esp_wifi_internal_reg_rxcb: sta: 0x4004d504\r\nI (2766) esp_wifi_remote: esp_wifi_internal_reg_rxcb: sta: 0x4004d504\r\nI (2726) wifi:pm start, type: 1, twt_start:0\n\nI (2727) wifi:pm start, type:1, aid:0x1, trans-BSSID:02:53:49:4d:00:01, BSSID[5]:0x1, mbssid(max-indicator:0, index:0), he:0\nI (2727) wifi:dp: 1, bi: 102400, li: 3, scale listen interval from 307200 us to 307200 us\nI (2727) wifi:set rx beacon pti, rx_bcn_pti: 10, bcn_timeout: 25000, mt_pti: 10, mt_time: 10000\nW (2727) slave_wifi_std: Sta mode connected\nI (2785) wifi:AP's beacon interval = 102400 us, DTIM period = 1\nI (3766) esp_netif_handlers: sta ip: 10.0.2.15, mask: 255.255.255.0, gw: 10.0.2.2\r\nI (3766) esp_netif_handlers: sta ip: 10.0.2.15, mask: 255.255.255.0, gw: 10.0.2.2\r\nI (3766) wifi station: got ip:10.0.2.15\r\nI (3766) wifi station: got ip:10.0.2.15\r\nI (3766) wifi station: connected to ap SSID:esp32sim password:esp32sim-pass\r\nI (3766) wifi station: connected to ap SSID:esp32sim password:esp32sim-pass\r\n",
+    "serialBytes": 23071,
+    "checks": {
+      "board": true,
+      "assoc": true,
+      "dhcp": true,
+      "netmon": true,
+      "done": true
+    }
+  },
+  "speed": [
+    {
+      "mode": "emulated",
+      "index": 1,
+      "board": {
+        "name": "esp32p4-rev3-c6",
+        "chip": "esp32p4"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0,
+        "stubRc": 0
+      },
+      "loads": [
+        [
+          0,
+          "rom.elf",
+          0
+        ],
+        [
+          1,
+          "bootloader.bin",
+          0
+        ],
+        [
+          2,
+          "ptable.bin",
+          0
+        ],
+        [
+          3,
+          "app.bin",
+          0
+        ],
+        [
+          256,
+          "c6-rom.elf",
+          0
+        ],
+        [
+          257,
+          "c6-bootloader.bin",
+          0
+        ],
+        [
+          258,
+          "c6-ptable.bin",
+          0
+        ],
+        [
+          259,
+          "c6-app.bin",
+          0
+        ],
+        [
+          "flash",
+          "c6-otadata.bin",
+          0
+        ]
+      ],
+      "runRc": 0,
+      "slices": 1080,
+      "wallMs": 5245.007414999999,
+      "emulatedSeconds": 3.0024,
+      "insns": 2635237232,
+      "mips": 502.42774194438397,
+      "ratio": 0.5724300772985658,
+      "doneAt": null,
+      "netFrames": 5,
+      "nat": {
+        "resolve": 0,
+        "resolved": 0,
+        "tcp_connect": 0,
+        "tcp_connected": 0,
+        "tcp_failed": 0,
+        "tcp_data_out": 0,
+        "tcp_data_in": 0
+      },
+      "natTrace": [],
+      "statCount": 150,
+      "lastStat": {
+        "time": 3,
+        "insns": 2154725232
+      },
+      "serial": "5) slave_wifi_std: mac [40:4c:ca:00:11:22]\nW (2055) slave_wifi_std: resp mac [40:4c:ca:00:11:22]\nI (2056) slave_rpc: Resp_MSGId for req[0x11a] is [0x21a], uid 6\nI (2056) slave_rpc: RPC Req [0x11a] received\nI (2056) slave_rpc: RPC Req [0x11a] is supported, index 22\nW (2056) slave_wifi_std: Attempting to connect to SSID: esp32sim\nI (2056) slave_wifi_std: Initiating WiFi connection\nI (2689) wifi:new:<6,0>, old:<1,0>, ap:<255,255>, sta:<6,0>, prof:1, snd_ch_cfg:0x0\nI (2690) wifi:(connect)dot11_authmode:0x3, pairwise_cipher:0x3, group_cipher:0x3\nI (2690) wifi:state: init -> auth (0xb0)\nI (2690) slave_rpc: Sending Wi-Fi event [43]\nI (2690) wifi:state: auth -> assoc (0x0)\nI (2691) wifi:state: assoc -> run (0x10)\nI (2691) wifi:(trc)phytype:OFDM, snr:50, maxRate:108, highestRateIdx:0\nI (2691) wifi:ifidx:0, rssi:-40, nf:-90, phytype(0x1, OFDM), phymode(0x2, 11bg), max_rate:108, he:0, vht:0, ht:0\nI (2724) wifi:connected with esp32sim, aid = 1, channel 6, BW20, bssid = 02:53:49:4d:00:01\nI (2724) wifi:security: WPA2-PSK, phy:bg, rssi:-40, cipher(pairwise:0x3, group:0x3), pmf:0, \nI (2766) RPC_WRAP: ESP Event: Station mode: Connected\r\nI (2766) RPC_WRAP: ESP Event: Station mode: Connected\r\nI (2766) esp_wifi_remote: esp_wifi_internal_reg_rxcb: sta: 0x4004d504\r\nI (2766) esp_wifi_remote: esp_wifi_internal_reg_rxcb: sta: 0x4004d504\r\nI (2726) wifi:pm start, type: 1, twt_start:0\n\nI (2727) wifi:pm start, type:1, aid:0x1, trans-BSSID:02:53:49:4d:00:01, BSSID[5]:0x1, mbssid(max-indicator:0, index:0), he:0\nI (2727) wifi:dp: 1, bi: 102400, li: 3, scale listen interval from 307200 us to 307200 us\nI (2727) wifi:set rx beacon pti, rx_bcn_pti: 10, bcn_timeout: 25000, mt_pti: 10, mt_time: 10000\nW (2727) slave_wifi_std: Sta mode connected\nI (2785) wifi:AP's beacon interval = 102400 us, DTIM period = 1\n",
+      "serialBytes": 22669,
+      "checks": {
+        "board": true,
+        "assoc": true,
+        "dhcp": false,
+        "netmon": true,
+        "done": false
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 2,
+      "board": {
+        "name": "esp32p4-rev3-c6",
+        "chip": "esp32p4"
+      },
+      "setup": {
+        "wifiRc": 0,
+        "netmonRc": 0,
+        "relayRc": 0,
+        "stubRc": 0
+      },
+      "loads": [
+        [
+          0,
+          "rom.elf",
+          0
+        ],
+        [
+          1,
+          "bootloader.bin",
+          0
+        ],
+        [
+          2,
+          "ptable.bin",
+          0
+        ],
+        [
+          3,
+          "app.bin",
+          0
+        ],
+        [
+          256,
+          "c6-rom.elf",
+          0
+        ],
+        [
+          257,
+          "c6-bootloader.bin",
+          0
+        ],
+        [
+          258,
+          "c6-ptable.bin",
+          0
+        ],
+        [
+          259,
+          "c6-app.bin",
+          0
+        ],
+        [
+          "flash",
+          "c6-otadata.bin",
+          0
+        ]
+      ],
+      "runRc": 0,
+      "slices": 504,
+      "wallMs": 3006.9853700000003,
+      "emulatedSeconds": 1.40112,
+      "insns": 1226110832,
+      "mips": 407.7541727447779,
+      "ratio": 0.46595504387172987,
+      "doneAt": null,
+      "netFrames": 0,
+      "nat": {
+        "resolve": 0,
+        "resolved": 0,
+        "tcp_connect": 0,
+        "tcp_connected": 0,
+        "tcp_failed": 0,
+        "tcp_data_out": 0,
+        "tcp_data_in": 0
+      },
+      "natTrace": [],
+      "statCount": 70,
+      "lastStat": {
+        "time": 1.4,
+        "insns": 1002725232
+      },
+      "serial": "e UART I/O pins\nI (112) cpu_start: Pro cpu start user code\nI (112) cpu_start: cpu freq: 160000000 Hz\nI (112) app_init: Application information:\nI (112) app_init: Project name:     network_adapter\nI (112) app_init: App version:      2.12.13\nI (112) app_init: Compile time:     Oct 18 2026 07:45:52\nI (112) app_init: ELF file SHA256:  4d09f389e...\nI (112) app_init: ESP-IDF:          v5.5.3\nI (112) efuse_init: Min chip rev:     v0.0\nI (113) efuse_init: Max chip rev:     v0.99 \nI (113) efuse_init: Chip rev:         v0.1\nI (113) heap_init: Initializing. RAM available for dynamic allocation:\nI (113) heap_init: At 408335D0 len 00049040 (292 KiB): RAM\nI (113) heap_init: At 4087C610 len 00002F54 (11 KiB): RAM\nI (113) heap_init: At 50000000 len 00003FE8 (15 KiB): RTCRAM\nI (113) spi_flash: detected chip: generic\nI (113) spi_flash: flash io: dio\nI (114) sleep_gpio: Configure to isolate all GPIO pins in sleep state\nI (114) sleep_gpio: Enable automatic switching of GPIO sleep configuration\nI (114) coexist: coex firmware version: 093e3d2\nI (114) coexist: coexist rom version 5b8dcfa\nI (114) main_task: Started on CPU0\nI (114) main_task: Calling app_main()\nI (115) co-pro-main: *********************************************************************\nI (115) co-pro-main:                 ESP-Hosted-MCU Slave FW version :: 2.12.13                        \nI (115) co-pro-main:                 Transport used :: SDIO only                     \nI (115) co-pro-main: *********************************************************************\nI (115) SDIO_SLAVE: Using SDIO interface\nI (115) SDIO_SLAVE: sdio_init: sending mode: SDIO_SLAVE_SEND_STREAM\nI (115) SDIO_SLAVE: sdio_init: ESP32 SDIO DriverTxQ[20] timing[0]\n\nI (116) co-pro-main: host reset handler task started\nI (116) main_task: Returned from app_main()\n",
+      "serialBytes": 11591,
+      "checks": {
+        "board": true,
+        "assoc": false,
+        "dhcp": false,
+        "netmon": false,
+        "done": false
+      }
+    }
+  ],
+  "logsTail": [
+    "[emu] stub 0x420bac5c @ 0x420bac5c -> returns 0x0",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] stub 0x420bac5c @ 0x420bac5c -> returns 0x0",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser",
+    "[emu] stub 0x420bac5c @ 0x420bac5c -> returns 0x0",
+    "[emu] virtual AP 'esp32sim' (WPA2-PSK), subnet 10.0.2.0/24, no NAT in the browser"
+  ],
+  "allGreen": true
+}
