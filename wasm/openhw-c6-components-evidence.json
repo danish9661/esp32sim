@@ -1,0 +1,169 @@
+{
+  "chip": "c6",
+  "board": "esp32c6",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4",
+  "component": {
+    "setups": {
+      "eeprom": 0,
+      "display": 0,
+      "spi": 0,
+      "adc": 0,
+      "i2s": 1,
+      "gpioLow": 0
+    },
+    "loads": [
+      [
+        0,
+        "rom.elf",
+        0
+      ],
+      [
+        1,
+        "bootloader.bin",
+        0
+      ],
+      [
+        2,
+        "ptable.bin",
+        0
+      ],
+      [
+        3,
+        "app.bin",
+        0
+      ]
+    ],
+    "cpuHz": 160000000,
+    "slices": 22,
+    "runRc": 0,
+    "emulatedSeconds": 0.1375,
+    "wallMs": 263.01012000000003,
+    "insns": 22000000,
+    "mips": 83.6469714549387,
+    "ratio": 0.5227935715933668,
+    "statCount": 6,
+    "lastStat": {
+      "time": 0.12,
+      "insns": 19200192
+    },
+    "gpioEdges": [
+      {
+        "cycle": 19427520,
+        "pin": 5,
+        "level": 1
+      },
+      {
+        "cycle": 20221888,
+        "pin": 5,
+        "level": 0
+      },
+      {
+        "cycle": 20310464,
+        "pin": 6,
+        "level": 1
+      },
+      {
+        "cycle": 20310976,
+        "pin": 7,
+        "level": 1
+      }
+    ],
+    "eepromWrites": "10",
+    "displayWrites": "00a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "spiMosi": "9abcdef001020304",
+    "pwmHz": 1000,
+    "pwmDuty": 6656,
+    "adcRaw": 2048,
+    "serial": "ESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nCOMP-START\r\nBTN=1\nADC=2048\nPWM=ATTACHED\r\nEEPROM=DEADBEEF\r\nSSD1306=OK\r\nMAX7219=1122334455667788\r\nI2S=2,4660\nCOMP-DONE\r\n",
+    "serialBytes": 580,
+    "checks": {
+      "board": true,
+      "gpio_button": true,
+      "gpio_led": true,
+      "eeprom_reply": true,
+      "eeprom_write": true,
+      "display_capture": true,
+      "display_needle": true,
+      "spi_reply": true,
+      "spi_capture": true,
+      "pwm_snapshot": true,
+      "pwm_needle": true,
+      "adc_raw": true,
+      "i2s_pcm": true,
+      "done": true
+    },
+    "allGreen": true
+  },
+  "speed": [
+    {
+      "mode": "emulated",
+      "index": 1,
+      "wallMs": 477.47070699999995,
+      "emulatedSeconds": 3,
+      "insns": 480000000,
+      "mips": 1005.2972736608114,
+      "ratio": 6.283107960380071,
+      "runRc": 0,
+      "statCount": 149,
+      "hello": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32c6"
+      }
+    },
+    {
+      "mode": "emulated",
+      "index": 2,
+      "wallMs": 398.0142880000001,
+      "emulatedSeconds": 3,
+      "insns": 480000000,
+      "mips": 1205.9868564316462,
+      "ratio": 7.537417852697788,
+      "runRc": 0,
+      "statCount": 149,
+      "hello": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32c6"
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 1,
+      "wallMs": 3000.3307300000006,
+      "emulatedSeconds": 24.4875,
+      "insns": 3918000000,
+      "mips": 1305.8560380775086,
+      "ratio": 8.16160023798443,
+      "runRc": 0,
+      "statCount": 1224,
+      "hello": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32c6"
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 2,
+      "wallMs": 3000.636412,
+      "emulatedSeconds": 16.1375,
+      "insns": 2582000000,
+      "mips": 860.4841258588312,
+      "ratio": 5.3780257866176955,
+      "runRc": 0,
+      "statCount": 806,
+      "hello": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32c6"
+      }
+    }
+  ],
+  "logsTail": [
+    "[emu] chip reset at t=11.017s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=22.031s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=11.017s: cause 0xc (RTC_SW_CPU_RESET)"
+  ]
+}

@@ -313,3 +313,77 @@ unmodelled item from the requested list is a **generic one-wire bus**: the
 emulator has RMT/GPIO waveform callbacks and board-specific one-wire-like
 devices, but no one-wire transaction model for a host device to attach to.
 Adding one would be a new peripheral model, not a bridge export.
+
+## 10. Browser / component matrix and speed (rebuilt WASM)
+
+All numbers in this section come from
+`wasm/openhw-{s3,c3,c6}-components-evidence.json`. Artifact is the same
+`wasm/esp32sim-bridge.wasm`, SHA-256
+`ab1258af00e662c814c8398bb597b8dcf218219f49a4661055469449a49b4db4`.
+Harness: `wasm/openhw-probe/components-proof.mjs`, driven directly against the
+WASM ABI under Node/Playwright's host runtime with the compiled Arduino guest
+`wasm/openhw-probe/components_probe.ino` (esp32 core 3.3.10, `arduino-cli` 1.5.1).
+The browser harness uses the same WASM module and host imports as the page
+worker; OpenHW Studio's worker/board wiring is deliberately untouched.
+
+### Component matrix (all assertions green on all three chips)
+
+| Component | Guest serial needle | Host-observed truth |
+| --- | --- | --- |
+| GPIO LED + button | `BTN=1` | Host `gpio_set(4,1)`; `gpio_take` captured pin-5 high and low LED edges. |
+| I2C EEPROM | `EEPROM=DEADBEEF` | Host reply bytes `de ad be ef` at bus 0 / 0x42; `i2c_take` captured register pointer `10`. |
+| I2C display sink (SSD1306-style) | `SSD1306=OK` | `i2c_take` at 0x3c captured exactly `00 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af` (control byte + 16-byte framebuffer). |
+| SPI shift register / display | `MAX7219=1122334455667788` | Host MISO `11 22 33 44 55 66 77 88`; `spi_take` captured MOSI `9a bc de f0 01 02 03 04`. |
+| PWM actuator | `PWM=ATTACHED` | `pwm_hz(16)=1000.0`, `pwm_duty(16)=6656` (26/255 of 65535) on all chips. |
+| ADC potentiometer | `ADC=2048` | `adc_set(2,2048)`; `adc_get(2)` returned raw `0x800` (2048). |
+| I2S audio | `I2S=2,4660` | Host pushed stereo frame bytes `34 12 78 56` to port 0; guest read 2 bytes as sample `0x1234` (4660). |
+| One-wire | — | **BLOCKED / not testable**: no generic one-wire transaction model exists in the emulator; only RMT/GPIO waveform callbacks and board-specific devices. No bridge export can be added without first modelling the bus. |
+
+First component iteration on S3 failed only `pwm_snapshot`: the guest printed
+`ledc: requested frequency 50 and duty resolution 8 can not be achieved ... div_param=0`
+and the bridge correctly returned `pwm_hz=-1` (no running PWM). The sketch was
+changed from 50 Hz to 1 kHz (still 8-bit, duty 26) and recompiled for all three
+chips; the second iteration passed every assertion. No Rust source change was
+needed, so `cargo check -p esp32sim-wasm` and the ABI tests still pass, and the
+earlier boot/bridge proofs were re-run green after the change.
+
+### Component-run speed (emulated seconds, wall ms, instructions, MIPS, ratio)
+
+| Chip | Emulated s | Wall ms | Instructions | MIPS | Guest/wall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| S3 | 0.133 | 1,318.4 | 5,203,469 | 3.95 | 0.10 |
+| C3 | 0.138 | 440.9 | 22,000,000 | 49.89 | 0.31 |
+| C6 | 0.138 | 263.0 | 22,000,000 | 83.65 | 0.52 |
+
+These runs stop at `COMP-DONE` rather than a fixed horizon; the wall time
+includes one-off LEDC/I2S/GDMA driver setup, so they are not throughput
+benchmarks.
+
+### Fixed-window speed: two runs per chip
+
+"Emulated" runs stop at 3.00 emulated seconds; "wall" runs stop after ~3 wall
+seconds (a 1 M-cycle slice can overshoot the wall target). All runs booted from
+real ROM/bootloader/partition/app, announced the expected chip and printed
+`Hello world!`; no run stopped with an error.
+
+| Chip | Window | Run | Emulated s | Wall ms | Instructions | MIPS | Guest/wall |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| S3 | emulated 3 s | 1 | 3.000 | 477.5 | 4,294,604 | 8.99 | 6.283 |
+| S3 | emulated 3 s | 2 | 3.000 | 343.4 | 4,294,604 | 12.51 | 8.735 |
+| S3 | wall ~3 s | 1 | 22.025 | 3,456.4 | 16,512,568 | 4.78 | 6.372 |
+| S3 | wall ~3 s | 2 | 11.017 | 3,230.9 | 9,994,629 | 3.09 | 3.410 |
+| C3 | emulated 3 s | 1 | 3.000 | 3,095.4 | 480,000,000 | 155.07 | 0.969 |
+| C3 | emulated 3 s | 2 | 3.000 | 2,382.3 | 480,000,000 | 201.49 | 1.259 |
+| C3 | wall ~3 s | 1 | 8.175 | 3,000.0 | 1,308,000,000 | 436.00 | 2.725 |
+| C3 | wall ~3 s | 2 | 7.394 | 3,001.2 | 1,183,000,000 | 394.18 | 2.464 |
+| C6 | emulated 3 s | 1 | 3.000 | 477.5 | 480,000,000 | 1,005.30 | 6.283 |
+| C6 | emulated 3 s | 2 | 3.000 | 398.0 | 480,000,000 | 1,205.99 | 7.537 |
+| C6 | wall ~3 s | 1 | 24.488 | 3,000.3 | 3,918,000,000 | 1,305.86 | 8.162 |
+| C6 | wall ~3 s | 2 | 16.137 | 3,000.6 | 2,582,000,000 | 860.48 | 5.378 |
+
+These are **unpaced direct-ABI runs on one host**, not browser wall-clock
+pacing (the worker deliberately paces to real time and its `mips` telemetry was
+recorded separately in §6). The spread between runs — especially C6's 24.49 vs
+16.14 emulated seconds in two equal wall windows and S3's 22.03 vs 11.02 — is
+measured variability on a loaded machine, not a chip comparison. No speedup or
+cross-chip ranking is claimed from it.
