@@ -4,6 +4,8 @@
 //! nothing here runs and no exported symbol changes the existing machine. The bridge
 //! wraps a `BoardModel`, so it needs no chip-crate or `esp-soc` changes: I2C replies and
 //! GP-SPI MISO are supplied through the board callbacks the S3/C3/C6 buses already make.
+//! The two extra `*_txn_take` exports expose controller-observed START/STOP/RW
+//! framing (see `TxnStream`); the original byte-stream exports stay unchanged.
 use super::{bytes, Emu};
 use esp_periph::i2c::I2cDevice;
 use esp_soc::board::{Board, BoardEdge, BoardModel, SpiPins, VirtualCycle};
@@ -15,6 +17,83 @@ use std::sync::{Arc, Mutex};
 
 const MAX_EDGES: usize = 1024;
 const MAX_CAPTURE: usize = 8192;
+
+/// Framed transaction capture. One flat byte stream of variable-length records;
+/// `complete` is a record boundary so `take` never returns half a record.
+/// I2C record (little-endian): `u8 bus, u8 addr, u8 flags (bit0 read, bit1 nack,
+/// bit2 truncated), u8 reserved, u16 len, u16 seq, [u8; len] data, u8 stop`
+/// (STOP = 1, repeated start = 0). `data` is what the guest wrote for a write
+/// transaction and what it actually received for a read, excluding the address
+/// byte. SPI record: same header with `u8 host` in byte 0, `addr` = rx_len, and
+/// the MOSI bytes as data; seq is shared with I2C for evidence ordering.
+const TXN_HEADER: usize = 8;
+const TXN_TRAILER: usize = 1;
+const MAX_TXN_BYTES: usize = 65_536;
+const MAX_TXN_PAYLOAD: usize = 4095;
+
+#[derive(Default)]
+struct TxnStream {
+    buf: Vec<u8>,
+    complete: usize,
+    /// Header offset of the transaction currently open, if any.
+    open: Option<usize>,
+    seq: u16,
+}
+
+impl TxnStream {
+    fn begin(&mut self, byte0: u8, byte1: u8, read: bool, nack: bool) {
+        self.finish(false, false);
+        // Drop the whole pending stream rather than split a record; hosts drain
+        // every tick, so this is only reachable when nobody consumes records.
+        if self.buf.len() + TXN_HEADER + TXN_TRAILER > MAX_TXN_BYTES {
+            self.buf.clear();
+            self.complete = 0;
+        }
+        let at = self.buf.len();
+        let seq = self.seq.wrapping_add(1);
+        self.seq = seq;
+        self.buf.extend_from_slice(&[byte0, byte1, u8::from(read), u8::from(nack), 0, 0]);
+        self.buf.extend_from_slice(&seq.to_le_bytes());
+        self.open = Some(at);
+    }
+
+    fn byte(&mut self, b: u8) {
+        let Some(at) = self.open else { return };
+        let len = usize::from(u16::from_le_bytes([self.buf[at + 4], self.buf[at + 5]]));
+        if len >= MAX_TXN_PAYLOAD || self.buf.len() + TXN_TRAILER >= MAX_TXN_BYTES {
+            self.buf[at + 2] |= 1 << 2;                 // truncated flag
+            return;
+        }
+        self.buf.push(b);
+        self.buf[at + 4..at + 6].copy_from_slice(&((len + 1) as u16).to_le_bytes());
+    }
+
+    fn finish(&mut self, stop: bool, nack: bool) {
+        let Some(at) = self.open.take() else { return };
+        if self.buf.len() + TXN_TRAILER > MAX_TXN_BYTES { return; }
+        self.buf.push(u8::from(stop));
+        self.buf[at + 3] = u8::from(nack);
+        self.complete = self.buf.len();
+    }
+
+    /// Copy whole records into `out`, drain them, and return the byte count.
+    fn take(&mut self, out: &mut [u8]) -> usize {
+        let limit = self.complete.min(out.len());
+        let mut end = 0;
+        while end < limit {
+            let len = usize::from(u16::from_le_bytes([self.buf[end + 4], self.buf[end + 5]]));
+            let record = TXN_HEADER + len + TXN_TRAILER;
+            if end + record > limit { break; }
+            end += record;
+        }
+        if end == 0 { return 0; }
+        out[..end].copy_from_slice(&self.buf[..end]);
+        self.buf.drain(..end);
+        self.complete -= end;
+        if let Some(at) = &mut self.open { *at -= end; }
+        end
+    }
+}
 
 #[derive(Default)]
 struct I2cSlot {
@@ -41,6 +120,11 @@ pub struct BridgeState {
     edges: VecDeque<(u64, u8, bool)>,
     i2c: HashMap<(u8, u8), I2cSlot>,
     spi: HashMap<u8, SpiSlot>,
+    /// Controller-observed transactions, framed at the device callbacks the
+    /// I2C controller itself invokes (not reconstructed from a byte stream).
+    i2c_txns: TxnStream,
+    /// One framed stream per GP-SPI host (2 or 3), drained separately.
+    spi_txns: HashMap<u8, TxnStream>,
 }
 
 impl BridgeState {
@@ -59,11 +143,19 @@ struct HostI2cDevice {
 }
 
 impl I2cDevice for HostI2cDevice {
-    fn start(&mut self, _read: bool) -> bool {
-        !BridgeState::lock(&self.state).i2c.get(&self.key).is_some_and(|slot| slot.nack)
+    // These four callbacks are invoked by the I2C controller at the real
+    // address/write/read/STOP command boundaries, so the framed records below
+    // are observations of guest transactions, never a byte-pattern guess.
+    fn start(&mut self, read: bool) -> bool {
+        let mut s = BridgeState::lock(&self.state);
+        let nack = s.i2c.get(&self.key).is_some_and(|slot| slot.nack);
+        s.i2c_txns.finish(false, nack);                   // close a repeated start
+        s.i2c_txns.begin(self.key.0, self.key.1, read, nack);
+        !nack
     }
     fn write(&mut self, b: u8) -> bool {
         let mut s = BridgeState::lock(&self.state);
+        s.i2c_txns.byte(b);
         match s.i2c.get_mut(&self.key) {
             Some(slot) => {
                 if slot.writes.len() < MAX_CAPTURE { slot.writes.push(b); }
@@ -74,7 +166,14 @@ impl I2cDevice for HostI2cDevice {
     }
     fn read(&mut self) -> u8 {
         let mut s = BridgeState::lock(&self.state);
-        s.i2c.get_mut(&self.key).and_then(|slot| slot.rx.pop_front()).unwrap_or(0xff)
+        let b = s.i2c.get_mut(&self.key).and_then(|slot| slot.rx.pop_front()).unwrap_or(0xff);
+        s.i2c_txns.byte(b);
+        b
+    }
+    fn stop(&mut self) {
+        let mut s = BridgeState::lock(&self.state);
+        let nack = s.i2c.get(&self.key).is_some_and(|slot| slot.nack);
+        s.i2c_txns.finish(true, nack);
     }
 }
 
@@ -90,6 +189,14 @@ impl BridgeBoard {
 
     fn spi_reply(&self, host: u8, tx: &[u8], rx_len: usize) -> Option<Vec<u8>> {
         let mut s = BridgeState::lock(&self.state);
+        if !s.spi.contains_key(&host) { return None; }
+        // One controller USR transfer is one SPI transaction. Record its real
+        // boundary (host, requested MISO length, MOSI bytes) before consuming
+        // the scripted reply queue.
+        let stream = s.spi_txns.entry(host).or_default();
+        stream.begin(host, rx_len.min(255) as u8, rx_len > 0, false);
+        for &b in tx { stream.byte(b); }
+        stream.finish(true, false);
         let slot = s.spi.get_mut(&host)?;
         let room = MAX_CAPTURE.saturating_sub(slot.writes.len());
         if room > 0 { slot.writes.extend_from_slice(&tx[..tx.len().min(room)]); }
@@ -329,6 +436,23 @@ pub unsafe extern "C" fn esp32sim_bridge_i2c_take(e: *mut Emu, bus: u32, addr: u
     n as u32
 }
 
+/// Drain controller-framed I2C transactions into `ptr`. Returns the number of
+/// BYTES written (0 with no bridge or no complete record); whole records only,
+/// so a record larger than `cap` stays queued until the caller passes a larger
+/// buffer. Record layout is documented on `TxnStream` above. 0 on a null state.
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive access;
+/// `ptr` must be writable for `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_bridge_i2c_txn_take(e: *mut Emu, ptr: *mut u8, cap: u32) -> u32 {
+    if cap == 0 { return 0; }
+    let Some(mut s) = state(e) else { return 0 };
+    // SAFETY: the caller supplies a writable buffer of `cap` bytes.
+    let out = unsafe { std::slice::from_raw_parts_mut(ptr, cap as usize) };
+    s.i2c_txns.take(out) as u32
+}
+
 /// Set the MISO bytes a GP-SPI host (2 or 3) returns. 0 on success.
 ///
 /// # Safety
@@ -364,6 +488,23 @@ pub unsafe extern "C" fn esp32sim_bridge_spi_take(e: *mut Emu, host: u32, ptr: *
     out[..n].copy_from_slice(&slot.writes[..n]);
     slot.writes.drain(..n);
     n as u32
+}
+
+/// Drain controller-framed GP-SPI transfers on `host` (2 or 3) into `ptr`.
+/// Returns the number of BYTES written; same record layout as the I2C stream,
+/// with `bus` = host, `addr` = requested MISO byte count, `data` = MOSI bytes.
+/// One record per controller USR transfer, not a concatenation across transfers.
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive access;
+/// `ptr` must be writable for `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_bridge_spi_txn_take(e: *mut Emu, host: u32, ptr: *mut u8, cap: u32) -> u32 {
+    if cap == 0 || (host != 2 && host != 3) { return 0; }
+    let Some(mut s) = state(e) else { return 0 };
+    // SAFETY: the caller supplies a writable buffer of `cap` bytes.
+    let out = unsafe { std::slice::from_raw_parts_mut(ptr, cap as usize) };
+    s.spi_txns.entry(host as u8).or_default().take(out) as u32
 }
 
 /// Select ACK (0) or NACK (1) for a bridged I2C device. 0 on success.
@@ -442,4 +583,75 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_pcm(e: *mut Emu, port: u32, ptr: *c
     // SAFETY: exclusive access is the ABI contract.
     let emu = unsafe { &mut *e };
     match emu.m.bus().i2s_input(port as usize) { Some(src) => src.push(&frames) as u32, None => u32::MAX }
+}
+
+/// Snapshot the engine's captured I2S TX samples (i16le, left channel of
+/// whichever port has produced frames) into `ptr`. Returns the number of
+/// i16 samples written, capped at `cap / 2` — zero on chips whose bus does
+/// not record TX PCM (C3/C6). The snapshot is cumulative; hosts that feed a
+/// component once per tick should drain only samples beyond the last count.
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive access;
+/// `ptr` must be writable for `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *mut u8, cap: u32) -> u32 {
+    if cap < 2 || port > 1 { return 0; }
+    // SAFETY: exclusive access is the ABI contract.
+    let emu = unsafe { &mut *e };
+    let (pcm, _rate) = emu.m.bus().audio();
+    let n = pcm.len().min(cap as usize / 2);
+    // SAFETY: the caller supplies a writable buffer of `cap` bytes.
+    let out = unsafe { std::slice::from_raw_parts_mut(ptr, n * 2) };
+    for (i, sample) in pcm.iter().take(n).enumerate() {
+        out[i * 2..i * 2 + 2].copy_from_slice(&sample.to_le_bytes());
+    }
+    n as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn txn_stream_frames_address_rw_bytes_and_stop() {
+        let mut s = TxnStream::default();
+        s.begin(0, 0x3c, false, false);
+        for b in [0x00, 0xaf, 0xd5] { s.byte(b); }
+        s.finish(true, false);
+        s.begin(0, 0x3c, true, false);
+        for b in [0x5a, 0xa5] { s.byte(b); }
+        s.finish(true, false);
+        let mut out = [0u8; 64];
+        assert_eq!(s.take(&mut out), 12 + 11);
+        // write record: bus 0, addr 0x3c, rw 0, nack 0, len 3, seq 1, data, STOP
+        assert_eq!(&out[..8], &[0, 0x3c, 0, 0, 3, 0, 1, 0]);
+        assert_eq!(&out[8..11], &[0x00, 0xaf, 0xd5]);
+        assert_eq!(out[11], 1);
+        assert_eq!(&out[12..18], &[0, 0x3c, 1, 0, 2, 0]);
+        assert_eq!(&out[20..22], &[0x5a, 0xa5]);
+        assert_eq!(out[22], 1);
+        assert_eq!(s.take(&mut out), 0);
+    }
+
+    #[test]
+    fn txn_stream_never_splits_a_record_and_keeps_open_records() {
+        let mut s = TxnStream::default();
+        s.begin(2, 4, false, false);
+        for b in [1, 2, 3, 4] { s.byte(b); }
+        s.finish(true, false);
+        // An un-STOPped repeated start stays out of `take` until it closes.
+        s.begin(2, 4, false, false);
+        s.byte(9);
+        let mut small = [0u8; 12];
+        assert_eq!(s.take(&mut small), 0);
+        s.finish(false, true);                          // repeated start, NACK
+        let mut out = [0u8; 32];
+        assert_eq!(s.take(&mut out), 13 + 10);
+        assert_eq!(out[12], 1);
+        assert_eq!(&out[13..17], &[2, 4, 0, 1]);
+        assert_eq!(out[21], 9);
+        assert_eq!(out[22], 0);                          // no STOP
+        assert_eq!(s.take(&mut out), 0);
+    }
 }

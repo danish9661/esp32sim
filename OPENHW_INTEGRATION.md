@@ -1039,3 +1039,57 @@ those two messages if desired.
 All existing proofs stay green: boot/BLE/WiFi/components (C3), 24-round-trip
 HCI, ACL, TCP, latency, Bumble with mutual pairing, Pyodide + Pyodide-Bumble,
 TCP backend, chip limits, RSSI model, classic mode 2 and Rust H4 peer. No push.
+
+## 23. Controller-framed I2C/SPI transaction ABI (same branch `md`, no push)
+
+Date 2026-11-29. The frontend OLED path used to reconstruct Adafruit_SSD1306
+Wire transactions from a flat byte capture (command argument counts plus a
+0x40 data-burst look-ahead). That heuristic cannot decode a generic display
+library and is replaced here by real controller framing.
+
+**Source:** one touched Rust file, `wasm/src/host_bridge.rs`. Three additive
+exports, no change to the 15 existing bridge exports or `esp32sim_new`:
+
+| Export | Contract |
+| --- | --- |
+| `esp32sim_bridge_i2c_txn_take(e, ptr, cap) -> bytes` | Whole records only. Each: `u8 bus, u8 addr, u8 flags(bit0 read, bit1 nack, bit2 truncated), u8 reserved, u16le len, u16le seq, u8[len] data, u8 stop(1=STOP, 0=repeated start)`. `data` is guest-written bytes or bytes actually received, address excluded. |
+| `esp32sim_bridge_spi_txn_take(e, host, ptr, cap) -> bytes` | Same header, `bus`=2/3, `addr`=requested MISO length, `data`=MOSI bytes of one controller USR transfer. Per-host streams. |
+| `esp32sim_bridge_i2s_take(e, port, ptr, cap) -> i16 count` | Cumulative captured TX PCM (S3 GDMA path only), i16le; C3/C6 return 0 because their `Soc::audio()` is empty. |
+
+I2C records are written from `I2cDevice::{start,write,read,stop}` on the host
+device, which the I2C controller invokes at its own RSTART/WRITE/READ/STOP
+command boundaries (`esp-periph/src/i2c.rs`, `fn step`). SPI records are written
+at `BoardModel::spi_tx/spi_transfer` boundaries. A `TxnStream` keeps a flat
+byte buffer plus a `complete` record boundary; `take` never returns a partial
+record and keeps an un-STOPped transaction pending. Two `#[cfg(test)]` unit
+tests cover RW/STOP framing, repeated-start/NACK, truncation and cap splitting.
+
+**Rebuild:** `. ./tools/wasm-rustflags.sh && cargo build --release
+--target wasm32-unknown-unknown -p esp32sim-wasm`, copy
+`target/.../esp32sim_wasm.wasm` to `wasm/esp32sim-bridge.wasm`.
+Artifact 4,941,601 bytes, md5 `bcdcb96d6b8e85f250eb4a0e5b99701d`, SHA-256
+`b5cddd6466d273edde3ad1bde8be58e59d6e1de233ea1b06b95f00ac456a1115`; 107 WASM
+function exports, 17 `esp32sim_bridge_*` plus `esp32sim_new_bridge`, and no
+missing required export. The frontend mirrors were copied byte-for-byte.
+
+**Proof:** `node wasm/openhw-probe/i2c-txn-framing-proof.mjs all` →
+`wasm/openhw-i2c-txn-framing-evidence.json`, `allGreen: true` on classic/S3/C3/C6.
+Generic `components_probe.ino` traffic at 0x3C is one framed write record
+`00 a0…af` with STOP=1; 0x42 is write `10` then read `deadbeef` (read=1);
+SPI is eight one-byte records with real boundaries (host 3 on classic, host 2
+on the RISC chips). No Adafruit-specific pattern is used anywhere in the proof.
+
+**Frontend:** `esp32sc-runner.ts` replays each I2C record as one host-model
+transaction (`start(addr, rw)`, bytes, `stop()`), stages reply bytes from real
+read records, and maps SPI records into `exchange()` per byte without splitting
+a MAX7219 register write into per-byte frames. Original OLED cell stays green
+(3.4 % fill, 78 lit bytes, displayOn On, 1080 host RX bytes). New S3/C3/C6
+cells prove 74HC595 SPI (`shiftReg=storageReg=outputs=0xA5`), 1 kHz PWM buzzer
+(`status=Buzzing`, `frequency=1000 Hz`) and UART RX injection → `RX=Z` → guest
+TX. I2S/MAX98357 and 1-Wire/DHT remain precise `test.skip` cells with the
+exact ABI reasons recorded in `matrix.md`.
+
+**Checks:** `cargo test -p esp32sim-wasm --lib -- host_bridge::tests` 2 passed;
+`cargo clippy -p esp32sim-wasm --no-deps -- -D warnings` pass; three-repo-mirror
+`npm run check:engine-bytes` repo side OK; `npm run build` green in the
+frontend; `public/version.json` build noise reverted. No push.

@@ -1,0 +1,577 @@
+{
+  "wasmSha256": "b5cddd6466d273edde3ad1bde8be58e59d6e1de233ea1b06b95f00ac456a1115",
+  "wasmBytes": 4941601,
+  "exports": {
+    "functions": 107,
+    "bridge": 17,
+    "missing": []
+  },
+  "recordLayout": "u8 bus/host, u8 addr/rx_len, u8 flags(bit0 read,bit1 nack,bit2 truncated), u8 nack, u16le len, u16le seq, u8[len] data, u8 stop(1=STOP/0=repeated-start)",
+  "results": [
+    {
+      "chip": "s3",
+      "bootRc": 0,
+      "setups": {
+        "display": 0,
+        "eeprom": 0,
+        "spi2": 0,
+        "spi3": 0,
+        "adc": 0,
+        "gpio": 0
+      },
+      "cycles": 32000000,
+      "serialTail": "ad:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nCOMP-START\r\nBTN=1\nADC=2048\nPWM=ATTACHED\r\nEEPROM=DEADBEEF\r\nSSD1306=OK\r\nMAX7219=1122334455667788\r\nI2S=2,0\nCOMP-DONE\r\n",
+      "i2cRecords": [
+        {
+          "bus": 0,
+          "addr": 66,
+          "read": false,
+          "nack": 0,
+          "truncated": false,
+          "seq": 1,
+          "data": "10",
+          "stop": 1
+        },
+        {
+          "bus": 0,
+          "addr": 66,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 2,
+          "data": "deadbeef",
+          "stop": 1
+        },
+        {
+          "bus": 0,
+          "addr": 60,
+          "read": false,
+          "nack": 0,
+          "truncated": false,
+          "seq": 3,
+          "data": "00a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+          "stop": 1
+        }
+      ],
+      "spiRecords": [
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 1,
+          "data": "9a",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 2,
+          "data": "bc",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 3,
+          "data": "de",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 4,
+          "data": "f0",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 5,
+          "data": "01",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 6,
+          "data": "02",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 7,
+          "data": "03",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 8,
+          "data": "04",
+          "stop": 1
+        }
+      ],
+      "checks": {
+        "board": true,
+        "display_one_write_transaction": true,
+        "display_control_plus_16_bytes": true,
+        "eeprom_pointer_write": true,
+        "eeprom_read_records_rw_and_bytes": true,
+        "spi_eight_framed_transfers": true,
+        "monotonic_seq": true,
+        "all_records_closed": true,
+        "drained": true,
+        "guest_needles": true
+      },
+      "allGreen": true
+    },
+    {
+      "chip": "c3",
+      "bootRc": 0,
+      "setups": {
+        "display": 0,
+        "eeprom": 0,
+        "spi2": 0,
+        "spi3": 0,
+        "adc": 0,
+        "gpio": 0
+      },
+      "cycles": 22000000,
+      "serialTail": "ad:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nCOMP-START\r\nBTN=1\nADC=2048\nPWM=ATTACHED\r\nEEPROM=DEADBEEF\r\nSSD1306=OK\r\nMAX7219=1122334455667788\r\nI2S=2,0\nCOMP-DONE\r\n",
+      "i2cRecords": [
+        {
+          "bus": 0,
+          "addr": 66,
+          "read": false,
+          "nack": 0,
+          "truncated": false,
+          "seq": 1,
+          "data": "10",
+          "stop": 1
+        },
+        {
+          "bus": 0,
+          "addr": 66,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 2,
+          "data": "deadbeef",
+          "stop": 1
+        },
+        {
+          "bus": 0,
+          "addr": 60,
+          "read": false,
+          "nack": 0,
+          "truncated": false,
+          "seq": 3,
+          "data": "00a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+          "stop": 1
+        }
+      ],
+      "spiRecords": [
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 1,
+          "data": "9a",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 2,
+          "data": "bc",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 3,
+          "data": "de",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 4,
+          "data": "f0",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 5,
+          "data": "01",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 6,
+          "data": "02",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 7,
+          "data": "03",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 8,
+          "data": "04",
+          "stop": 1
+        }
+      ],
+      "checks": {
+        "board": true,
+        "display_one_write_transaction": true,
+        "display_control_plus_16_bytes": true,
+        "eeprom_pointer_write": true,
+        "eeprom_read_records_rw_and_bytes": true,
+        "spi_eight_framed_transfers": true,
+        "monotonic_seq": true,
+        "all_records_closed": true,
+        "drained": true,
+        "guest_needles": true
+      },
+      "allGreen": true
+    },
+    {
+      "chip": "c6",
+      "bootRc": 0,
+      "setups": {
+        "display": 0,
+        "eeprom": 0,
+        "spi2": 0,
+        "spi3": 0,
+        "adc": 0,
+        "gpio": 0
+      },
+      "cycles": 22000000,
+      "serialTail": "oad:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nCOMP-START\r\nBTN=1\nADC=2048\nPWM=ATTACHED\r\nEEPROM=DEADBEEF\r\nSSD1306=OK\r\nMAX7219=1122334455667788\r\nI2S=2,0\nCOMP-DONE\r\n",
+      "i2cRecords": [
+        {
+          "bus": 0,
+          "addr": 66,
+          "read": false,
+          "nack": 0,
+          "truncated": false,
+          "seq": 1,
+          "data": "10",
+          "stop": 1
+        },
+        {
+          "bus": 0,
+          "addr": 66,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 2,
+          "data": "deadbeef",
+          "stop": 1
+        },
+        {
+          "bus": 0,
+          "addr": 60,
+          "read": false,
+          "nack": 0,
+          "truncated": false,
+          "seq": 3,
+          "data": "00a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+          "stop": 1
+        }
+      ],
+      "spiRecords": [
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 1,
+          "data": "9a",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 2,
+          "data": "bc",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 3,
+          "data": "de",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 4,
+          "data": "f0",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 5,
+          "data": "01",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 6,
+          "data": "02",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 7,
+          "data": "03",
+          "stop": 1
+        },
+        {
+          "bus": 2,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 8,
+          "data": "04",
+          "stop": 1
+        }
+      ],
+      "checks": {
+        "board": true,
+        "display_one_write_transaction": true,
+        "display_control_plus_16_bytes": true,
+        "eeprom_pointer_write": true,
+        "eeprom_read_records_rw_and_bytes": true,
+        "spi_eight_framed_transfers": true,
+        "monotonic_seq": true,
+        "all_records_closed": true,
+        "drained": true,
+        "guest_needles": true
+      },
+      "allGreen": true
+    },
+    {
+      "chip": "esp32",
+      "bootRc": 0,
+      "setups": {
+        "display": 0,
+        "eeprom": 0,
+        "spi2": 0,
+        "spi3": 0,
+        "adc": 0,
+        "gpio": 0
+      },
+      "cycles": 42000026,
+      "serialTail": "00\r\nmode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\nCOMP-START\r\nBTN=1\nADC=2048\nPWM=ATTACHED\r\nEEPROM=DEADBEEF\r\nSSD1306=OK\r\nMAX7219=1122334455667788\r\nI2S=2,0\nCOMP-DONE\r\n",
+      "i2cRecords": [
+        {
+          "bus": 0,
+          "addr": 66,
+          "read": false,
+          "nack": 0,
+          "truncated": false,
+          "seq": 1,
+          "data": "10",
+          "stop": 1
+        },
+        {
+          "bus": 0,
+          "addr": 66,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 2,
+          "data": "deadbeef",
+          "stop": 1
+        },
+        {
+          "bus": 0,
+          "addr": 60,
+          "read": false,
+          "nack": 0,
+          "truncated": false,
+          "seq": 3,
+          "data": "00a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+          "stop": 1
+        }
+      ],
+      "spiRecords": [
+        {
+          "bus": 3,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 1,
+          "data": "9a",
+          "stop": 1
+        },
+        {
+          "bus": 3,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 2,
+          "data": "bc",
+          "stop": 1
+        },
+        {
+          "bus": 3,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 3,
+          "data": "de",
+          "stop": 1
+        },
+        {
+          "bus": 3,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 4,
+          "data": "f0",
+          "stop": 1
+        },
+        {
+          "bus": 3,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 5,
+          "data": "01",
+          "stop": 1
+        },
+        {
+          "bus": 3,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 6,
+          "data": "02",
+          "stop": 1
+        },
+        {
+          "bus": 3,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 7,
+          "data": "03",
+          "stop": 1
+        },
+        {
+          "bus": 3,
+          "addr": 1,
+          "read": true,
+          "nack": 0,
+          "truncated": false,
+          "seq": 8,
+          "data": "04",
+          "stop": 1
+        }
+      ],
+      "checks": {
+        "board": true,
+        "display_one_write_transaction": true,
+        "display_control_plus_16_bytes": true,
+        "eeprom_pointer_write": true,
+        "eeprom_read_records_rw_and_bytes": true,
+        "spi_eight_framed_transfers": true,
+        "monotonic_seq": true,
+        "all_records_closed": true,
+        "drained": true,
+        "guest_needles": true
+      },
+      "allGreen": true
+    }
+  ],
+  "allGreen": true
+}
