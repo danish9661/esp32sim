@@ -949,3 +949,19 @@ source references.
 No proofs were re-run for this research-only round; the committed build is still
 `c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854` from §18.
 No push.
+
+## 20. Final blocker attempts (same branch `md`, no push)
+
+Date 2026-11-29. No Rust/WASM source changed; build hash remains
+`c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854`.
+
+| Attempt | Result |
+| --- | --- |
+| Legacy (non-SC) JustWorks: `PairingConfig(sc=False, mitm=False, bonding=False)` with zero key distributions | Bumble reports `pairing-complete` and HCI Encryption Change `04080400010001` fires; the guest still sends `0508`. SMP bytes: request `01030000100000`, response `02030008100000`, legacy confirm/random both ways, guest failure `0508`. Evidence `wasm/openhw-c3-ble-hci-bumble-legacy-pairing-evidence.json`. This shows the failure is not SC-specific. |
+| Peripheral-style LTK handshake: hold HCI Encryption Change, emit `LE Long Term Key Request`, wait for the guest's `LE LTK Request Reply`, then release Encryption Change (tried with legacy config) | Guest logs `Received status 0` and resets after the LTK reply; GATT no longer completes. Reverted to the proven path. The LTK-request shim is not viable with this guest build. |
+| Classic mode 1: inject an LE Advertising Report after `0x2009` (LE Set Scan Response Data) | No LE Set Advertising Enable; guest stops after 26 commands. Mode 2 remains the only proven classic path (§18). |
+| S31/P4, BR/EDR, RF via other stacks | No new source surface exists: S31 has no VHCI hook or BLE symbols, P4+C6 has no SDIO HCI pipe, classic ESP32 is LE-only, and BSController/Zephyr need an unavailable 32-bit BabbleSim build while BlueZ needs CAP_NET_ADMIN (§19). No fake registration or timing added. |
+
+Re-ran green after restoring the proven Bumble config: 24-round-trip HCI,
+classic mode-2 GATT, Bumble C3, TCP backend and chip-limit proofs;
+`cargo check -p esp32sim-wasm` and the 20 `esp-soc` BLE tests pass. No push.
