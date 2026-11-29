@@ -1,16 +1,16 @@
 {
   "chip": "c3",
   "page": "wasm/openhw-probe/ble-hci-pyodide-page.html",
-  "relay": "ws://127.0.0.1:34759 (binary echo, one H4 packet per frame)",
+  "relay": "ws://127.0.0.1:33787 (binary echo, one H4 packet per frame)",
   "pyodide": {
     "version": "0.27.7",
     "python": "3.12.7"
   },
   "wasm": "wasm/esp32sim-bridge.wasm",
   "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
-  "echoes": 8,
-  "txCount": 6,
-  "rxCount": 6,
+  "echoes": 12,
+  "txCount": 10,
+  "rxCount": 10,
   "firstTx": "01030c00",
   "firstRxFromPython": "040e0401030c00",
   "guestCommands": [
@@ -19,7 +19,11 @@
     "01021000",
     "01030c00",
     "01011000",
-    "01021000"
+    "01021000",
+    "01030c00",
+    "01011000",
+    "01021000",
+    "01030c00"
   ],
   "pythonReplies": [
     "040e0401030c00",
@@ -27,7 +31,11 @@
     "040e400102100020008000000000d000ab00000000f000000000f8002200000000000800000004000000f7ffff000800000000f8070000000000040000000000000000",
     "040e0401030c00",
     "040e0c0101100008000008ffff0000",
-    "040e400102100020008000000000d000ab00000000f000000000f8002200000000000800000004000000f7ffff000800000000f8070000000000040000000000000000"
+    "040e400102100020008000000000d000ab00000000f000000000f8002200000000000800000004000000f7ffff000800000000f8070000000000040000000000000000",
+    "040e0401030c00",
+    "040e0c0101100008000008ffff0000",
+    "040e400102100020008000000000d000ab00000000f000000000f8002200000000000800000004000000f7ffff000800000000f8070000000000040000000000000000",
+    "040e0401030c00"
   ],
   "echoedToPage": [
     "01030c00",
@@ -35,7 +43,11 @@
     "01021000",
     "01030c00",
     "01011000",
-    "01021000"
+    "01021000",
+    "01030c00",
+    "01011000",
+    "01021000",
+    "01030c00"
   ],
   "replies": [
     {
@@ -64,11 +76,20 @@
     },
     {
       "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
     }
   ],
-  "serialTail": "403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\nE (251) NimBLE: Received status 0 \r\n\r\nE (251) NimBLE: Received status 0 \r\n\r\n",
+  "serialTail": "mBLE: Received status 0 \r\n\r\nE (447) NimBLE: Received status 0 \r\n\r\nE (447) NimBLE: Received status 0 \r\n\r\nE (459) NimBLE: Received status 0 \r\n\r\nE (459) NimBLE: Received status 0 \r\n\r\n",
   "pageErrors": [],
-  "wallMs": 3914,
+  "wallMs": 9456,
   "checks": {
     "pyodideLoaded": true,
     "websocketEcho": true,

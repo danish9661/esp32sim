@@ -1,7 +1,7 @@
 {
   "chip": "c3",
   "page": "wasm/openhw-probe/ble-hci-pyodide-bumble-page.html",
-  "relay": "ws://127.0.0.1:44609 (binary echo, one H4 packet per frame)",
+  "relay": "ws://127.0.0.1:38617 (binary echo, one H4 packet per frame)",
   "pyodide": {
     "version": "0.27.7"
   },
@@ -10,7 +10,7 @@
   },
   "wasm": "wasm/esp32sim-bridge.wasm",
   "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
-  "echoes": 8,
+  "echoes": 7,
   "txCount": 6,
   "rxCount": 6,
   "firstTx": "01030c00",
@@ -60,14 +60,11 @@
     },
     {
       "bleHciRx": 0
-    },
-    {
-      "bleHciRx": 0
     }
   ],
   "serialTail": "0,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\n",
   "pageErrors": [],
-  "wallMs": 6913,
+  "wallMs": 5359,
   "checks": {
     "pyodideLoaded": true,
     "bumbleLoaded": true,

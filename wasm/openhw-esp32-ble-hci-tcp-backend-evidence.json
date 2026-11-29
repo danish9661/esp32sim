@@ -1,0 +1,43 @@
+{
+  "chip": "esp32",
+  "backend": "wasm/openhw-probe/ble-hci-tcp-backend.mjs --ble-hci tcp:PORT equivalent",
+  "port": 41969,
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
+  "rounds": 24,
+  "firstTx": "01030c00",
+  "firstRx": "040e0401030c00",
+  "nextTx": "01051000",
+  "bytesIn": 380,
+  "bytesOut": 553,
+  "guestBytes": 380,
+  "peerBytes": 0,
+  "cycles": 48000310,
+  "insns": 16550008,
+  "slices": 120,
+  "peerHeard": [
+    "01030c00",
+    "01051000",
+    "01310c0101",
+    "0109fd050164001400",
+    "01330c079b06ff14000a00",
+    "01011000",
+    "01091000",
+    "01021000",
+    "0104100100",
+    "016d0c020100",
+    "0104100101",
+    "01010c08ffffffffffffbf3d"
+  ],
+  "note": "kernel AF_BLUETOOTH/hciN needs CAP_NET_ADMIN; this TCP H4 backend is the supported equivalent",
+  "checks": {
+    "listening": true,
+    "rounds": true,
+    "firstReset": true,
+    "guestContinued": true,
+    "bytesBothWays": true,
+    "peerSawCommands": true,
+    "clean": true
+  },
+  "allGreen": true
+}

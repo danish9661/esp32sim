@@ -1,0 +1,70 @@
+{
+  "model": "RSSI = clamp(-127..20, txPowerDbm - 10 * exponent * log10(distanceM))",
+  "samples": [
+    {
+      "distanceM": 0.1,
+      "txPowerDbm": 0,
+      "exponent": 2,
+      "rssi": 20,
+      "withTxPower4": 20
+    },
+    {
+      "distanceM": 1,
+      "txPowerDbm": 0,
+      "exponent": 2,
+      "rssi": 0,
+      "withTxPower4": 4
+    },
+    {
+      "distanceM": 2,
+      "txPowerDbm": 0,
+      "exponent": 2,
+      "rssi": -6,
+      "withTxPower4": -2
+    },
+    {
+      "distanceM": 5,
+      "txPowerDbm": 0,
+      "exponent": 2,
+      "rssi": -14,
+      "withTxPower4": -10
+    },
+    {
+      "distanceM": 10,
+      "txPowerDbm": 0,
+      "exponent": 2,
+      "rssi": -20,
+      "withTxPower4": -16
+    },
+    {
+      "distanceM": 100,
+      "txPowerDbm": 0,
+      "exponent": 2,
+      "rssi": -40,
+      "withTxPower4": -36
+    }
+  ],
+  "reportHex": "043e170201000004030201aac40b0201060509546865726d6ffa",
+  "expectedHex": "043e170201000004030201aac40b0201060509546865726d6ffa",
+  "notModeled": [
+    "no RF emissions, spectrum, modulation, path fading or multipath",
+    "no propagation or advertising/connection timing derived from distance",
+    "no BR/EDR link manager, inquiry, SCO or SDP; no BR/EDR controller is registered"
+  ],
+  "brEdrMinimumCommandSetDocumented": [
+    "HCI Inquiry (0x0401) + Inquiry Cancel (0x0402) for device discovery",
+    "HCI Create Connection (0x0405) and Accept Connection Request (0x0409) for ACL links",
+    "HCI Read Remote Supported Features (0x0411) / Read Remote Version (0x041d)",
+    "HCI Write Scan Enable (0x0c1a), HCI Authentication Requested (0x0405 OGF1) and link-key events for pairing",
+    "SCO: HCI Setup Synchronous Connection (0x0428); SDP runs over L2CAP CID 0x0001"
+  ],
+  "checks": {
+    "deterministic": true,
+    "monotonic": true,
+    "range": true,
+    "txPowerOffset": true,
+    "validH4Report": true,
+    "positiveDistanceRequired": true
+  },
+  "allGreen": true
+}

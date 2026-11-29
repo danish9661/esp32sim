@@ -887,3 +887,23 @@ No Rust changes. `cargo check -p esp32sim-wasm`, `cargo test -p esp-soc --lib
 remain green from §15. Re-ran on the unchanged WASM: Bumble C3/S3/C6 green
 (with pairing-complete, encryption and GATT), both Pyodide proofs green, and
 boot/BLE/WiFi/components/24-round-trip/ACL/TCP/latency proofs green. No push.
+
+## 17. Gap-closure loop, round 4 (same branch `md`, no push)
+
+Date 2026-11-29. No Rust/WASM source changed: the artifact is still
+`f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0`.
+
+| Item | Status | Evidence / precise blocker |
+| --- | --- | --- |
+| Classic ESP32 advertising under forwarded HCI | **Blocked (host-side state, not an H4 response gap)** | Replayed the exact 26-command classic start-up sequence through the built-in `esp_soc::ble::Controller` in a temporary Rust test and diffed its packets against the forwarded/Bumble stream: every Command Complete matched byte-for-byte (`0x0c03`, `0x1005`, `0x0c31`, `0xfd09`, `0x0c33`, `0x1001`, `0x1009`, `0x1002`, `0x1003`, `0x0c14`, `0x0c13`, `0x2008`, `0x2009`, …), including adding the built-in 249-byte `Read Local Name` response. With either the minimal page peer or real Bumble the guest still stops after `0x2008` (LE Set Advertising Data) and `0x2009` (LE Set Scan Response Data) and never issues `0x200a` (LE Set Advertising Enable). No missing vendor/event-mask/LE-feature response remains to shim; Bluedroid needs controller state this forwarded path does not supply. The earlier crash under Bumble did not reproduce in the latest run. The temporary diagnostic test was removed. |
+| Linux `hciN` | **Blocked; TCP equivalent implemented and proven** | Non-privileged attempts: only `hci0` exists, `sudo -n id` needs a password, `CapEff 0x0`, raw HCI sockets open/bind/send but `recv` times out and `HCI_FILTER` is EINVAL while BlueZ owns the adapter. No dedicated USB adapter was found. Implemented a reusable emulator-side H4 TCP backend `wasm/openhw-probe/ble-hci-tcp-backend.mjs` (emulator listens on `tcp:PORT`, a Bumble/BSController-like peer connects and speaks H4 — the `--ble-hci tcp:PORT` equivalent). `ble-hci-tcp-backend-proof.mjs` proves 24 round trips with a local Node controller peer on S3/C3/C6/classic ESP32 (`01030c00` → `040e0401030c00` → `01011000` or `01051000`, 255–380 bytes in, 281–553 out). This is **not** BlueZ or `hciN` parity; no kernel HCI socket is used. |
+| BR/EDR + RF physics | **Partially modelled, mostly architectural** | Added a deterministic log-distance RSSI helper and a valid HCI LE Advertising Report builder in `ble-hci-controller.mjs`, proven by `ble-hci-rssi-model-proof.mjs`: 0.1/1/2/5/10/100 m → +20/0/-6/-14/-20/-40 dBm (clamped, tx-power offset 4 dB outside the clamp), H4 event `043e170201000004030201aac40b0201060509546865726d6ffa`. This only supplies a value a page controller may put in an H4 report; **no** emissions, spectrum, fading, interference, RF timing or path-loss-to-time mapping is modelled. The minimum BR/EDR HCI command set (Inquiry, Create/Accept Connection, remote features/version, scan enable, link-key events, SCO setup, SDP over L2CAP CID 1) is documented in the evidence JSON; no BR/EDR controller is registered because none exists in the engine. |
+| S31 / P4 VHCI | **Blocked (exact ABI evidence)** | `ble-hci-chip-limits-proof.mjs` installs the virtual BLE controller with a real symbol-bearing ELF: C3 control returns rc 0, while S31, P4 and P4+C6 all return rc 1 with `[emu] ble: BLE is unsupported on this chip`. Source facts: `esp32s31/src/soc.rs` `impl Soc` has no `function_hooks`/`function_hook` and no `enable_ble`; `esp32s31/src/bus.rs` has no `ble`/VHCI field. `MachineApi for CoSim` routes `bus()` to the P4 bus and exposes only C6 WiFi; `esp32p4/src/coproc.rs` models SDIO boot/flash/EN/faults with no HCI/VHCI pipe. A smallest-hook implementation would first need Bluedroid BTDM VHCI interception on S31 and an ESP-Hosted HCI-over-SDIO channel on the C6 — neither exists to hook. No fake registration added. |
+
+### Round-4 checks
+
+No Rust changes. `cargo check -p esp32sim-wasm`, `cargo test -p esp-soc --lib
+-- ble::` (19 pass) and Clippy `--no-deps -D warnings` on touched packages pass.
+Re-ran green on the unchanged WASM: boot/BLE/WiFi/components (C3), 24-round-trip
+HCI, ACL, TCP, latency, Bumble C3, both Pyodide proofs, the new TCP backend proof
+(all four chips), chip-limits and RSSI-model proofs. No push.

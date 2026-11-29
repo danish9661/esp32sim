@@ -1,0 +1,62 @@
+{
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
+  "elf": "wasm/openhw-probe/fw/c3-ble-server/app.elf (has the required VHCI symbols on C3)",
+  "results": [
+    {
+      "chip": "s31",
+      "board": "esp32s31",
+      "flash_mb": 4,
+      "psram_mb": 0,
+      "bleRc": 1,
+      "forwardingRc": 0,
+      "log": [
+        "[emu] ble: BLE is unsupported on this chip"
+      ]
+    },
+    {
+      "chip": "p4",
+      "board": "esp32p4",
+      "flash_mb": 2,
+      "psram_mb": 0,
+      "bleRc": 1,
+      "forwardingRc": 0,
+      "log": [
+        "[emu] ble: BLE is unsupported on this chip"
+      ]
+    },
+    {
+      "chip": "p4-c6",
+      "board": "esp32p4+c6",
+      "flash_mb": 2,
+      "psram_mb": 0,
+      "bleRc": 1,
+      "forwardingRc": 0,
+      "log": [
+        "[emu] ble: BLE is unsupported on this chip"
+      ]
+    },
+    {
+      "chip": "c3-control",
+      "board": "esp32c3",
+      "flash_mb": 4,
+      "psram_mb": 0,
+      "bleRc": 0,
+      "forwardingRc": 0,
+      "log": []
+    }
+  ],
+  "sourceFacts": {
+    "s31": "esp32s31/src/soc.rs impl Soc has no function_hooks/function_hook and no enable_ble; esp32s31/src/bus.rs has no ble field or VHCI intercept",
+    "p4": "MachineApi for CoSim routes bus() to the P4 bus and exposes only C6 WiFi; esp32p4/src/coproc.rs models SDIO boot/flash/EN/faults with no hci/vhci"
+  },
+  "note": "the C3 control must install BLE (rc 0); the other chips must refuse (rc 1 with a host log naming the missing capability)",
+  "checks": {
+    "c3ControlWorks": true,
+    "s31Refused": true,
+    "p4Refused": true,
+    "p4c6Refused": true,
+    "s31Reason": true
+  },
+  "allGreen": true
+}

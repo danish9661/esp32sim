@@ -57,6 +57,22 @@ export function answer(packet) {
   return [commandComplete(op, params)];
 }
 
+/**
+ * Deterministic log-distance RSSI, clamped to the HCI Advertising Report range.
+ * This is a *model value* for a page-side controller to put in an H4 report;
+ * it is not an RF measurement and says nothing about timing, propagation,
+ * interference, antennas or a real radio.
+ */
+export function rssiFromPathLoss(distanceM, txPowerDbm = 0, exponent = 2) {
+  if (!(distanceM > 0) || !Number.isFinite(distanceM)) throw new Error('distance must be positive and finite');
+  return Math.max(-127, Math.min(20, Math.round(txPowerDbm - 10 * exponent * Math.log10(distanceM))));
+}
+/** LE Advertising Report event (0x3e subevent 2) with one advertiser. */
+export function leAdvertisingReport({ addr = [1, 0, 0, 0x49, 0x53, 2], addrType = 1, data = [], rssi = -60 } = {}) {
+  const p = [2, 1, 0, addrType, ...addr, data.length, ...data, rssi & 255];
+  return Uint8Array.from([4, 0x3e, p.length, ...p]);
+}
+
 /** LE Connection Complete (event 0x3e), handle 1, public peer address in HCI order. */
 export function leConnectionComplete(status = 0, handle = 1, addr = [2, 0, 0, 0x49, 0x53, 2]) {
   // LE Connection Complete: subevent, status, handle, role (1 = peripheral),
