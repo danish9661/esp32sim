@@ -1,7 +1,7 @@
 {
   "chip": "c3",
   "page": "wasm/openhw-probe/ble-hci-pyodide-bumble-page.html",
-  "relay": "ws://127.0.0.1:38617 (binary echo, one H4 packet per frame)",
+  "relay": "ws://127.0.0.1:32801 (binary echo, one H4 packet per frame)",
   "pyodide": {
     "version": "0.27.7"
   },
@@ -9,10 +9,10 @@
     "result": "OK bumble-controller 0.0.236"
   },
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
-  "echoes": 7,
-  "txCount": 6,
-  "rxCount": 6,
+  "wasmSha256": "c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854",
+  "echoes": 11,
+  "txCount": 9,
+  "rxCount": 9,
   "firstTx": "01030c00",
   "firstBumbleReply": "040e0401030c00",
   "guestCommands": [
@@ -21,7 +21,10 @@
     "01021000",
     "01031000",
     "01010c089088000200800020",
-    "01630c080000800000000000"
+    "01630c080000800000000000",
+    "010120087ffe0f0000000000",
+    "01022000",
+    "01032000"
   ],
   "bumbleReplies": [
     "040e0401030c00",
@@ -29,7 +32,10 @@
     "040e44010210002000800300c000000000e4000000a822000000000000040000f7ffff7f00000030f0f9ff01008004002000000000000000000000000000000000000000000000",
     "040e0c010310000000000060000080",
     "040e0401010c00",
-    "040e0401630c00"
+    "040e0401630c00",
+    "040e0401012000",
+    "040e07010220001b0040",
+    "040e0c01032000ff79010000000000"
   ],
   "echoedToPage": [
     "01030c00",
@@ -37,7 +43,10 @@
     "01021000",
     "01031000",
     "01010c089088000200800020",
-    "01630c080000800000000000"
+    "01630c080000800000000000",
+    "010120087ffe0f0000000000",
+    "01022000",
+    "01032000"
   ],
   "replies": [
     {
@@ -60,11 +69,23 @@
     },
     {
       "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
     }
   ],
-  "serialTail": "0,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\n",
+  "serialTail": "OOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\n",
   "pageErrors": [],
-  "wallMs": 5359,
+  "wallMs": 22268,
   "checks": {
     "pyodideLoaded": true,
     "bumbleLoaded": true,

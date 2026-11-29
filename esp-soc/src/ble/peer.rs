@@ -563,6 +563,8 @@ pub struct Session {
     /// Set only while HCI forwarding is on; the queue is shared with the controller so
     /// the host can take/push packets through the bus without borrowing the controller.
     forward: Option<super::ForwardingQueue>,
+    /// 0 = plain external controller, 1 = Bluedroid compatibility (built-in command answers).
+    forward_mode: u32,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -572,7 +574,7 @@ impl Default for Session {
 }
 impl Session {
     pub fn new(controller: Box<dyn HciController>, link: Link) -> Self {
-        Self { controller, peer: Peer::new(link.clone()), cycles: 0, link, forward: None }
+        Self { controller, peer: Peer::new(link.clone()), cycles: 0, link, forward: None, forward_mode: 0 }
     }
     /// A guest reset; the devices around stay, as they are not the chip's. Forwarding
     /// stays installed across a reset, but both H4 queues are dropped with the controller.
@@ -583,19 +585,27 @@ impl Session {
         self.peer.nearby = nearby;
         self.cycles = 0;
         if let Some(queue) = self.forward.clone() {
-            self.controller = Box::new(super::ForwardingController { queue });
+            self.controller = Box::new(super::ForwardingController::new(queue, self.forward_mode == 1));
         }
     }
     pub fn is_forwarding(&self) -> bool { self.forward.is_some() }
     /// Replace the built-in controller with an H4 pipe to the host. Idempotent: an
     /// already-forwarding session keeps its queued packets.
-    pub fn forward_hci(&mut self) {
+    pub fn forward_hci(&mut self) { self.forward_hci_mode(0); }
+    /// `mode` 0 = plain external controller; 1 = Bluedroid compatibility mode,
+    /// where HCI command replies come from the built-in controller (so the
+    /// guest's host stack sees exactly the state it sees in the CLI) while the
+    /// page still supplies link-layer events and ACL data. The guest's H4 is
+    /// always published to the page in either mode.
+    pub fn forward_hci_mode(&mut self, mode: u32) {
+        self.forward_mode = mode;
         let queue = self.forward.get_or_insert_with(|| Rc::new(RefCell::new(super::Forwarding::default()))).clone();
-        self.controller = Box::new(super::ForwardingController { queue });
+        self.controller = Box::new(super::ForwardingController::new(queue, mode == 1));
     }
     /// Go back to the built-in controller, dropping packets still queued for either side.
     pub fn stop_forwarding(&mut self) {
         if self.forward.take().is_some() {
+            self.forward_mode = 0;
             self.controller = Box::new(Controller::new(self.link.clone()));
         }
     }
@@ -699,6 +709,21 @@ mod tests {
         c.command("connect").unwrap();
         while c.pop_packet().is_some() {}
     }
+    #[test]
+    fn bluedroid_compatibility_mode_answers_commands_and_still_publishes_h4() {
+        let mut c = Session::default();
+        c.forward_hci_mode(1);
+        cmd(&mut c, 0x0c03, &[]);
+        // The guest's H4 is still visible to the page.
+        assert_eq!(c.take_hci(), vec![vec![1, 3, 12, 0]]);
+        // Command replies come from the built-in controller, not the page.
+        assert_eq!(c.pop_packet(), Some(vec![4, 14, 4, 1, 3, 12, 0]));
+        // The page can still push link-layer events into the guest.
+        let event = vec![4, 14, 4, 1, 3, 12, 0];
+        c.push_hci(&event).unwrap();
+        assert_eq!(c.pop_packet(), Some(event));
+    }
+
     #[test]
     fn a_long_acl_packet_from_the_host_is_fragmented_for_nimble_reassembly() {
         let mut c = Session::default();

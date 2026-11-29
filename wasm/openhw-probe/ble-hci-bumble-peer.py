@@ -82,6 +82,8 @@ class VendorCommandShim:
         self.source = source
         self.sink = sink
         self.target = None
+        self.pending_encryption = None
+        self.original_send = None
 
     def set_packet_sink(self, target):
         self.target = target
@@ -106,6 +108,10 @@ class VendorCommandShim:
                     num_hci_command_packets=1, command_opcode=op,
                     return_parameters=hci.HCI_GenericReturnParameters(data=bytes([0]))))
                 emit('ltk-reply-acked', opcode=f'0x{op:04x}')
+                if self.pending_encryption is not None and self.original_send:
+                    self.original_send(self.pending_encryption)
+                    self.pending_encryption = None
+                    emit('deferred-encryption-change')
                 return
             if op in (0x2022, 0x2020, 0x2023):
                 # LE Set Data Length / Read Suggested Data Length / Read Max Data
@@ -203,19 +209,8 @@ async def main():
     # Inject LE Long Term Key Request before the first Encryption Change.
     # LTK-request injection is disabled: with zero key distribution negotiated,
     # Bumble completes SC pairing without it, and injecting it makes NimBLE reset.
-    inject_ltk_request = False
-    if inject_ltk_request:
-        original_send = controller.send_hci_packet
-        ltk_requested = [False]
-
-        def send_with_ltk_request(packet):
-            if not ltk_requested[0] and isinstance(packet, hci.HCI_Encryption_Change_Event):
-                original_send(hci.HCI_LE_Long_Term_Key_Request_Event(
-                    connection_handle=1, random_number=bytes(8), encryption_diversifier=0))
-                ltk_requested[0] = True
-                emit('ltk-request-sent')
-            return original_send(packet)
-        controller.send_hci_packet = send_with_ltk_request
+    # No LTK request injection: it made NimBLE reset. The proven path is
+    # Bumble's own Encryption Change with zero key distribution.
     phone_controller = Controller('phone-controller', link=link, public_address='AA:BB:CC:DD:EE:FF')
     host = Host()
     host.controller = phone_controller

@@ -47,6 +47,15 @@ impl esp_soc::SocBus for SocBus {
         if enabled { self.ble.session.forward_hci(); } else { self.ble.session.stop_forwarding(); }
         Ok(())
     }
+    fn ble_hci_forward_mode(&mut self, mode: u32) -> Result<(), String> {
+        if self.ble.hooks.is_empty() { return Err("BLE HCI forwarding requires the virtual BLE controller and the application ELF".into()) }
+        match mode {
+            0 => self.ble.session.stop_forwarding(),
+            1 | 2 => self.ble.session.forward_hci_mode(mode - 1),
+            _ => return Err("BLE HCI forwarding mode must be 0, 1 or 2".into()),
+        }
+        Ok(())
+    }
     fn ble_hci_forwarding(&self) -> bool { self.ble.session.is_forwarding() }
     fn ble_hci_take(&mut self) -> Vec<Vec<u8>> { self.ble.session.take_hci() }
     fn ble_hci_rx_push(&mut self, packet: &[u8]) -> Result<(), String> { self.ble.session.push_hci(packet) }

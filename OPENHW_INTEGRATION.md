@@ -907,3 +907,27 @@ No Rust changes. `cargo check -p esp32sim-wasm`, `cargo test -p esp-soc --lib
 Re-ran green on the unchanged WASM: boot/BLE/WiFi/components (C3), 24-round-trip
 HCI, ACL, TCP, latency, Bumble C3, both Pyodide proofs, the new TCP backend proof
 (all four chips), chip-limits and RSSI-model proofs. No push.
+
+## 18. Gap-closure loop, round 5 (same branch `md`, no push)
+
+Date 2026-11-29. Rust source **did** change this round: an additive Bluedroid
+compatibility mode was added. WASM rebuilt: `wasm/esp32sim-bridge.wasm`,
+SHA-256 `c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854`.
+New export `esp32sim_ble_forward_mode(e, mode)`: 0 off, 1 external-only
+(previous behaviour), 2 Bluedroid compatibility. All prior hashes remain
+historical. Node exports confirmed by `WebAssembly.Module.exports`.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Classic ESP32 advertising / GATT | **Partially closed (mode 2, page peer)** | `ble-hci-classic-proof.mjs`: with `forwardMode: 2`, the guest publishes 43 H4 packets including LE Set Advertising Enable `010a200101`, accepts the page's LE Connection Complete, and answers ATT Read `0b 48656c6c6f20576f726c642073617973204e65696c` and ATT Write `13` on handle `0x002a`. Evidence `wasm/openhw-esp32-ble-hci-classic-evidence.json`, `{"ok":true,"advertising":true,...,"failedChecks":[]}`. Mode 2 uses the existing `esp_soc::ble::Controller` for HCI **command answers** (the CLI oracle) while the page supplies link-layer events and ACL; the guest's H4 is still published to the page. It is a compatibility shim, **not** a claim that Bluedroid runs against a fully external controller. Plain external-only (mode 1) still stops after `0x2008`/`0x2009` as documented in §17. |
+| Full mutual SC pairing | **Blocked (guest-side rejection)** | Real Bumble completes its side (`pairing-complete`, encryption `04080400010001`), but the guest still sends SMP `0508` (UNSPECIFIED_REASON) after encryption. Tried and reverted: LTK Request injection with immediate Encryption Change (NimBLE `Received status 0` + reset), holding Encryption Change until LTK Reply, and Command Status instead of Complete for the reply — all regressed GATT or reset the guest. Source: NimBLE-Arduino `ble_sm.c`/`ble_sm_sc.c` map several internal failures to `BLE_SM_ERR_UNSPECIFIED` (`ble_sm_chk_store_overflow`, `ble_sm_alg_*` failures in the DHKey path); Bumble's own DHKey check matched its expected value, so the rejection is host-stack interop, not H4 framing. Exact bytes retained in `wasm/openhw-{c3,s3,c6}-ble-hci-bumble-evidence.json`. |
+| Linux `hciN` | **Blocked; TCP backend proven** | Unchanged capability evidence (§17); reusable `ble-hci-tcp-backend.mjs` proves 24 round trips on all four chips. No BlueZ/`hciN` parity claim. |
+| S31 / P4 and BR/EDR / RF | **Blocked as documented** | `ble-hci-chip-limits-proof.mjs` still returns rc 1 / `BLE is unsupported on this chip` for S31, P4 and P4+C6; RSSI model remains a value-only H4 field with no physics (§17). No fake controller registration. |
+
+### Round-5 checks
+
+`cargo check -p esp32sim-wasm` pass; `cargo test -p esp-soc --lib -- ble::`
+20 pass (new mode-2 unit test); Clippy `--no-deps -D warnings` on touched
+packages pass. Re-ran green on the rebuilt WASM: boot/BLE/WiFi/components (C3),
+24-round-trip HCI, ACL, TCP, latency, Bumble C3, both Pyodide proofs, TCP
+backend (4 chips), chip limits, RSSI model, and the new classic proof. No push.

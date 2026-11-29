@@ -82,8 +82,8 @@ pub unsafe extern "C" fn esp32sim_ble_virtual(e: *mut Emu, ptr: *const u8, len: 
     let forward = e.ble_forward;
     let bus = e.m.bus();
     if let Err(reason) = bus.enable_ble(&elf) { log(&format!("[emu] ble: {reason}")); return 1 }
-    if forward {
-        if let Err(reason) = bus.ble_hci_forward(true) { log(&format!("[emu] ble: {reason}")); return 1 }
+    if forward != 0 {
+        if let Err(reason) = bus.ble_hci_forward_mode(forward) { log(&format!("[emu] ble: {reason}")); return 1 }
     }
     bus.ble_keep_log();
     0
@@ -100,23 +100,27 @@ pub unsafe extern "C" fn esp32sim_ble_virtual(e: *mut Emu, ptr: *const u8, len: 
 /// `e` must be a live emulator with exclusive access for this call.
 #[no_mangle]
 pub unsafe extern "C" fn esp32sim_ble_forward(e: *mut Emu, enabled: u32) -> u32 {
+    esp32sim_ble_forward_mode(e, if enabled != 0 { 1 } else { 0 })
+}
+
+/// Select the forwarding mode before boot: 0 off, 1 external-only, 2 Bluedroid
+/// compatibility (HCI command answers come from the built-in controller while
+/// link-layer events and ACL still come from the page). Mode 2 is an additive
+/// compatibility shim, not a claim that the guest's host stack is external.
+/// Returns 0, or 1 for a bad mode / after boot / without the controller ELF.
+/// # Safety
+/// `e` must be a live emulator with exclusive access for this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_ble_forward_mode(e: *mut Emu, mode: u32) -> u32 {
     let e = unsafe { &mut *e };
     if e.booted { log("[emu] BLE HCI forwarding must be enabled before boot"); return 1 }
-    let on = enabled != 0;
-    if on {
-        if e.m.bus().ble_hci_forwarding() { return 0 }
-        // Without hooks there is nothing to forward yet: remember the request for
-        // `esp32sim_ble_virtual`, which installs the controller's guest-side intercept.
-        if e.m.bus().ble_enabled() {
-            if let Err(reason) = e.m.bus().ble_hci_forward(true) { log(&format!("[emu] ble: {reason}")); return 1 }
-        }
-        e.ble_forward = true;
-    } else {
-        e.ble_forward = false;
-        e.hci_tx.clear();
-        if e.m.bus().ble_hci_forwarding() {
-            if let Err(reason) = e.m.bus().ble_hci_forward(false) { log(&format!("[emu] ble: {reason}")); return 1 }
-        }
+    if mode > 2 { log("[emu] BLE HCI forwarding mode must be 0, 1 or 2"); return 1 }
+    e.ble_forward = mode;
+    e.hci_tx.clear();
+    // Without hooks there is nothing to forward yet: remember the request for
+    // `esp32sim_ble_virtual`, which installs the controller's guest-side intercept.
+    if e.m.bus().ble_enabled() {
+        if let Err(reason) = e.m.bus().ble_hci_forward_mode(mode) { log(&format!("[emu] ble: {reason}")); return 1 }
     }
     0
 }

@@ -9,12 +9,12 @@
     "app.elf": "0640cf2a24c4951ea90e65d561c441b6efa11f105cdb21fcbc7b279779c9c9ed"
   },
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
+  "wasmSha256": "c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854",
   "cpuHz": 160000000,
   "slices": 2709,
   "emulatedSeconds": 0.0693504,
   "insns": 11096064,
-  "wallMs": 343.29652799999997,
+  "wallMs": 175.601204,
   "stat": {
     "count": 20,
     "min": 172032,

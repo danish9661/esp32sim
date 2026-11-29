@@ -17,7 +17,7 @@ export const CHIPS = {
 };
 export const hex = (b) => Buffer.from(b).toString('hex');
 
-export async function setup(chip = 'c3') {
+export async function setup(chip = 'c3', options = {}) {
   const cfg = CHIPS[chip];
   if (!cfg) throw new Error(`unknown chip ${chip}`);
   const fwDir = path.join(here, 'fw', cfg.dir);
@@ -52,7 +52,10 @@ export async function setup(chip = 'c3') {
   }
   if (loads.some((rc) => rc !== 0)) throw new Error(`load failed ${JSON.stringify(loads)}: ${logs.join(' | ')}`);
   const bleRc = withBytes(fs.readFileSync(path.join(fwDir, 'app.elf')), (p, n) => wasm.esp32sim_ble_virtual(emu, p, n));
-  const forwardRc = wasm.esp32sim_ble_forward(emu, 1);
+  const mode = options.forwardMode ?? 1;
+  const forwardRc = mode === 1
+    ? wasm.esp32sim_ble_forward(emu, 1)
+    : wasm.esp32sim_ble_forward_mode(emu, mode);
   const bootRc = wasm.esp32sim_boot(emu, 0);
   const hz = wasm.esp32sim_cpu_hz(emu);
 

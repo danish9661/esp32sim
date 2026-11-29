@@ -131,6 +131,8 @@ pub trait SocBus: Bus {
     /// instead of the built-in virtual controller, and `ble_hci_rx_push` carries the page's
     /// H4 packets back. Default off; a chip without the virtual controller refuses it.
     fn ble_hci_forward(&mut self, _enabled: bool) -> Result<(), String> { Err("BLE HCI forwarding is not available".into()) }
+    /// 0 = off, 1 = external-only, 2 = Bluedroid compatibility (built-in command answers).
+    fn ble_hci_forward_mode(&mut self, _mode: u32) -> Result<(), String> { Err("BLE HCI forwarding is not available".into()) }
     fn ble_hci_forwarding(&self) -> bool { false }
     /// Complete H4 packets from the guest since the last take, oldest first.
     fn ble_hci_take(&mut self) -> Vec<Vec<u8>> { Vec::new() }

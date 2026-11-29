@@ -8,7 +8,7 @@
     "app.elf": "0640cf2a24c4951ea90e65d561c441b6efa11f105cdb21fcbc7b279779c9c9ed"
   },
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
+  "wasmSha256": "c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854",
   "fragmentRule": "each H4 ACL fragment carries its own payload length; first keeps PB=0x20, rest PB=0x10; L2CAP header stays in the first",
   "input": {
     "bytes": 405,
@@ -24,7 +24,7 @@
   "runRc": 0,
   "cycles": 7600000,
   "insns": 7600000,
-  "wallMs": 162.66491299999998,
+  "wallMs": 139.90186999999997,
   "wasmUnitProof": "esp-soc/src/ble/peer.rs::a_long_acl_packet_from_the_host_is_fragmented_for_nimble_reassembly asserts exact bytes and reassembly",
   "checks": {
     "booted": true,

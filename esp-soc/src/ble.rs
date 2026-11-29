@@ -52,6 +52,21 @@ pub type ForwardingQueue = Rc<RefCell<Forwarding>>;
 
 struct ForwardingController {
     queue: ForwardingQueue,
+    /// Bluedroid compatibility: answer HCI commands with the built-in controller
+    /// while still taking link-layer events and ACL from the page. It is a real
+    /// controller instance, not fabricated replies; the guest's H4 is still
+    /// published to the page, and the page can still push H4 into the guest.
+    answers: Option<Box<Controller>>,
+    local: VecDeque<Vec<u8>>,
+}
+impl ForwardingController {
+    fn new(queue: ForwardingQueue, bluedroid_answers: bool) -> Self {
+        Self {
+            queue,
+            answers: bluedroid_answers.then(|| Box::new(Controller::new(Link::default()))),
+            local: VecDeque::new(),
+        }
+    }
 }
 impl HciController for ForwardingController {
     fn send_h4(&mut self, packet: &[u8]) {
@@ -60,12 +75,20 @@ impl HciController for ForwardingController {
         if packet.first().is_some_and(|&kind| (1..=4).contains(&kind)) && packet.len() <= MAX_HCI_PACKET {
             self.queue.borrow_mut().tx.push_back(packet.to_vec());
         }
+        if let Some(controller) = &mut self.answers {
+            controller.send_h4(packet);
+            while let Some(reply) = controller.pop_packet() { self.local.push_back(reply); }
+        }
     }
-    fn poll_h4(&mut self) -> Option<Vec<u8>> { self.queue.borrow_mut().rx.pop_front() }
+    fn poll_h4(&mut self) -> Option<Vec<u8>> {
+        self.local.pop_front().or_else(|| self.queue.borrow_mut().rx.pop_front())
+    }
     fn reset(&mut self) {
         let mut queue = self.queue.borrow_mut();
         queue.tx.clear();
         queue.rx.clear();
+        self.local.clear();
+        if let Some(controller) = &mut self.answers { controller.reset(); }
     }
     fn advance_to(&mut self, _cycles: u64) {}
     fn next_deadline(&self) -> Option<u64> { None }
