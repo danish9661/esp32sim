@@ -12,6 +12,7 @@ import { createJitHost } from '../../web/wasm/jit.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const chip = process.argv[2] || 's3';
+const SPEED_SLICE = Number(process.env.ESP32SIM_SPEED_SLICE || 1_000_000);
 const CFG = {
   s3: { board: 'none', chipName: 'esp32s3', flash_mb: 4, psram_mb: 2 },
   c3: { board: 'esp32c3', chipName: 'esp32c3', flash_mb: 4, psram_mb: 0 },
@@ -79,7 +80,7 @@ const hz = wasm.esp32sim_cpu_hz(e);
 const compStart = now();
 let compRc = 0, compSlices = 0;
 while (wasm.esp32sim_cycles(e) < hz * 20) {
-  compRc = wasm.esp32sim_run(e, 1_000_000, Date.now());
+  compRc = wasm.esp32sim_run(e, SPEED_SLICE, Date.now());
   compSlices++;
   drain(e, comp.serial, comp.stats, comp.boards);
   if (compRc !== 0) break;
@@ -144,7 +145,7 @@ function speedRun(mode, index) {
   const t0 = now();
   let rc = 0;
   while (true) {
-    rc = wasm.esp32sim_run(x, 1_000_000, Date.now());
+    rc = wasm.esp32sim_run(x, SPEED_SLICE, Date.now());
     drain(x, s.serial, s.stats, s.boards);
     if (rc !== 0) break;
     if (mode === 'emulated' && wasm.esp32sim_cycles(x) >= h * 3) break;

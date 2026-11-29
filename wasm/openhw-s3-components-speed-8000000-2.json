@@ -1,0 +1,171 @@
+{
+  "chip": "s3",
+  "board": "none",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
+  "component": {
+    "setups": {
+      "eeprom": 0,
+      "display": 0,
+      "spi2": 0,
+      "spi3": 0,
+      "adc": 0,
+      "i2s": 1,
+      "gpioLow": 0
+    },
+    "loads": [
+      [
+        0,
+        "rom.elf",
+        0
+      ],
+      [
+        1,
+        "bootloader.bin",
+        0
+      ],
+      [
+        2,
+        "ptable.bin",
+        0
+      ],
+      [
+        3,
+        "app.bin",
+        0
+      ]
+    ],
+    "cpuHz": 240000000,
+    "slices": 4,
+    "runRc": 0,
+    "emulatedSeconds": 0.13333333333333333,
+    "wallMs": 1285.670262,
+    "insns": 5203467,
+    "mips": 4.0472795815510585,
+    "ratio": 0.10370725470924312,
+    "statCount": 6,
+    "lastStat": {
+      "time": 0.12,
+      "insns": 4934168
+    },
+    "gpioEdges": [
+      {
+        "cycle": 27756021,
+        "pin": 5,
+        "level": 1
+      },
+      {
+        "cycle": 28947829,
+        "pin": 5,
+        "level": 0
+      },
+      {
+        "cycle": 28993397,
+        "pin": 6,
+        "level": 1
+      },
+      {
+        "cycle": 28993909,
+        "pin": 7,
+        "level": 1
+      }
+    ],
+    "eepromWrites": "10",
+    "displayWrites": "00a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "spiMosi": "9abcdef001020304",
+    "pwmHz": 1000,
+    "pwmDuty": 6656,
+    "adcRaw": 2048,
+    "serial": "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nCOMP-START\r\nBTN=1\nADC=2048\nPWM=ATTACHED\r\nEEPROM=DEADBEEF\r\nSSD1306=OK\r\nMAX7219=1122334455667788\r\nI2S=2,4660\nCOMP-DONE\r\n",
+    "serialBytes": 624,
+    "checks": {
+      "board": true,
+      "gpio_button": true,
+      "gpio_led": true,
+      "eeprom_reply": true,
+      "eeprom_write": true,
+      "display_capture": true,
+      "display_needle": true,
+      "spi_reply": true,
+      "spi_capture": true,
+      "pwm_snapshot": true,
+      "pwm_needle": true,
+      "adc_raw": true,
+      "i2s_pcm": true,
+      "done": true
+    },
+    "allGreen": true
+  },
+  "speed": [
+    {
+      "mode": "emulated",
+      "index": 1,
+      "wallMs": 696.4664029999999,
+      "emulatedSeconds": 3,
+      "insns": 4294921,
+      "mips": 6.166731060536169,
+      "ratio": 4.3074583168371445,
+      "runRc": 0,
+      "statCount": 149,
+      "hello": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32s3"
+      }
+    },
+    {
+      "mode": "emulated",
+      "index": 2,
+      "wallMs": 481.6827209999997,
+      "emulatedSeconds": 3,
+      "insns": 4294921,
+      "mips": 8.916493809625369,
+      "ratio": 6.228166112688942,
+      "runRc": 0,
+      "statCount": 149,
+      "hello": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32s3"
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 1,
+      "wallMs": 4214.7946950000005,
+      "emulatedSeconds": 22.033333333333335,
+      "insns": 16517669,
+      "mips": 3.918973566991262,
+      "ratio": 5.227617221657658,
+      "runRc": 0,
+      "statCount": 1101,
+      "hello": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32s3"
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 2,
+      "wallMs": 3000.040696,
+      "emulatedSeconds": 22.966666666666665,
+      "insns": 16770259,
+      "mips": 5.590010502977523,
+      "ratio": 7.655451706801335,
+      "runRc": 0,
+      "statCount": 1148,
+      "hello": true,
+      "board": {
+        "name": "none",
+        "chip": "esp32s3"
+      }
+    }
+  ],
+  "logsTail": [
+    "[emu] chip reset at t=11.005s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=22.011s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=11.005s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=22.011s: cause 0xc (RTC_SW_CPU_RESET)"
+  ]
+}

@@ -1,0 +1,57 @@
+<!doctype html><html><head><meta charset="utf-8"><title>esp32sim worker speed A/B</title></head><body><pre id="out">starting</pre><script type="module">
+// Boot 3 emulated seconds through a worker and report wall time. The harness
+// selects worker.js (baseline) or worker-fast.js (optimized) via ?worker=.
+const params = new URLSearchParams(location.search);
+const workerUrl = params.get('worker') || '/wasm/worker.js';
+const ev = window.__evidence = { worker: workerUrl, text: [], done: null, error: null };
+const w = new Worker(workerUrl, { type: 'module' });
+const dec = new TextDecoder();
+let cfg = null, emuHz = 0, t0 = 0, sentCreate = false, loaded = 0;
+w.onmessage = (e) => {
+  const m = e.data;
+  if (m.log !== undefined) (ev.log ||= []).push(m.log);
+  if (m.text !== undefined) {
+    let j; try { j = JSON.parse(m.text); } catch { return; }
+    if (j.t === 'serial') ev.text.push(j.data);
+  }
+  if (m.ready) {
+    if (cfg && !sentCreate) { sentCreate = true; w.postMessage({ op: 'create', board: cfg.board, flash_mb: cfg.flash, psram_mb: cfg.psram, jit: true }); }
+    return;
+  }
+  if (m.created !== undefined && m.created) { for (const [kind, url] of cfg.files) { fetch(url).then(r => r.arrayBuffer()).then(b => w.postMessage({ op: 'load', kind, data: b }, [b])); } return; }
+  if (m.loaded !== undefined) {
+    loaded++;
+    if (loaded === cfg.files.length) w.postMessage({ op: 'start' });
+    return;
+  }
+  if (m.started !== undefined && m.started) { t0 = performance.now(); w.postMessage({ op: 'step-info' }); }
+  if (m.pace !== undefined && !emuHz) w.postMessage({ op: 'hz-request' });
+  if (m.status !== undefined) ev.status = m.status;
+};
+w.onerror = (e) => { ev.error = String(e.message || e); };
+window.__start = async (c) => {
+  cfg = c;
+  const buf = await (await fetch('/wasm/esp32sim-bridge.wasm')).arrayBuffer();
+  w.postMessage({ op: 'init', wasm: buf }, [buf]);
+};
+// Poll the worker's own cycle counter through a small op added to both workers.
+window.__poll = () => new Promise((resolve) => {
+  const listener = (e) => {
+    if (e.data.hz !== undefined) { w.removeEventListener('message', listener); resolve(e.data); }
+  };
+  w.addEventListener('message', listener);
+  w.postMessage({ op: 'step-info' });
+});
+setInterval(async () => {
+  if (!t0 || ev.done) return;
+  const s = await window.__poll();
+  if (!s.cycles || !s.hz) return;
+  ev.cycles = s.cycles; ev.insns = s.insns; ev.hz = s.hz;
+  if (s.cycles >= s.hz * 3) {
+    ev.done = { wallMs: performance.now() - t0, emulatedSeconds: s.cycles / s.hz,
+      insns: s.insns, mips: s.insns / ((performance.now() - t0) / 1000) / 1e6,
+      text: ev.text.join('') };
+    w.postMessage({ op: 'stop' });
+  }
+}, 50);
+</script></body></html>

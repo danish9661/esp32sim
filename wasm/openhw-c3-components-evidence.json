@@ -36,36 +36,36 @@
       ]
     ],
     "cpuHz": 160000000,
-    "slices": 22,
+    "slices": 3,
     "runRc": 0,
-    "emulatedSeconds": 0.1375,
-    "wallMs": 134.23033300000003,
-    "insns": 22000000,
-    "mips": 163.8973807805423,
-    "ratio": 1.0243586298783895,
-    "statCount": 6,
+    "emulatedSeconds": 0.15,
+    "wallMs": 271.645225,
+    "insns": 24000000,
+    "mips": 88.35053146986111,
+    "ratio": 0.5521908216866319,
+    "statCount": 7,
     "lastStat": {
-      "time": 0.12,
-      "insns": 19200312
+      "time": 0.14,
+      "insns": 22400126
     },
     "gpioEdges": [
       {
-        "cycle": 19307192,
+        "cycle": 19307262,
         "pin": 5,
         "level": 1
       },
       {
-        "cycle": 20102328,
+        "cycle": 20102398,
         "pin": 5,
         "level": 0
       },
       {
-        "cycle": 20131512,
+        "cycle": 20131582,
         "pin": 6,
         "level": 1
       },
       {
-        "cycle": 20132024,
+        "cycle": 20132094,
         "pin": 7,
         "level": 1
       }
@@ -100,13 +100,13 @@
     {
       "mode": "emulated",
       "index": 1,
-      "wallMs": 1141.415945,
+      "wallMs": 1724.4343969999998,
       "emulatedSeconds": 3,
       "insns": 480000000,
-      "mips": 420.53030895761674,
-      "ratio": 2.6283144309851045,
+      "mips": 278.35213727762357,
+      "ratio": 1.7397008579851474,
       "runRc": 0,
-      "statCount": 150,
+      "statCount": 149,
       "hello": true,
       "board": {
         "name": "none",
@@ -116,13 +116,13 @@
     {
       "mode": "emulated",
       "index": 2,
-      "wallMs": 1124.980059,
+      "wallMs": 2269.2035220000002,
       "emulatedSeconds": 3,
       "insns": 480000000,
-      "mips": 426.6742296096112,
-      "ratio": 2.66671393506007,
+      "mips": 211.52796359885076,
+      "ratio": 1.3220497724928173,
       "runRc": 0,
-      "statCount": 150,
+      "statCount": 149,
       "hello": true,
       "board": {
         "name": "none",
@@ -132,13 +132,13 @@
     {
       "mode": "wall",
       "index": 1,
-      "wallMs": 3000.3441160000007,
-      "emulatedSeconds": 8.1375,
-      "insns": 1302000000,
-      "mips": 433.9502235949523,
-      "ratio": 2.712188897468452,
+      "wallMs": 3011.864718,
+      "emulatedSeconds": 3.95,
+      "insns": 632000000,
+      "mips": 209.83678191883516,
+      "ratio": 1.31147988699272,
       "runRc": 0,
-      "statCount": 406,
+      "statCount": 197,
       "hello": true,
       "board": {
         "name": "none",
@@ -148,13 +148,13 @@
     {
       "mode": "wall",
       "index": 2,
-      "wallMs": 3002.175789000001,
-      "emulatedSeconds": 8.16875,
-      "insns": 1307000000,
-      "mips": 435.3509227503799,
-      "ratio": 2.720943267189874,
+      "wallMs": 3001.2232539999995,
+      "emulatedSeconds": 4.25,
+      "insns": 680000000,
+      "mips": 226.57428070161157,
+      "ratio": 1.4160892543850723,
       "runRc": 0,
-      "statCount": 408,
+      "statCount": 212,
       "hello": true,
       "board": {
         "name": "none",

@@ -2,7 +2,7 @@
   "chip": "s3",
   "board": "none",
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
+  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
   "component": {
     "setups": {
       "eeprom": 0,
@@ -36,36 +36,36 @@
       ]
     ],
     "cpuHz": 240000000,
-    "slices": 32,
+    "slices": 4,
     "runRc": 0,
     "emulatedSeconds": 0.13333333333333333,
-    "wallMs": 3238.7318809999997,
-    "insns": 5203469,
-    "mips": 1.6066377802145704,
-    "ratio": 0.04116837646102553,
+    "wallMs": 1055.691601,
+    "insns": 5203467,
+    "mips": 4.928965045351346,
+    "ratio": 0.12629951134122297,
     "statCount": 6,
     "lastStat": {
       "time": 0.12,
-      "insns": 4934170
+      "insns": 4934168
     },
     "gpioEdges": [
       {
-        "cycle": 27756216,
+        "cycle": 27756021,
         "pin": 5,
         "level": 1
       },
       {
-        "cycle": 28948024,
+        "cycle": 28947829,
         "pin": 5,
         "level": 0
       },
       {
-        "cycle": 28993592,
+        "cycle": 28993397,
         "pin": 6,
         "level": 1
       },
       {
-        "cycle": 28994104,
+        "cycle": 28993909,
         "pin": 7,
         "level": 1
       }
@@ -100,11 +100,11 @@
     {
       "mode": "emulated",
       "index": 1,
-      "wallMs": 1299.527947,
+      "wallMs": 552.76963,
       "emulatedSeconds": 3,
-      "insns": 4294604,
-      "mips": 3.304741548586334,
-      "ratio": 2.3085305759876817,
+      "insns": 4294921,
+      "mips": 7.769820856475056,
+      "ratio": 5.427215673914647,
       "runRc": 0,
       "statCount": 149,
       "hello": true,
@@ -116,11 +116,11 @@
     {
       "mode": "emulated",
       "index": 2,
-      "wallMs": 1316.7222140000003,
+      "wallMs": 735.317526,
       "emulatedSeconds": 3,
-      "insns": 4294604,
-      "mips": 3.261586957626887,
-      "ratio": 2.278384892502466,
+      "insns": 4294921,
+      "mips": 5.84090661263526,
+      "ratio": 4.079870115866108,
       "runRc": 0,
       "statCount": 149,
       "hello": true,
@@ -132,13 +132,13 @@
     {
       "mode": "wall",
       "index": 1,
-      "wallMs": 3203.517962,
-      "emulatedSeconds": 11.008333333333333,
-      "insns": 7248842,
-      "mips": 2.26277551304081,
-      "ratio": 3.436326396141285,
+      "wallMs": 3000.3773060000003,
+      "emulatedSeconds": 11.433333333333334,
+      "insns": 10107949,
+      "mips": 3.368892632198838,
+      "ratio": 3.8106318530237986,
       "runRc": 0,
-      "statCount": 550,
+      "statCount": 571,
       "hello": true,
       "board": {
         "name": "none",
@@ -148,13 +148,13 @@
     {
       "mode": "wall",
       "index": 2,
-      "wallMs": 4173.977118999999,
-      "emulatedSeconds": 22.020833333333332,
-      "insns": 16445739,
-      "mips": 3.9400644831373843,
-      "ratio": 5.275743662583632,
+      "wallMs": 3076.4030809999995,
+      "emulatedSeconds": 11.033333333333333,
+      "insns": 9999909,
+      "mips": 3.2505197585322536,
+      "ratio": 3.5864394368461285,
       "runRc": 0,
-      "statCount": 1101,
+      "statCount": 551,
       "hello": true,
       "board": {
         "name": "none",
@@ -164,7 +164,6 @@
   ],
   "logsTail": [
     "[emu] chip reset at t=11.005s: cause 0xc (RTC_SW_CPU_RESET)",
-    "[emu] chip reset at t=11.005s: cause 0xc (RTC_SW_CPU_RESET)",
-    "[emu] chip reset at t=22.011s: cause 0xc (RTC_SW_CPU_RESET)"
+    "[emu] chip reset at t=11.005s: cause 0xc (RTC_SW_CPU_RESET)"
   ]
 }

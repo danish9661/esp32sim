@@ -13,6 +13,7 @@ import { createJitHost } from '../../web/wasm/jit.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const chip = process.argv[2] || 'c3';
+const SLICE = Number(process.env.ESP32SIM_SPEED_SLICE || 400_000);
 const CFG = {
   s3: { board: 'none', chipName: 'esp32s3', flash_mb: 4, psram_mb: 2, dir: 's3-ble-server' },
   c3: { board: 'esp32c3', chipName: 'esp32c3', flash_mb: 4, psram_mb: 0, dir: 'c3-ble-server' },

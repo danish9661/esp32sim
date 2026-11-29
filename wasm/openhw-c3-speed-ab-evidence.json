@@ -1,0 +1,128 @@
+{
+  "chip": "c3",
+  "board": "esp32c3",
+  "workload": "boot 3 emulated seconds",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
+  "results": [
+    {
+      "sliceCycles": 1000000,
+      "wallMs": 1666.770802,
+      "emuSeconds": 3,
+      "insns": 480000000,
+      "slices": 480,
+      "rc": 0,
+      "mips": 287.9820065386531,
+      "ratio": 1.7998875408665815,
+      "needle": true,
+      "clean": true
+    },
+    {
+      "sliceCycles": 8000000,
+      "wallMs": 1489.2090979999998,
+      "emuSeconds": 3,
+      "insns": 480000000,
+      "slices": 60,
+      "rc": 0,
+      "mips": 322.31873995709367,
+      "ratio": 2.0144921247318357,
+      "needle": true,
+      "clean": true
+    },
+    {
+      "sliceCycles": 8000000,
+      "wallMs": 1277.3434730000004,
+      "emuSeconds": 3,
+      "insns": 480000000,
+      "slices": 60,
+      "rc": 0,
+      "mips": 375.779898003988,
+      "ratio": 2.3486243625249252,
+      "needle": true,
+      "clean": true
+    },
+    {
+      "sliceCycles": 1000000,
+      "wallMs": 1145.956975,
+      "emuSeconds": 3,
+      "insns": 480000000,
+      "slices": 480,
+      "rc": 0,
+      "mips": 418.86389321030134,
+      "ratio": 2.6178993325643836,
+      "needle": true,
+      "clean": true
+    },
+    {
+      "sliceCycles": 1000000,
+      "wallMs": 1173.583858,
+      "emuSeconds": 3,
+      "insns": 480000000,
+      "slices": 480,
+      "rc": 0,
+      "mips": 409.0035805519745,
+      "ratio": 2.5562723784498407,
+      "needle": true,
+      "clean": true
+    },
+    {
+      "sliceCycles": 8000000,
+      "wallMs": 1296.0778709999995,
+      "emuSeconds": 3,
+      "insns": 480000000,
+      "slices": 60,
+      "rc": 0,
+      "mips": 370.3481177636742,
+      "ratio": 2.3146757360229637,
+      "needle": true,
+      "clean": true
+    },
+    {
+      "sliceCycles": 8000000,
+      "wallMs": 1271.1324779999995,
+      "emuSeconds": 3,
+      "insns": 480000000,
+      "slices": 60,
+      "rc": 0,
+      "mips": 377.6160300421497,
+      "ratio": 2.3601001877634356,
+      "needle": true,
+      "clean": true
+    },
+    {
+      "sliceCycles": 1000000,
+      "wallMs": 1661.8508600000005,
+      "emuSeconds": 3,
+      "insns": 480000000,
+      "slices": 480,
+      "rc": 0,
+      "mips": 288.83458290595337,
+      "ratio": 1.8052161431622085,
+      "needle": true,
+      "clean": true
+    }
+  ],
+  "summary": {
+    "baseline": {
+      "emuSeconds": 3,
+      "wallMs": 1661.8508600000005,
+      "mips": 409.0035805519745,
+      "ratio": 2.5562723784498407,
+      "slices": 480
+    },
+    "optimized": {
+      "emuSeconds": 3,
+      "wallMs": 1296.0778709999995,
+      "mips": 375.779898003988,
+      "ratio": 2.3486243625249252,
+      "slices": 60
+    },
+    "wallImprovementPct": 22.00997681584982
+  },
+  "checks": {
+    "baselineClean": true,
+    "optimizedClean": true,
+    "sameEmulatedTime": true
+  },
+  "allGreen": true
+}

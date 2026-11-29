@@ -1,0 +1,221 @@
+{
+  "chip": "esp32",
+  "board": "esp32",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
+  "component": {
+    "setups": {
+      "eeprom": 0,
+      "display": 0,
+      "spi2": 0,
+      "spi3": 0,
+      "adc": 0,
+      "i2s": 1,
+      "gpioLow": 0
+    },
+    "loads": [
+      [
+        0,
+        "rom.elf",
+        0
+      ],
+      [
+        1,
+        "bootloader.bin",
+        0
+      ],
+      [
+        2,
+        "ptable.bin",
+        0
+      ],
+      [
+        3,
+        "app.bin",
+        0
+      ]
+    ],
+    "cpuHz": 240000000,
+    "slices": 6,
+    "runRc": 0,
+    "emulatedSeconds": 0.20000000416666666,
+    "wallMs": 506.276118,
+    "insns": 6635998,
+    "mips": 13.107467968694507,
+    "ratio": 0.3950413560030234,
+    "statCount": 9,
+    "lastStat": {
+      "time": 0.18,
+      "insns": 6585198
+    },
+    "gpioEdges": [
+      {
+        "cycle": 38343438,
+        "pin": 5,
+        "level": 0
+      },
+      {
+        "cycle": 38349070,
+        "pin": 5,
+        "level": 1
+      },
+      {
+        "cycle": 39541420,
+        "pin": 5,
+        "level": 0
+      },
+      {
+        "cycle": 39564716,
+        "pin": 16,
+        "level": 0
+      },
+      {
+        "cycle": 39802806,
+        "pin": 16,
+        "level": 1
+      },
+      {
+        "cycle": 39885494,
+        "pin": 12,
+        "level": 0
+      },
+      {
+        "cycle": 39886774,
+        "pin": 12,
+        "level": 0
+      },
+      {
+        "cycle": 39889590,
+        "pin": 14,
+        "level": 0
+      },
+      {
+        "cycle": 39890870,
+        "pin": 14,
+        "level": 0
+      },
+      {
+        "cycle": 39891638,
+        "pin": 12,
+        "level": 0
+      },
+      {
+        "cycle": 39891638,
+        "pin": 14,
+        "level": 0
+      },
+      {
+        "cycle": 39891638,
+        "pin": 14,
+        "level": 1
+      },
+      {
+        "cycle": 39891894,
+        "pin": 14,
+        "level": 0
+      },
+      {
+        "cycle": 39891894,
+        "pin": 14,
+        "level": 1
+      },
+      {
+        "cycle": 39891894,
+        "pin": 14,
+        "level": 0
+      }
+    ],
+    "eepromWrites": "10",
+    "displayWrites": "00a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "spiMosi": "9abcdef001020304",
+    "pwmHz": 1000,
+    "pwmDuty": 6656,
+    "adcRaw": 2048,
+    "serial": "ets Jul 29 2019 12:21:46\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\nconfigsip: 0, SPIWP:0xee\r\nclk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\nCOMP-START\r\nBTN=1\nADC=2048\nPWM=ATTACHED\r\nEEPROM=DEADBEEF\r\nSSD1306=OK\r\nMAX7219=1122334455667788\r\nI2S=2,4660\nCOMP-DONE\r\n",
+    "serialBytes": 443,
+    "checks": {
+      "board": true,
+      "gpio_button": true,
+      "gpio_led": true,
+      "eeprom_reply": true,
+      "eeprom_write": true,
+      "display_capture": true,
+      "display_needle": true,
+      "spi_reply": true,
+      "spi_capture": true,
+      "pwm_snapshot": true,
+      "pwm_needle": true,
+      "adc_raw": true,
+      "i2s_pcm": true,
+      "done": true
+    },
+    "allGreen": true
+  },
+  "speed": [
+    {
+      "mode": "emulated",
+      "index": 1,
+      "wallMs": 1058.214093,
+      "emulatedSeconds": 3.0000000041666666,
+      "insns": 13742051,
+      "mips": 12.986078233981711,
+      "ratio": 2.834965083163626,
+      "runRc": 0,
+      "statCount": 149,
+      "hello": false,
+      "board": {
+        "name": "none",
+        "chip": "esp32"
+      }
+    },
+    {
+      "mode": "emulated",
+      "index": 2,
+      "wallMs": 1659.6963950000002,
+      "emulatedSeconds": 3.0000000041666666,
+      "insns": 13742051,
+      "mips": 8.279858317099013,
+      "ratio": 1.8075595110072324,
+      "runRc": 0,
+      "statCount": 149,
+      "hello": false,
+      "board": {
+        "name": "none",
+        "chip": "esp32"
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 1,
+      "wallMs": 3008.5066690000003,
+      "emulatedSeconds": 7.4000000041666665,
+      "insns": 24926061,
+      "mips": 8.285193866060197,
+      "ratio": 2.4596920726209848,
+      "runRc": 0,
+      "statCount": 369,
+      "hello": false,
+      "board": {
+        "name": "none",
+        "chip": "esp32"
+      }
+    },
+    {
+      "mode": "wall",
+      "index": 2,
+      "wallMs": 3004.346281,
+      "emulatedSeconds": 6.8333333375,
+      "insns": 23484279,
+      "mips": 7.816768376041936,
+      "ratio": 2.274482598998381,
+      "runRc": 0,
+      "statCount": 341,
+      "hello": false,
+      "board": {
+        "name": "none",
+        "chip": "esp32"
+      }
+    }
+  ],
+  "logsTail": []
+}

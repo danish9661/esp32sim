@@ -989,3 +989,53 @@ Date 2026-11-29. Rust source changed (BR/EDR minimum command set); WASM rebuilt:
 on the rebuilt WASM: boot/BLE/WiFi/components (C3), 24-round-trip HCI, ACL, TCP,
 latency, Bumble C3 (full mutual pairing), Pyodide + Pyodide-Bumble, TCP backend,
 chip limits, RSSI model, classic mode 2, Rust peer. No push.
+
+## 22. Speed optimization A/B (same branch `md`, no push)
+
+Date 2026-11-29. No WASM source changed: hash remains
+`c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67`.
+
+### Dominant overhead
+
+Wall-paced worker runs are pacing-bound: raising the run quantum from 2M to
+8M cycles in `wasm/pacing-fast.mjs` / `wasm/worker-fast.js` leaves a 3-second
+boot at ~3.1 s on C3 (baseline 3,111 ms / 160.1 MIPS vs optimized 3,116 ms /
+160.5 MIPS; `wasm/openhw-c3-speed-worker-evidence.json`). The worker deliberately
+paces emulated time to the host clock, so a larger quantum cannot improve wall
+time there. Unpaced headless harnesses are call-boundary bound: 480 slices at
+1M cycles vs 60 slices at 8M cycles for the same 3 emulated seconds, with
+median wall time improving on C3/S3/C6. Classic ESP32 is JIT/host-stack bound
+and shows no benefit from larger quanta.
+
+### A/B numbers (median of 4 interleaved trials per variant)
+
+| Chip | Boot 3 s baseline → optimized | Component baseline → optimized |
+| --- | --- | --- |
+| C3 | 1,661.9 ms / 409.0 MIPS / 2.56× → 1,296.1 ms / 375.8 MIPS / 2.35× (**+22.0 %**) | 274.4 ms / 80.2 MIPS → 247.8 ms / 96.9 MIPS (**+9.7 %**) |
+| S3 | 568.5 ms / 9.9 MIPS / 6.90× → 437.7 ms / 11.1 MIPS / 7.77× (**+23.0 %**) | 1,738.6 ms / 3.0 MIPS → 1,285.7 ms / 4.0 MIPS (**+26.1 %**) |
+| C6 | 485.6 ms / 1,026.9 MIPS / 6.42× → 448.8 ms / 1,089.7 MIPS / 6.81× (**+7.6 %**) | 231.5 ms / 95.0 MIPS → 212.1 ms / 113.2 MIPS (**+8.4 %**) |
+| ESP32 | 10,415 ms / 30.8 MIPS / 0.30× → 10,459 ms / 29.4 MIPS / 0.29× (**−0.4 %**) | 598.5 ms / 11.0 MIPS → 573.9 ms / 11.6 MIPS (+4.1 %) |
+
+Evidence: `wasm/openhw-{c3,s3,c6,esp32}-speed-ab-evidence.json` (boot) and
+`wasm/openhw-{c3,s3,c6,esp32}-speed-components-ab-evidence.json` (components).
+The speed-optimized harness is selected with `ESP32SIM_SPEED_SLICE=8000000`;
+the default remains 1M so every existing proof is unchanged. The 24-round-trip
+HCI proof with a 2M slice stays green but is page-interaction bound (C3 149 ms
+vs 153 ms), so no HCI speedup is claimed.
+
+### Scope and frontend telemetry
+
+`wasm/pacing-fast.mjs` and `wasm/worker-fast.js` are new copies; stock
+`wasm/worker.js` and all proof workers are untouched. The worker already
+publishes the exact telemetry the speed UI needs, once per second:
+`postMessage({ pace: { behind: <seconds>, resyncs: <count>, speed: <guest/wall ratio>, mips: <instructions/ms-divisor> } })`.
+`mips` is computed as `max(0, insns delta) / (wall ms delta) / 1000`.
+The page also receives `{ board: { name, chip } }` at startup. No frontend file
+was edited; the UI agent can key `window.__simPaceByBoard[board.name]` from
+those two messages if desired.
+
+### Regression
+
+All existing proofs stay green: boot/BLE/WiFi/components (C3), 24-round-trip
+HCI, ACL, TCP, latency, Bumble with mutual pairing, Pyodide + Pyodide-Bumble,
+TCP backend, chip limits, RSSI model, classic mode 2 and Rust H4 peer. No push.

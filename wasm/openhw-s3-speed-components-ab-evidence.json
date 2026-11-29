@@ -1,0 +1,461 @@
+{
+  "chip": "s3",
+  "workload": "components (GPIO/I2C/SPI/PWM/ADC/I2S) via host bridge",
+  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
+  "results": [
+    {
+      "slice": 1000000,
+      "compWallMs": 1738.6359180000002,
+      "compMips": 2.9928456821401057,
+      "compEmu": 0.13333333333333333,
+      "hello": [
+        {
+          "mode": "emulated",
+          "index": 1,
+          "wallMs": 968.1832709999999,
+          "emulatedSeconds": 3,
+          "insns": 4294604,
+          "mips": 4.435734564556426,
+          "ratio": 3.0985868996697428,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "emulated",
+          "index": 2,
+          "wallMs": 658.6151959999997,
+          "emulatedSeconds": 3,
+          "insns": 4294604,
+          "mips": 6.520657321729943,
+          "ratio": 4.555011816034686,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 1,
+          "wallMs": 3022.4011390000005,
+          "emulatedSeconds": 22.025,
+          "insns": 16512568,
+          "mips": 5.463393917811781,
+          "ratio": 7.287252415239378,
+          "runRc": 0,
+          "statCount": 1101,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 2,
+          "wallMs": 3319.583636999999,
+          "emulatedSeconds": 22.020833333333332,
+          "insns": 16445739,
+          "mips": 4.954157146907279,
+          "ratio": 6.63361304950707,
+          "runRc": 0,
+          "statCount": 1101,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        }
+      ],
+      "components": true
+    },
+    {
+      "slice": 8000000,
+      "compWallMs": 1285.670262,
+      "compMips": 4.0472795815510585,
+      "compEmu": 0.13333333333333333,
+      "hello": [
+        {
+          "mode": "emulated",
+          "index": 1,
+          "wallMs": 696.4664029999999,
+          "emulatedSeconds": 3,
+          "insns": 4294921,
+          "mips": 6.166731060536169,
+          "ratio": 4.3074583168371445,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "emulated",
+          "index": 2,
+          "wallMs": 481.6827209999997,
+          "emulatedSeconds": 3,
+          "insns": 4294921,
+          "mips": 8.916493809625369,
+          "ratio": 6.228166112688942,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 1,
+          "wallMs": 4214.7946950000005,
+          "emulatedSeconds": 22.033333333333335,
+          "insns": 16517669,
+          "mips": 3.918973566991262,
+          "ratio": 5.227617221657658,
+          "runRc": 0,
+          "statCount": 1101,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 2,
+          "wallMs": 3000.040696,
+          "emulatedSeconds": 22.966666666666665,
+          "insns": 16770259,
+          "mips": 5.590010502977523,
+          "ratio": 7.655451706801335,
+          "runRc": 0,
+          "statCount": 1148,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        }
+      ],
+      "components": true
+    },
+    {
+      "slice": 8000000,
+      "compWallMs": 1714.812174,
+      "compMips": 3.034423873876697,
+      "compEmu": 0.13333333333333333,
+      "hello": [
+        {
+          "mode": "emulated",
+          "index": 1,
+          "wallMs": 1131.6996559999998,
+          "emulatedSeconds": 3,
+          "insns": 4294921,
+          "mips": 3.7951067469441737,
+          "ratio": 2.650880014052068,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "emulated",
+          "index": 2,
+          "wallMs": 881.4081679999999,
+          "emulatedSeconds": 3,
+          "insns": 4294921,
+          "mips": 4.872794643763728,
+          "ratio": 3.4036444282190956,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 1,
+          "wallMs": 4145.442362,
+          "emulatedSeconds": 22.033333333333335,
+          "insns": 16517669,
+          "mips": 3.9845371271863312,
+          "ratio": 5.315074100488323,
+          "runRc": 0,
+          "statCount": 1101,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 2,
+          "wallMs": 3675.9023590000015,
+          "emulatedSeconds": 22.033333333333335,
+          "insns": 16517669,
+          "mips": 4.493500476028284,
+          "ratio": 5.993993088360301,
+          "runRc": 0,
+          "statCount": 1101,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        }
+      ],
+      "components": true
+    },
+    {
+      "slice": 1000000,
+      "compWallMs": 1360.522718,
+      "compMips": 3.824610152522275,
+      "compEmu": 0.13333333333333333,
+      "hello": [
+        {
+          "mode": "emulated",
+          "index": 1,
+          "wallMs": 710.0297400000002,
+          "emulatedSeconds": 3,
+          "insns": 4294604,
+          "mips": 6.0484846733321325,
+          "ratio": 4.2251751313966075,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "emulated",
+          "index": 2,
+          "wallMs": 577.5291230000003,
+          "emulatedSeconds": 3,
+          "insns": 4294604,
+          "mips": 7.436168721139969,
+          "ratio": 5.194543236913091,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 1,
+          "wallMs": 3645.759959,
+          "emulatedSeconds": 22.020833333333332,
+          "insns": 16445739,
+          "mips": 4.510922053274983,
+          "ratio": 6.040121560656301,
+          "runRc": 0,
+          "statCount": 1101,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 2,
+          "wallMs": 3010.131461000001,
+          "emulatedSeconds": 22.020833333333332,
+          "insns": 16445739,
+          "mips": 5.463462049108159,
+          "ratio": 7.315571967085369,
+          "runRc": 0,
+          "statCount": 1101,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        }
+      ],
+      "components": true
+    },
+    {
+      "slice": 1000000,
+      "compWallMs": 1870.056694,
+      "compMips": 2.7825193838748934,
+      "compEmu": 0.13333333333333333,
+      "hello": [
+        {
+          "mode": "emulated",
+          "index": 1,
+          "wallMs": 866.2429830000001,
+          "emulatedSeconds": 3,
+          "insns": 4294604,
+          "mips": 4.957735975103419,
+          "ratio": 3.463231516877984,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "emulated",
+          "index": 2,
+          "wallMs": 629.6231010000001,
+          "emulatedSeconds": 3,
+          "insns": 4294604,
+          "mips": 6.820912373099218,
+          "ratio": 4.764755288100522,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 1,
+          "wallMs": 3058.6814919999997,
+          "emulatedSeconds": 22.020833333333332,
+          "insns": 16445739,
+          "mips": 5.376741266788952,
+          "ratio": 7.19945289855415,
+          "runRc": 0,
+          "statCount": 1101,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 2,
+          "wallMs": 3327.7906350000003,
+          "emulatedSeconds": 22.020833333333332,
+          "insns": 16445739,
+          "mips": 4.941939203455929,
+          "ratio": 6.617253231537305,
+          "runRc": 0,
+          "statCount": 1101,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        }
+      ],
+      "components": true
+    },
+    {
+      "slice": 8000000,
+      "compWallMs": 1055.691601,
+      "compMips": 4.928965045351346,
+      "compEmu": 0.13333333333333333,
+      "hello": [
+        {
+          "mode": "emulated",
+          "index": 1,
+          "wallMs": 552.76963,
+          "emulatedSeconds": 3,
+          "insns": 4294921,
+          "mips": 7.769820856475056,
+          "ratio": 5.427215673914647,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "emulated",
+          "index": 2,
+          "wallMs": 735.317526,
+          "emulatedSeconds": 3,
+          "insns": 4294921,
+          "mips": 5.84090661263526,
+          "ratio": 4.079870115866108,
+          "runRc": 0,
+          "statCount": 149,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 1,
+          "wallMs": 3000.3773060000003,
+          "emulatedSeconds": 11.433333333333334,
+          "insns": 10107949,
+          "mips": 3.368892632198838,
+          "ratio": 3.8106318530237986,
+          "runRc": 0,
+          "statCount": 571,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        },
+        {
+          "mode": "wall",
+          "index": 2,
+          "wallMs": 3076.4030809999995,
+          "emulatedSeconds": 11.033333333333333,
+          "insns": 9999909,
+          "mips": 3.2505197585322536,
+          "ratio": 3.5864394368461285,
+          "runRc": 0,
+          "statCount": 551,
+          "hello": true,
+          "board": {
+            "name": "none",
+            "chip": "esp32s3"
+          }
+        }
+      ],
+      "components": true
+    }
+  ],
+  "summary": {
+    "baseline": {
+      "wallMs": 1738.6359180000002,
+      "mips": 2.9928456821401057
+    },
+    "optimized": {
+      "wallMs": 1285.670262,
+      "mips": 4.0472795815510585
+    },
+    "wallImprovementPct": 26.05293329733224
+  },
+  "checks": {
+    "baselineGreen": true,
+    "optimizedGreen": true
+  },
+  "allGreen": true
+}
