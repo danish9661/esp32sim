@@ -1089,7 +1089,77 @@ cells prove 74HC595 SPI (`shiftReg=storageReg=outputs=0xA5`), 1 kHz PWM buzzer
 TX. I2S/MAX98357 and 1-Wire/DHT remain precise `test.skip` cells with the
 exact ABI reasons recorded in `matrix.md`.
 
+**Frontend rerun caveat:** a later full-suite rerun while other agents were editing UI sources lost some cells to Vite full reloads (`Execution context was destroyed`); those cells were re-run individually and passed. The OLED cell was re-run last and passed (3.4 % fill, 78 lit bytes).
+
 **Checks:** `cargo test -p esp32sim-wasm --lib -- host_bridge::tests` 2 passed;
 `cargo clippy -p esp32sim-wasm --no-deps -- -D warnings` pass; three-repo-mirror
 `npm run check:engine-bytes` repo side OK; `npm run build` green in the
 frontend; `public/version.json` build noise reverted. No push.
+
+## 24. MicroPython v1.29 guest BLE on esp32sim (same branch `md`, no push)
+
+Date 2026-11-29. No Rust/WASM source changed: proofs used the committed
+bridge `wasm/esp32sim-bridge.wasm`, SHA-256
+`c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67`
+(the working tree has an unrelated in-flight I2C rebuild, which was not used).
+
+### Research and firmware choice
+
+MicroPython's ESP32 port builds `bluetooth` on the NimBLE backend for classic
+ESP32, S3, C3 and C6 (`ports/esp32/README.md`, `mpnimbleport.c`,
+`boards/sdkconfig.ble`; the v1.29.0 `bluetooth` docs list Central/Peripheral/
+Broadcaster/Observer, GATT client/server and pairing). All four generic board
+download pages advertise BLE; v1.26+ images are NimBLE builds. The latest
+stable image at the time is **v1.29.0 (2026-08-24)**. Chosen image:
+`ESP32_GENERIC_C3-20260824-v1.29.0.bin`, SHA-256
+`bf72ed9eb88ad3a8f49d02c3d371f9ea34c90a8a303aeb9e324d8efd4a2a655a`,
+fetched by `tools/fetch-micropython-boards.sh`; its pinned `.meta.zip`
+(SHA-256 `3bbdb710…`) supplies `ESP32_GENERIC_C3-20260824-v1.29.0.elf`
+(SHA-256 `9667dce7…`). `readelf -sW` on that ELF shows every symbol
+`esp_soc::ble::vhci::install` requires: `esp_bt_controller_init`,
+`esp_bt_controller_enable`, `esp_vhci_host_register_callback`,
+`esp_vhci_host_check_send_available`, `esp_vhci_host_send_packet`,
+`xTaskCreatePinnedToCore`, `vTaskDelay` and `_bt_controller_bss_start/end`
+(0x3fca1000/0x3fca12c0), so `esp32sim_ble_virtual` returns 0.
+
+The combined image is loaded by the RISC-V mask ROM at flash **0x0**
+(bootloader 0, ptable 0x8000, factory 0x10000–0x200000). Its partition table
+has no `vfs` entry, so MicroPython creates one in the remaining 2 MiB from
+**0x200000**; `examples/micropython-ble/build-vfs.sh` packs a full 2 MiB
+LittleFS v2 image (4096-byte blocks, 32-byte pages) with `main.py`. No source
+or emitted bytes were faked: every `MPY-*` line below is the guest's UART
+output; host truth is the same ABI the browser worker uses.
+
+### Proofs (all green, evidence JSON under `wasm/`)
+
+| Proof | Guest script / host truth | Result |
+| --- | --- | --- |
+| `node wasm/openhw-probe/micropython-ble-proof.mjs c3 scan` | `examples/micropython-ble/scan.py`: `BLE.active(True)`, `gap_scan` with an IRQ callback. Host sets nearby `name=OpenHW-Peer,addr=60:55:f9:00:11:24,type=public,rssi=-60` via `esp32sim_ble_nearby`. | Guest printed `MPY-SCAN-RESULT 6055f9001124 -60 0201060c094f70656e48572d50656572` (name bytes decode to `OpenHW-Peer`), `MPY-SCAN-DONE 2`, `MPY-SCAN-FINAL 2`; host `[ble]` lines report the same address/RSSI/name. `{"allGreen":true}`. |
+| `node wasm/openhw-probe/micropython-ble-proof.mjs c3 advertise` | `examples/micropython-ble/advertise.py`: registers a READ\|WRITE characteristic, `gap_advertise(100000, b'\x02\x01\x06\x09\x09MPY-Peer')`. Built-in virtual controller; host sends `esp32sim_ble_virtual_command("connect")` after seeing the guest's advertisement. | Guest `MPY-ADVERTISING 16`, then `MPY-CONNECTED 1`; host `[ble] advertising name="MPY-Peer" data=02010609094d50592d50656572`, `[ble] connected handle=0x0001 guest=peripheral`, command rc 0. `{"allGreen":true}`. |
+| `node wasm/openhw-probe/micropython-ble-hci-proof.mjs c3 advertise` | Same guest, forwarding mode 1 (`esp32sim_ble_forward_mode`) with a real Bumble 0.0.231 central/controller on Bumble's `ws-server` H4 transport. | Bumble saw `advertisement name=MPY-Peer`, `connected`, full SC pairing (`ltk-request-sent`, `ltk-reply-acked`, `deferred-encryption-change`, `pairing-complete`), then `read` = `48656c6c6f20576f726c642073617973204e65696c` ("Hello World says Neil"), `write` = `4f4857`, `read-back` = `4f4857` on UUID `BEB5483E-…-B26A9`, `gatt-complete`; guest printed `MPY-GATTS-WRITE 4f4857` and encryption IRQ `28 (1, 1, …)`. 753 bytes guest→Bumble, 984 back over the ABI. `{"allGreen":true}`. |
+
+Evidence files: `wasm/openhw-mpy-c3-{scan,advertise}-evidence.json` and
+`wasm/openhw-mpy-c3-advertise-hci-evidence.json`. They record all loads (rc 0),
+firmware/VFS/ELF/WASM hashes, 12 emulated seconds for the built-in runs
+(1,920M instructions) and the header bytes of every H4 packet for the Bumble
+run. `web/wasm/fw/mpy-c3-ble.json` is the generic `tools/wasm-test.mjs`
+manifest; `ESP32SIM_WASM=wasm/esp32sim-bridge.wasm node tools/wasm-test.mjs
+mpy-c3-ble` passes.
+
+### Honest limits
+
+- Only the C3 image/ELF was fetched and proven here. S3/C6/classic v1.29.0
+  images exist with the same NimBLE `bluetooth` module, but no S3/C6/classic
+  MicroPython boot proof was added in this round.
+- The Bumble path does **not** raise the guest's `_IRQ_CENTRAL_CONNECT`:
+  Bumble's `LocalLink` sends LE Connection Complete to the initiating
+  controller only, so the peripheral controller never emits it. The guest's
+  connect IRQ is proven with the built-in controller instead; the Bumble run
+  proves the connection via its own `connected` event and the encrypted GATT
+  bytes. Injecting the event by hand was tried (`MPY_INJECT_CONN=1`) and left
+  disabled because it did not produce the IRQ.
+- MicroPython omits IRQ/flag constants from the `bluetooth` module to save
+  ROM; guest scripts define them with `micropython.const`. This is firmware
+  behaviour, not an emulator gap.
+- No RF, spectrum or Classic BT claim. The frontend runner gap for BLE is
+  documented separately in the frontend handover/matrix files.
