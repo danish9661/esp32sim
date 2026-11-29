@@ -46,6 +46,7 @@ export async function startTcpHciBackend({ chip = 'c3', port = 0, host = '127.0.
     // to the guest. The peer itself generates the answers.
     const parser = new H4Parser((packet) => {
       peerHeard.push(hex(packet));
+      peerBytes += packet.length;
       peerReplies.push(Uint8Array.from(packet));
     }, 'controller');
     peer.on('data', (chunk) => parser.feed(chunk));

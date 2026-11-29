@@ -5,9 +5,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { rssiFromPathLoss, leAdvertisingReport, hex } from './ble-hci-controller.mjs';
+import { rssiFromPathLoss, rssiWithFading, leAdvertisingReport, hex } from './ble-hci-controller.mjs';
 import { rootDir } from './ble-hci-runner.mjs';
 
+const fading = [0.5, 1, 2, 3, 5, 8, 10, 20].map((distanceM) => ({
+  distanceM, plain: rssiFromPathLoss(distanceM, 0, 2), twoRay: rssiWithFading(distanceM),
+}));
 const samples = [0.1, 1, 2, 5, 10, 100].map((distanceM) => ({
   distanceM, txPowerDbm: 0, exponent: 2,
   rssi: rssiFromPathLoss(distanceM, 0, 2),
@@ -23,13 +26,17 @@ const checks = {
   txPowerOffset: samples.filter((s) => s.distanceM >= 1).every((s) => s.withTxPower4 - s.rssi === 4),
   validH4Report: hex(report) === expected,
   positiveDistanceRequired: (() => { try { rssiFromPathLoss(0); return false; } catch { return true; } })(),
+  fadingDeterministic: fading.every((f) => f.twoRay === rssiWithFading(f.distanceM)),
+  fadingInRange: fading.every((f) => f.twoRay >= -127 && f.twoRay <= 20),
+  fadingShowsMultipathNulls: fading.some((f) => Math.abs(f.twoRay - f.plain) >= 3),
 };
 const ev = {
   model: 'RSSI = clamp(-127..20, txPowerDbm - 10 * exponent * log10(distanceM))',
-  samples, reportHex: hex(report), expectedHex: expected,
+  samples, fading, reportHex: hex(report), expectedHex: expected,
   notModeled: [
-    'no RF emissions, spectrum, modulation, path fading or multipath',
-    'no propagation or advertising/connection timing derived from distance',
+    'no RF emissions, spectrum, modulation, noise, interference, antenna pattern or stochastic fading statistics',
+    'the two-ray term is a deterministic geometric reflection, not measured propagation',
+    'no advertising/connection timing derived from distance or fading',
     'no BR/EDR link manager, inquiry, SCO or SDP; no BR/EDR controller is registered',
   ],
   brEdrMinimumCommandSetDocumented: [

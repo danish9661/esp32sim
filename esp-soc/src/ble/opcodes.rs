@@ -1,4 +1,7 @@
 //! Bluetooth HCI command opcodes; vendor commands retain their numeric identifiers.
+pub const INQUIRY: u16 = 0x0401;
+pub const INQUIRY_CANCEL: u16 = 0x0402;
+pub const CREATE_CONNECTION: u16 = 0x0405;
 pub const DISCONNECT: u16 = 0x0406;
 pub const READ_REMOTE_VERSION: u16 = 0x041d;
 pub const WRITE_DEFAULT_LINK_POLICY: u16 = 0x080f;

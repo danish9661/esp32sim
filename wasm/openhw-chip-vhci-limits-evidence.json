@@ -1,6 +1,6 @@
 {
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854",
+  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
   "elf": "wasm/openhw-probe/fw/c3-ble-server/app.elf (has the required VHCI symbols on C3)",
   "results": [
     {

@@ -44,11 +44,54 @@
       "withTxPower4": -36
     }
   ],
+  "fading": [
+    {
+      "distanceM": 0.5,
+      "plain": 6,
+      "twoRay": 3
+    },
+    {
+      "distanceM": 1,
+      "plain": 0,
+      "twoRay": 0
+    },
+    {
+      "distanceM": 2,
+      "plain": -6,
+      "twoRay": -8
+    },
+    {
+      "distanceM": 3,
+      "plain": -10,
+      "twoRay": -9
+    },
+    {
+      "distanceM": 5,
+      "plain": -14,
+      "twoRay": -12
+    },
+    {
+      "distanceM": 8,
+      "plain": -18,
+      "twoRay": -19
+    },
+    {
+      "distanceM": 10,
+      "plain": -20,
+      "twoRay": -17
+    },
+    {
+      "distanceM": 20,
+      "plain": -26,
+      "twoRay": -31
+    }
+  ],
   "reportHex": "043e170201000004030201aac40b0201060509546865726d6ffa",
   "expectedHex": "043e170201000004030201aac40b0201060509546865726d6ffa",
   "notModeled": [
-    "no RF emissions, spectrum, modulation, path fading or multipath",
-    "no propagation or advertising/connection timing derived from distance",
+    "no RF emissions, spectrum, modulation, noise, interference, antenna pattern or stochastic fading statistics",
+    "the two-ray term is a deterministic geometric reflection, not measured propagation",
+    "no advertising/connection timing derived from distance or fading",
     "no BR/EDR link manager, inquiry, SCO or SDP; no BR/EDR controller is registered"
   ],
   "brEdrMinimumCommandSetDocumented": [
@@ -64,7 +107,10 @@
     "range": true,
     "txPowerOffset": true,
     "validH4Report": true,
-    "positiveDistanceRequired": true
+    "positiveDistanceRequired": true,
+    "fadingDeterministic": true,
+    "fadingInRange": true,
+    "fadingShowsMultipathNulls": true
   },
   "allGreen": true
 }

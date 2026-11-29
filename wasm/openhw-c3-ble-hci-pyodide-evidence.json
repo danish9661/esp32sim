@@ -1,16 +1,16 @@
 {
   "chip": "c3",
   "page": "wasm/openhw-probe/ble-hci-pyodide-page.html",
-  "relay": "ws://127.0.0.1:34487 (binary echo, one H4 packet per frame)",
+  "relay": "ws://127.0.0.1:42817 (binary echo, one H4 packet per frame)",
   "pyodide": {
     "version": "0.27.7",
     "python": "3.12.7"
   },
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854",
-  "echoes": 11,
-  "txCount": 9,
-  "rxCount": 9,
+  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
+  "echoes": 9,
+  "txCount": 7,
+  "rxCount": 7,
   "firstTx": "01030c00",
   "firstRxFromPython": "040e0401030c00",
   "guestCommands": [
@@ -20,9 +20,7 @@
     "01030c00",
     "01011000",
     "01021000",
-    "01030c00",
-    "01011000",
-    "01021000"
+    "01030c00"
   ],
   "pythonReplies": [
     "040e0401030c00",
@@ -31,9 +29,7 @@
     "040e0401030c00",
     "040e0c0101100008000008ffff0000",
     "040e400102100020008000000000d000ab00000000f000000000f8002200000000000800000004000000f7ffff000800000000f8070000000000040000000000000000",
-    "040e0401030c00",
-    "040e0c0101100008000008ffff0000",
-    "040e400102100020008000000000d000ab00000000f000000000f8002200000000000800000004000000f7ffff000800000000f8070000000000040000000000000000"
+    "040e0401030c00"
   ],
   "echoedToPage": [
     "01030c00",
@@ -42,9 +38,7 @@
     "01030c00",
     "01011000",
     "01021000",
-    "01030c00",
-    "01011000",
-    "01021000"
+    "01030c00"
   ],
   "replies": [
     {
@@ -76,17 +70,11 @@
     },
     {
       "bleHciRx": 0
-    },
-    {
-      "bleHciRx": 0
-    },
-    {
-      "bleHciRx": 0
     }
   ],
-  "serialTail": "3cbf10\r\nStarting BLE work!\r\nE (389) NimBLE: Received status 0 \r\n\r\nE (389) NimBLE: Received status 0 \r\n\r\nE (418) NimBLE: Received status 0 \r\n\r\nE (418) NimBLE: Received status 0 \r\n\r\n",
+  "serialTail": "3cbf10\r\nStarting BLE work!\r\nE (333) NimBLE: Received status 0 \r\n\r\nE (333) NimBLE: Received status 0 \r\n\r\nE (363) NimBLE: Received status 0 \r\n\r\nE (363) NimBLE: Received status 0 \r\n\r\n",
   "pageErrors": [],
-  "wallMs": 2867,
+  "wallMs": 2510,
   "checks": {
     "pyodideLoaded": true,
     "websocketEcho": true,

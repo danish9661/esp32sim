@@ -13,7 +13,8 @@ const COMMANDS = (() => {
   const m = {
     0x0c03: [0],                                        // Reset
     0x1001: [0, 8, 0, 0, 8, 0xff, 0xff, 0, 0],          // Read Local Version Information
-    0x1003: [0, 0, 0, 0, 0, 0x40, 0, 0, 0x80],         // Read Local Features
+    0x1003: [0, 0, 0, 0, 0, 0x40, 0, 0, 0x80],
+    0x0c14: null,         // Read Local Features
     0x1005: [0, 0xfb, 0, 0, 8, 0, 0, 0],                // Read Buffer Size
     0x0c14: [0, ...Array(248).fill(0)],                 // Read Local Name (248-byte name)
     0x1009: [0, 1, 0, 0, 0x49, 0x53, 2],                // Read BD_ADDR
@@ -47,11 +48,14 @@ const OK_COMMANDS = new Set([
 ]);
 
 /** Answer one guest H4 packet with zero or more H4 packets for the guest. */
+let localName = Array(248).fill(0);
 export function answer(packet) {
   if (packet[0] !== 1 || packet.length < 4 || packet.length !== 4 + packet[3]) return [];
   const op = opcode(packet), p = packet.slice(4);
+  if (op === 0x0C13) localName = [...p, ...Array(248 - p.length).fill(0)].slice(0, 248);
   if (op === 0x1004) return [commandComplete(op, [0, p[0], 1, 0, 0, 0, 0, 0x40, 0, 0, 0x80])];
   let params = COMMANDS[op];
+  if (op === 0x0C14) params = [0, ...localName];
   if (op === 0x200d) return [commandStatus(op)];   // LE Create Connection
   if (!params) params = [OK_COMMANDS.has(op) ? 0 : 1];
   return [commandComplete(op, params)];
@@ -67,6 +71,27 @@ export function rssiFromPathLoss(distanceM, txPowerDbm = 0, exponent = 2) {
   if (!(distanceM > 0) || !Number.isFinite(distanceM)) throw new Error('distance must be positive and finite');
   return Math.max(-127, Math.min(20, Math.round(txPowerDbm - 10 * exponent * Math.log10(distanceM))));
 }
+/**
+ * Deterministic two-ray ground-reflection fading on top of `rssiFromPathLoss`.
+ * This is a *numerical channel model*, not RF physics: no spectrum, noise,
+ * interference, fading statistics, antenna pattern or packet timing is built.
+ * The reflection phase is computed from antenna heights and wavelength so the
+ * result is reproducible and shows constructive/destructive nulls.
+ */
+export function rssiWithFading(distanceM, {
+  frequencyHz = 2.44e9, txPowerDbm = 0, exponent = 2, reflection = 0.45,
+  heightTx = 1.5, heightRx = 1.2, phaseOffset = 0,
+} = {}) {
+  if (!(distanceM > 0) || !Number.isFinite(distanceM)) throw new Error('distance must be positive and finite');
+  const lambda = 299792458 / frequencyHz;
+  const phase = (4 * Math.PI * heightTx * heightRx) / (lambda * distanceM) + phaseOffset;
+  const real = 1 + reflection * Math.cos(phase);
+  const imag = reflection * Math.sin(phase);
+  const gain = real * real + imag * imag;
+  const rssi = rssiFromPathLoss(distanceM, txPowerDbm, exponent) + 10 * Math.log10(Math.max(gain, 1e-9));
+  return Math.max(-127, Math.min(20, Math.round(rssi)));
+}
+
 /** LE Advertising Report event (0x3e subevent 2) with one advertiser. */
 export function leAdvertisingReport({ addr = [1, 0, 0, 0x49, 0x53, 2], addrType = 1, data = [], rssi = -60 } = {}) {
   const p = [2, 1, 0, addrType, ...addr, data.length, ...data, rssi & 255];

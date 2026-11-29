@@ -8,7 +8,7 @@
     "ptable.bin": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1",
     "app.bin": "e8f9ecc6656b7dd14e8b2fbc809e8d6b33e3d777d87f245227202027bc18c9b2"
   },
-  "wasmSha256": "c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854",
+  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
   "ap": "ssid=esp32sim,psk=esp32sim-pass",
   "natRelay": "flags=3 (NAT on, host DNS), HTTP 200 from 127.0.0.1:8099",
   "component": {
@@ -25,11 +25,11 @@
     },
     "runRc": 0,
     "slices": 306,
-    "wallMs": 1252.742853,
+    "wallMs": 1224.526532,
     "emulatedSeconds": 1.9125,
     "insns": 306000000,
-    "mips": 244.26401576924422,
-    "ratio": 1.5266500985577764,
+    "mips": 249.89250294170023,
+    "ratio": 1.5618281433856265,
     "netFrames": 19,
     "nat": {
       "resolve": 1,
@@ -122,11 +122,11 @@
       },
       "runRc": 0,
       "slices": 480,
-      "wallMs": 1670.5187420000002,
+      "wallMs": 1617.842747,
       "emulatedSeconds": 3,
       "insns": 480000000,
-      "mips": 287.3358962889145,
-      "ratio": 1.7958493518057157,
+      "mips": 296.69138171189644,
+      "ratio": 1.8543211356993525,
       "netFrames": 25,
       "nat": {
         "resolve": 1,
@@ -225,12 +225,12 @@
         "relayRc": 0
       },
       "runRc": 0,
-      "slices": 989,
-      "wallMs": 3001.7463789999997,
-      "emulatedSeconds": 6.18125,
-      "insns": 989000000,
-      "mips": 329.4748706682791,
-      "ratio": 2.0592179416767444,
+      "slices": 996,
+      "wallMs": 3001.6519369999996,
+      "emulatedSeconds": 6.225,
+      "insns": 996000000,
+      "mips": 331.81728624920186,
+      "ratio": 2.0738580390575114,
       "netFrames": 28,
       "nat": {
         "resolve": 1,
@@ -298,10 +298,10 @@
           "data": ""
         }
       ],
-      "statCount": 309,
+      "statCount": 311,
       "lastStat": {
-        "time": 6.18,
-        "insns": 988804988
+        "time": 6.22,
+        "insns": 995205052
       },
       "serial": "ESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nWIFI-START\r\nWIFI=CONNECTED ip=10.0.2.15 gw=10.0.2.2\nHTTP=200,OPENHW-WIFI-OK\nWIFI-DONE\r\n",
       "serialBytes": 559,

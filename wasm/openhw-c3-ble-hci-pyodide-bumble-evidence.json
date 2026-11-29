@@ -1,7 +1,7 @@
 {
   "chip": "c3",
   "page": "wasm/openhw-probe/ble-hci-pyodide-bumble-page.html",
-  "relay": "ws://127.0.0.1:32801 (binary echo, one H4 packet per frame)",
+  "relay": "ws://127.0.0.1:35449 (binary echo, one H4 packet per frame)",
   "pyodide": {
     "version": "0.27.7"
   },
@@ -9,10 +9,10 @@
     "result": "OK bumble-controller 0.0.236"
   },
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854",
+  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
   "echoes": 11,
-  "txCount": 9,
-  "rxCount": 9,
+  "txCount": 10,
+  "rxCount": 10,
   "firstTx": "01030c00",
   "firstBumbleReply": "040e0401030c00",
   "guestCommands": [
@@ -24,7 +24,8 @@
     "01630c080000800000000000",
     "010120087ffe0f0000000000",
     "01022000",
-    "01032000"
+    "01032000",
+    "01091000"
   ],
   "bumbleReplies": [
     "040e0401030c00",
@@ -35,7 +36,8 @@
     "040e0401630c00",
     "040e0401012000",
     "040e07010220001b0040",
-    "040e0c01032000ff79010000000000"
+    "040e0c01032000ff79010000000000",
+    "040e0a01091000000000000000"
   ],
   "echoedToPage": [
     "01030c00",
@@ -46,7 +48,8 @@
     "01630c080000800000000000",
     "010120087ffe0f0000000000",
     "01022000",
-    "01032000"
+    "01032000",
+    "01091000"
   ],
   "replies": [
     {
@@ -81,11 +84,14 @@
     },
     {
       "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
     }
   ],
   "serialTail": "OOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\n",
   "pageErrors": [],
-  "wallMs": 22268,
+  "wallMs": 6326,
   "checks": {
     "pyodideLoaded": true,
     "bumbleLoaded": true,

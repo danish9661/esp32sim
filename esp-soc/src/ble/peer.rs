@@ -710,6 +710,26 @@ mod tests {
         while c.pop_packet().is_some() {}
     }
     #[test]
+    fn br_edr_inquiry_and_connection_have_minimum_hci_events() {
+        let mut c = Session::default();
+        // HCI Inquiry (0x0401): Command Status then one Inquiry Result (0x02).
+        cmd(&mut c, 0x0401, &[0x33, 0x8b, 0x9e, 8, 10]);
+        let packets: Vec<_> = std::iter::from_fn(|| c.pop_packet()).collect();
+        assert!(packets.iter().any(|p| p[1] == 15 && p[5..7] == [0x01, 0x04] && p[3] == 0), "command status for inquiry");
+        let result = packets.iter().find(|p| p[1] == 0x02).expect("inquiry result");
+        assert_eq!(&result[4..10], &super::PEER, "peer address in HCI order");
+        // HCI Create Connection (0x0405): Command Status then Connection Complete (0x03).
+        cmd(&mut c, 0x0405, &[2, 0, 0, 0x49, 0x53, 2, 0, 0, 0, 0, 0, 0, 0]);
+        let packets: Vec<_> = std::iter::from_fn(|| c.pop_packet()).collect();
+        let complete = packets.iter().find(|p| p[1] == 0x03).expect("connection complete");
+        assert_eq!(&complete[6..12], &super::PEER);
+        assert_eq!(&complete[4..6], &[1, 0], "connection handle 1");
+        // Inquiry Cancel has no completion parameters of its own.
+        cmd(&mut c, 0x0402, &[]);
+        assert_eq!(c.pop_packet().unwrap(), [4, 14, 4, 1, 0x02, 0x04, 0]);
+    }
+
+    #[test]
     fn bluedroid_compatibility_mode_answers_commands_and_still_publishes_h4() {
         let mut c = Session::default();
         c.forward_hci_mode(1);

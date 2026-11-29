@@ -104,10 +104,15 @@ class VendorCommandShim:
             if op in (0x201A, 0x201B):
                 # LE LTK Request Reply / Negative Reply: Bumble's Controller has
                 # no handler, but NimBLE sends one when we ask it for the LTK.
+                # NimBLE's ble_hci_le_lt_key_req_reply_rp is a 2-byte
+                # connection handle, NOT status-only. A 1-byte ack makes
+                # ble_hs_hci_process_ack log "Received status 0" and reset.
+                handle = packet[4] | (packet[5] << 8)
                 self.target.send_hci_packet(hci.HCI_Command_Complete_Event(
                     num_hci_command_packets=1, command_opcode=op,
-                    return_parameters=hci.HCI_GenericReturnParameters(data=bytes([0]))))
-                emit('ltk-reply-acked', opcode=f'0x{op:04x}')
+                    return_parameters=hci.HCI_GenericReturnParameters(
+                        data=bytes([0, handle & 255, handle >> 8]))))
+                emit('ltk-reply-acked', opcode=f'0x{op:04x}', handle=handle)
                 if self.pending_encryption is not None and self.original_send:
                     self.original_send(self.pending_encryption)
                     self.pending_encryption = None
@@ -209,8 +214,19 @@ async def main():
     # Inject LE Long Term Key Request before the first Encryption Change.
     # LTK-request injection is disabled: with zero key distribution negotiated,
     # Bumble completes SC pairing without it, and injecting it makes NimBLE reset.
-    # No LTK request injection: it made NimBLE reset. The proven path is
-    # Bumble's own Encryption Change with zero key distribution.
+    # Real peripheral order: ask the host for the LTK and hold Encryption
+    # Change until the guest has supplied it.
+    shim.original_send = controller.send_hci_packet
+
+    def send_with_ltk_request(packet):
+        if shim.pending_encryption is None and bytes(packet)[:2] == b'\x04\x08':
+            shim.pending_encryption = packet
+            shim.original_send(hci.HCI_LE_Long_Term_Key_Request_Event(
+                connection_handle=1, random_number=bytes(8), encryption_diversifier=0))
+            emit('ltk-request-sent')
+            return
+        return shim.original_send(packet)
+    controller.send_hci_packet = send_with_ltk_request
     phone_controller = Controller('phone-controller', link=link, public_address='AA:BB:CC:DD:EE:FF')
     host = Host()
     host.controller = phone_controller

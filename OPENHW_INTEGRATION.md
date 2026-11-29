@@ -965,3 +965,27 @@ Date 2026-11-29. No Rust/WASM source changed; build hash remains
 Re-ran green after restoring the proven Bumble config: 24-round-trip HCI,
 classic mode-2 GATT, Bumble C3, TCP backend and chip-limit proofs;
 `cargo check -p esp32sim-wasm` and the 20 `esp-soc` BLE tests pass. No push.
+
+## 21. Source-first blocker loop (same branch `md`, no push)
+
+Date 2026-11-29. Rust source changed (BR/EDR minimum command set); WASM rebuilt:
+`wasm/esp32sim-bridge.wasm`, SHA-256
+`c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67`,
+104 `esp32sim_*` function exports. All earlier hashes remain historical.
+
+| Item | Status | Exact source/evidence |
+| --- | --- | --- |
+| Full mutual SC pairing | **FIXED** | Source search found NimBLE-Arduino `hci_common.h:376-378`: `struct ble_hci_le_lt_key_req_reply_rp { uint16_t conn_handle; }` — a **2-byte** return, not status-only. Our external-controller shim had answered `LE LTK Request Reply` with 1 byte, making `ble_hs_hci_process_ack` log `Received status 0` and reset. Fixed `ble-hci-bumble-peer.py` to answer `[status, handle_lo, handle_hi]` and to hold HCI Encryption Change until the guest has supplied the LTK (real peripheral controller order). Result on C3/S3/C6: events `ltk-request-sent`, `ltk-reply-acked`, `deferred-encryption-change`, `pairing-complete`, HCI Encryption Change `04080400010001`, **no guest `0508`**, and Bumble GATT read/write after encryption (`{"allGreen":true}`, `guestPairingFailed: []`). Evidence `wasm/openhw-{c3,s3,c6}-ble-hci-bumble-evidence.json`. This is an external-controller fix, not a guest-firmware patch or imported keys. |
+| Classic fully-external mode 1 | **Blocked (source-level)** | Used the built-in `Controller` as oracle: made `Read Local Name` store/return the name from `Write Local Name` in the page responder and injected an LE Advertising Report after `0x2009`; Bluedroid still stops after 26 commands and never sends `0x200a`. Mode 2 remains the proven classic path (§18). No source gap remains in the H4 responses we can identify. |
+| S31 / P4 VHCI | **Blocked (exact lines)** | `esp32s31/src/soc.rs:43` `impl Soc for S31` has no `function_hooks`/`function_hook`/`enable_ble`; `esp32s31/src/bus.rs` has no `ble` field or VHCI intercept; pinned S31 ELF has no `esp_vhci_host_send_packet`, `esp_bt_controller_init` or `ble_transport_to_ll` strings. `wasm/src/machine.rs` `MachineApi for CoSim` routes `bus()` to the P4 bus and exposes only C6 WiFi; `esp32p4/src/coproc.rs` has no HCI/VHCI symbols. There is no symbol or transport to hook additively. |
+| BR/EDR | **Partially implemented in source (no guest consumer)** | Added `INQUIRY` (0x0401), `INQUIRY_CANCEL` (0x0402), `CREATE_CONNECTION` (0x0405) to `esp-soc/src/ble/opcodes.rs` and handlers in `esp-soc/src/ble.rs`: Inquiry → Command Status + Inquiry Result (event 0x02), Inquiry Cancel → Command Complete, Create Connection → Command Status + Connection Complete (event 0x03). New test `br_edr_inquiry_and_connection_have_minimum_hci_events` passes. No BR/EDR controller is registered because the only guest (classic ESP32) is LE-only and S31 Bluedroid has no VHCI hook; no radio/SCO/SDP timing is claimed. |
+| RF physics | **Partially improved** | `ble-hci-controller.mjs` now has `rssiWithFading(distanceM, {frequencyHz, txPowerDbm, exponent, reflection, heightTx, heightRx, phaseOffset})`, a deterministic two-ray ground-reflection term on top of log distance. Evidence `wasm/openhw-rssi-model-evidence.json` shows multipath nulls (e.g. 1 m: 0→0 dBm, 2 m: −6→−8 dBm, 20 m: −26→−31 dBm). Still not spectrum, noise, interference, antenna patterns, stochastic fading, or RF timing. |
+| Second independent H4 stack | **Fixed (Rust peer)** | `wasm/openhw-probe/h4_peer.rs` is a standalone Rust H4 controller peer (no Bumble/JS/Python code). Compiled with rustc 1.99.1; `ble-hci-rust-peer-proof.mjs` connects it to the WASM TCP backend and proves 24 round trips on S3/C3/C6/classic ESP32 (`01030c00` → `040e0401030c00` → `01011000`/`01051000`, 255–256 bytes in, 281–353 back). Evidence `wasm/openhw-{s3,c3,c6,esp32}-ble-hci-rust-peer-evidence.json`. This is an independent *controller implementation*, not BlueZ/BabbleSim parity. |
+
+### Round-6 checks
+
+`cargo check -p esp32sim-wasm` pass; `cargo test -p esp-soc --lib -- ble::`
+21 pass; Clippy `--no-deps -D warnings` on touched packages pass. Re-ran green
+on the rebuilt WASM: boot/BLE/WiFi/components (C3), 24-round-trip HCI, ACL, TCP,
+latency, Bumble C3 (full mutual pairing), Pyodide + Pyodide-Bumble, TCP backend,
+chip limits, RSSI model, classic mode 2, Rust peer. No push.

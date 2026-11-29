@@ -102,6 +102,10 @@ const pairingFailedBytes = smp.toBumble.filter((s) => s.startsWith('05'));
 const checks = {
   booted: r.bootRc === 0 && r.bleRc === 0 && r.forwardRc === 0,
   hciEncryptionEnabled: encrypted,
+  guestAcceptedPairing: pairingFailedBytes.length === 0,
+  ltkHandshakeCompleted: events.some((e) => e.event === 'ltk-request-sent')
+    && events.some((e) => e.event === 'ltk-reply-acked')
+    && events.some((e) => e.event === 'deferred-encryption-change'),
   scPublicKeysExchanged: smp.toBumble.some((s) => s.startsWith('0c')) && smp.fromBumble.some((s) => s.startsWith('0c')),
   scConfirmRandomDhkey: smp.toBumble.some((s) => s.startsWith('03'))
     && ['04', '0d'].every((code) => smp.toBumble.some((s) => s.startsWith(code)) && smp.fromBumble.some((s) => s.startsWith(code))),

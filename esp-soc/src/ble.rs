@@ -271,6 +271,10 @@ impl Controller {
             | LE_SET_RPA_TIMEOUT
             | ESP_UPDATE_ADV_REPORT_FLOW_CONTROL => Some(2),
             DISCONNECT | WRITE_CLASS_OF_DEVICE | VENDOR_FC82 => Some(3),
+            // BR/EDR inquiry/connection: accept the fixed parameter lengths so
+            // the command is answered instead of falling through to an error.
+            INQUIRY => Some(5),
+            CREATE_CONNECTION => Some(13),
             ESP_SET_LE_EVENT_MASK => Some(4),
             SET_EVENT_MASK | SET_EVENT_MASK_PAGE_2 | LE_SET_EVENT_MASK | LE_SET_PRIVACY_MODE => Some(8),
             LE_SET_RANDOM_ADDRESS => Some(6),
@@ -291,6 +295,23 @@ impl Controller {
             return;
         }
         match op {
+            INQUIRY => {
+                // One BR/EDR inquiry result for the virtual peer, then a
+                // Command Status. No radio or inquiry timing is modelled.
+                self.status(op, 0);
+                let mut result = vec![1];
+                result.extend_from_slice(&PEER);
+                result.extend_from_slice(&[0, 0, 0, 0, 0x60, 0x00]);
+                self.event(0x02, &result);
+            }
+            INQUIRY_CANCEL => self.complete(op, &[0]),
+            CREATE_CONNECTION => {
+                self.status(op, 0);
+                let mut complete = vec![0, HANDLE as u8, 0];
+                complete.extend_from_slice(&PEER);
+                complete.extend_from_slice(&[1, 0, 0, 0]);
+                self.event(0x03, &complete);
+            }
             RESET => {
                 self.advertising = false;
                 self.connected = false;
