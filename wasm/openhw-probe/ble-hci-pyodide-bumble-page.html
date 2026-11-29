@@ -1,0 +1,94 @@
+<!doctype html><html><head><meta charset="utf-8"><title>esp32sim Bumble-under-Pyodide HCI proof</title></head><body><p id="status">starting</p><script type="module">
+// Bumble (installed under Pyodide with micropip) is the H4 controller for the
+// WASM guest. Worker H4 packets cross a WebSocket echo relay into this page,
+// are fed into Bumble's HCI parser, and Bumble's events go back to the worker.
+const ev = window.__evidence = { text: [], replies: [], tx: [], rx: [], bumbleReplies: [], bumble: null, status: '', error: null };
+const w = new Worker('/wasm/worker-ble.js', { type: 'module' });
+let cfg = null, elf = null, sentCreate = false, ws = null, py = null;
+const setStatus = s => { ev.status = s; document.getElementById('status').textContent = s; };
+window.__bumbleOut = (hex) => {
+  ev.bumbleReplies.push(hex);
+  const out = Uint8Array.from(hex.match(/../g).map(h => parseInt(h, 16)));
+  w.postMessage({ op: 'ble-hci-rx', data: out.buffer }, [out.buffer]);
+};
+w.onmessage = async e => {
+  const m = e.data;
+  if (m.log !== undefined) (ev.log ||= []).push(m.log);
+  if (m.text !== undefined) { let j; try { j = JSON.parse(m.text); } catch { return; } if (j.t === 'serial') ev.text.push(j.data); }
+  if (m.ble !== undefined || m.bleForward !== undefined || m.bleHciRx !== undefined) ev.replies.push(m);
+  if (m.bleHciTx !== undefined) {
+    const bytes = new Uint8Array(m.bleHciTx);
+    const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    ev.tx.push(hex);
+    if (ws && ws.readyState === 1) ws.send(bytes);
+  }
+  if (m.ready) { setStatus('ready'); if (cfg && !sentCreate) { sentCreate = true; w.postMessage({ op: 'create', board: cfg.board, flash_mb: cfg.flash_mb, psram_mb: cfg.psram_mb, jit: true }); } }
+  if (m.created !== undefined && m.created) {
+    for (const [kind, url] of cfg.files) { const b = await (await fetch(url)).arrayBuffer(); w.postMessage({ op: 'load', kind, data: b }, [b]); }
+  }
+  if (m.loaded !== undefined && m.loaded === cfg.files.at(-1)[0]) {
+    const copy = elf.slice(0);
+    w.postMessage({ op: 'ble', enable: 'virtual', elf: copy }, [copy]);
+    w.postMessage({ op: 'ble-forward', enabled: true });
+    w.postMessage({ op: 'start' });
+    setStatus('started');
+  }
+};
+w.onerror = e => { ev.error = String(e.message || e); };
+window.__start = async (c) => {
+  cfg = c; ev.config = c;
+  elf = await (await fetch(c.elf)).arrayBuffer();
+  const { loadPyodide } = await import('https://cdn.jsdelivr.net/pyodide/v0.27.7/full/pyodide.mjs');
+  py = await loadPyodide({ indexURL: 'https://cdn.jsdelivr.net/pyodide/v0.27.7/full/' });
+  window.__py = py;
+  await py.loadPackage('micropip');
+  setStatus('installing-bumble');
+  await py.runPythonAsync(`
+import traceback
+res = ''
+try:
+    import micropip
+    await micropip.install('bumble')
+    import bumble
+    from bumble.controller import Controller
+    from bumble.transport.common import ParserSource
+    class JsSink:
+        def on_packet(self, packet):
+            from js import window
+            getattr(window, "__bumbleOut")(packet.hex())
+    source = ParserSource()
+    sink = JsSink()
+    controller = Controller('pyodide-bumble', host_source=source, host_sink=sink)
+    # Bumble normally dispatches events on an asyncio loop; the browser bridge
+    # is synchronous, so send Bumble's generated H4 packets straight to JS.
+    controller.send_hci_packet = lambda packet: sink.on_packet(bytes(packet))
+    feed_res = 'not-called'
+    def feed(h):
+        global feed_res
+        try:
+            controller.on_packet(bytes.fromhex(h))
+            feed_res = 'fed'
+        except BaseException as e:
+            feed_res = 'FEED FAIL ' + type(e).__name__ + ': ' + str(e) + '\\n' + traceback.format_exc()
+        return feed_res
+    res = 'OK bumble-controller ' + str(getattr(bumble, '__version__', 'unknown'))
+except BaseException as e:
+    res = 'FAIL ' + type(e).__name__ + ': ' + str(e) + '\\n' + traceback.format_exc()
+`);
+  const result = await py.globals.get('res');
+  ev.pyodide = { version: py.version };
+  ev.bumble = { result };
+  if (!result.startsWith('OK')) { setStatus('bumble-failed'); return; }
+  window.__feed = (h) => { try { const r = py.globals.get('feed')(h); (ev.bumbleFeed ||= []).push(String(r)); } catch (e) { (ev.bumbleFeed ||= []).push('JS ERROR ' + (e && e.message || e)); } };
+  ws = new WebSocket(c.wsUrl);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = (m) => {
+    const b = new Uint8Array(m.data);
+    const hex = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+    ev.rx.push(hex);
+    window.__feed(hex);
+  };
+  const buf = await (await fetch('/wasm/esp32sim-bridge.wasm')).arrayBuffer();
+  w.postMessage({ op: 'init', wasm: buf }, [buf]);
+};
+</script></body></html>

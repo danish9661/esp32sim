@@ -15,6 +15,7 @@ const COMMANDS = (() => {
     0x1001: [0, 8, 0, 0, 8, 0xff, 0xff, 0, 0],          // Read Local Version Information
     0x1003: [0, 0, 0, 0, 0, 0x40, 0, 0, 0x80],         // Read Local Features
     0x1005: [0, 0xfb, 0, 0, 8, 0, 0, 0],                // Read Buffer Size
+    0x0c14: [0, ...Array(248).fill(0)],                 // Read Local Name (248-byte name)
     0x1009: [0, 1, 0, 0, 0x49, 0x53, 2],                // Read BD_ADDR
     0x2002: [0, 0xfb, 0, 8],                            // LE Read Buffer Size
     0x2003: [0, 0x40, 0, 0, 0, 0, 0, 0, 0],             // LE Read Local Features (LL Privacy)

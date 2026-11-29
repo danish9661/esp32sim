@@ -9,15 +9,21 @@ JSON lines on stdout so the Node harness can assert them.
 import asyncio
 import json
 import logging
+import os
 import sys
 
-logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+_log_level = logging.DEBUG if os.environ.get('BUMBLE_DEBUG') else logging.WARNING
+_log_stream = sys.stderr
+if os.environ.get('BUMBLE_LOG_FILE'):
+    _log_stream = open(os.environ['BUMBLE_LOG_FILE'], 'w', buffering=1)
+logging.basicConfig(level=_log_level, stream=_log_stream)
 
 from bumble import hci
 from bumble.controller import Controller
 from bumble.device import Device, Peer
 from bumble.host import Host
 from bumble.link import LocalLink
+from bumble.pairing import PairingConfig, PairingDelegate
 from bumble.transport import open_transport
 
 PORT = int(sys.argv[1])
@@ -93,6 +99,14 @@ class VendorCommandShim:
                     return_parameters=hci.HCI_GenericReturnParameters(data=bytes([status]))))
                 emit('vendor-acked', opcode=f'0x{op:04x}')
                 return
+            if op in (0x201A, 0x201B):
+                # LE LTK Request Reply / Negative Reply: Bumble's Controller has
+                # no handler, but NimBLE sends one when we ask it for the LTK.
+                self.target.send_hci_packet(hci.HCI_Command_Complete_Event(
+                    num_hci_command_packets=1, command_opcode=op,
+                    return_parameters=hci.HCI_GenericReturnParameters(data=bytes([0]))))
+                emit('ltk-reply-acked', opcode=f'0x{op:04x}')
+                return
             if op in (0x2022, 0x2020, 0x2023):
                 # LE Set Data Length / Read Suggested Data Length / Read Max Data
                 # Length: Bumble's controller has no handler; NimBLE expects success.
@@ -156,6 +170,7 @@ async def main():
         'on_hci_read_local_supported_commands_command': 0x1002,
         'on_hci_read_local_features_command': 0x1003,
         'on_hci_read_buffer_size_command': 0x1005,
+        'on_hci_read_local_name_command': 0x0C14,
         'on_hci_write_default_erroneous_data_reporting_command': 0x0C5B,
         'on_hci_le_read_buffer_size_command': 0x2002,
         'on_hci_le_read_local_supported_features_command': 0x2003,
@@ -169,6 +184,7 @@ async def main():
     fixed('on_hci_read_local_supported_commands_command', commands)
     fixed('on_hci_read_local_features_command', [0, 0, 0, 0, 0, 0x40, 0, 0, 0x80])
     fixed('on_hci_read_buffer_size_command', [0, 0xfb, 0, 0, 8, 0, 0, 0])
+    fixed('on_hci_read_local_name_command', [0] + [0] * 248)
     fixed('on_hci_write_default_erroneous_data_reporting_command', [0])
     fixed('on_hci_le_read_buffer_size_command', [0, 0xfb, 0, 8])
     fixed('on_hci_le_read_local_supported_features_command', [0, 0x41, 0, 0, 0, 0, 0, 0, 0])
@@ -180,11 +196,39 @@ async def main():
     def keep_public_address(self, _command):
         return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
     controller.on_hci_le_set_random_address_command = keep_public_address.__get__(controller, Controller)
+
+    # A real peripheral controller asks its host for the LTK when the peer starts
+    # encryption. Bumble's LocalLink controller skips that and goes straight to
+    # Encryption Change, which makes NimBLE abort pairing with reason 0x08.
+    # Inject LE Long Term Key Request before the first Encryption Change.
+    # LTK-request injection is disabled: with zero key distribution negotiated,
+    # Bumble completes SC pairing without it, and injecting it makes NimBLE reset.
+    inject_ltk_request = False
+    if inject_ltk_request:
+        original_send = controller.send_hci_packet
+        ltk_requested = [False]
+
+        def send_with_ltk_request(packet):
+            if not ltk_requested[0] and isinstance(packet, hci.HCI_Encryption_Change_Event):
+                original_send(hci.HCI_LE_Long_Term_Key_Request_Event(
+                    connection_handle=1, random_number=bytes(8), encryption_diversifier=0))
+                ltk_requested[0] = True
+                emit('ltk-request-sent')
+            return original_send(packet)
+        controller.send_hci_packet = send_with_ltk_request
     phone_controller = Controller('phone-controller', link=link, public_address='AA:BB:CC:DD:EE:FF')
     host = Host()
     host.controller = phone_controller
     phone_controller.host = host
     phone = Device(name='Test Phone', host=host)
+    # SC JustWorks without bonding: no identity/enc key distribution is
+    # negotiated, so neither side waits for key material after encryption.
+    phone.pairing_config_factory = lambda connection: PairingConfig(
+        sc=True, mitm=False, bonding=False,
+        delegate=PairingDelegate(
+            local_initiator_key_distribution=0,
+            local_responder_key_distribution=0),
+        identity_address_type=PairingConfig.AddressType.PUBLIC)
     await phone.power_on()
     emit('ready', port=PORT, bumble='0.0.231')
 

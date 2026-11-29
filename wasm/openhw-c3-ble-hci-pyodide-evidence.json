@@ -1,14 +1,14 @@
 {
   "chip": "c3",
   "page": "wasm/openhw-probe/ble-hci-pyodide-page.html",
-  "relay": "ws://127.0.0.1:33781 (binary echo, one H4 packet per frame)",
+  "relay": "ws://127.0.0.1:34759 (binary echo, one H4 packet per frame)",
   "pyodide": {
     "version": "0.27.7",
     "python": "3.12.7"
   },
   "wasm": "wasm/esp32sim-bridge.wasm",
   "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
-  "echoes": 9,
+  "echoes": 8,
   "txCount": 6,
   "rxCount": 6,
   "firstTx": "01030c00",
@@ -66,9 +66,9 @@
       "bleHciRx": 0
     }
   ],
-  "serialTail": "403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\nE (379) NimBLE: Received status 0 \r\n\r\nE (379) NimBLE: Received status 0 \r\n\r\n",
+  "serialTail": "403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\nE (251) NimBLE: Received status 0 \r\n\r\nE (251) NimBLE: Received status 0 \r\n\r\n",
   "pageErrors": [],
-  "wallMs": 3398,
+  "wallMs": 3914,
   "checks": {
     "pyodideLoaded": true,
     "websocketEcho": true,

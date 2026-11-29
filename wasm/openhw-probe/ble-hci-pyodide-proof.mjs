@@ -24,6 +24,7 @@ server.on('upgrade', (req, sock) => {
   const key = req.headers['sec-websocket-key'];
   const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  sock.on('error', () => {});
   sock.on('data', (frame) => {
     // Client frames are masked. Decode the payload and echo an unmasked frame.
     const len0 = frame[1] & 0x7f;

@@ -14,7 +14,7 @@
   "slices": 2709,
   "emulatedSeconds": 0.0693504,
   "insns": 11096064,
-  "wallMs": 172.11657800000003,
+  "wallMs": 216.456558,
   "stat": {
     "count": 20,
     "min": 172032,

@@ -1,0 +1,86 @@
+{
+  "chip": "c3",
+  "page": "wasm/openhw-probe/ble-hci-pyodide-bumble-page.html",
+  "relay": "ws://127.0.0.1:44609 (binary echo, one H4 packet per frame)",
+  "pyodide": {
+    "version": "0.27.7"
+  },
+  "bumble": {
+    "result": "OK bumble-controller 0.0.236"
+  },
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
+  "echoes": 8,
+  "txCount": 6,
+  "rxCount": 6,
+  "firstTx": "01030c00",
+  "firstBumbleReply": "040e0401030c00",
+  "guestCommands": [
+    "01030c00",
+    "01011000",
+    "01021000",
+    "01031000",
+    "01010c089088000200800020",
+    "01630c080000800000000000"
+  ],
+  "bumbleReplies": [
+    "040e0401030c00",
+    "040e0c0101100009000009ffff0000",
+    "040e44010210002000800300c000000000e4000000a822000000000000040000f7ffff7f00000030f0f9ff01008004002000000000000000000000000000000000000000000000",
+    "040e0c010310000000000060000080",
+    "040e0401010c00",
+    "040e0401630c00"
+  ],
+  "echoedToPage": [
+    "01030c00",
+    "01011000",
+    "01021000",
+    "01031000",
+    "01010c089088000200800020",
+    "01630c080000800000000000"
+  ],
+  "replies": [
+    {
+      "ble": 0
+    },
+    {
+      "bleForward": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    },
+    {
+      "bleHciRx": 0
+    }
+  ],
+  "serialTail": "0,len:0x110c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nload:0x403cbf10,len:0xb54\r\nload:0x403ce710,len:0x2f8c\r\nentry 0x403cbf10\r\nentry 0x403cbf10\r\nStarting BLE work!\r\n",
+  "pageErrors": [],
+  "wallMs": 6913,
+  "checks": {
+    "pyodideLoaded": true,
+    "bumbleLoaded": true,
+    "websocketEcho": true,
+    "guestHciToPage": true,
+    "pageHciToGuest": true,
+    "virtualBleEnabled": true,
+    "forwardingEnabled": true,
+    "rxAccepted": true,
+    "firstRoundTrip": true,
+    "bumbleAnsweredCommands": true,
+    "noPageErrors": true
+  },
+  "allGreen": true,
+  "note": "one browser-page H4 round trip: WASM guest -> worker -> page WebSocket -> Pyodide Python HCI client -> worker rx_push"
+}

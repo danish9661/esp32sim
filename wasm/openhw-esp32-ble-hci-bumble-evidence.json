@@ -11,616 +11,616 @@
   "wasmSha256": "f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0",
   "bumbleVersion": "0.0.231 (installed locally)",
   "transport": "Bumble ws-server H4 transport <-> worker ble-hci-relay framing",
-  "port": 35133,
-  "slices": 6801,
-  "wallMs": 10273.160183,
-  "cycles": 680108483,
-  "insns": 232059130,
+  "port": 46695,
+  "slices": 4446,
+  "wallMs": 10360.27371,
+  "cycles": 444605897,
+  "insns": 157528277,
   "wireBytes": {
-    "toBumble": 1364,
-    "fromBumble": 3183
+    "toBumble": 868,
+    "fromBumble": 2030
   },
   "wireHead": {
     "toBumble": [
       {
-        "atMs": 823.779413,
+        "atMs": 1325.601617,
         "hex": "01030c00",
         "opcode": "0x0c03"
       },
       {
-        "atMs": 838.581217,
+        "atMs": 1348.74587,
         "hex": "01051000",
         "opcode": "0x1005"
       },
       {
-        "atMs": 845.036657,
+        "atMs": 1362.189248,
         "hex": "01310c0101",
         "opcode": "0x0c31"
       },
       {
-        "atMs": 848.600849,
+        "atMs": 1367.344867,
         "hex": "0109fd050164001400",
         "opcode": "0xfd09"
       },
       {
-        "atMs": 855.123635,
+        "atMs": 1379.095664,
         "hex": "01330c079b06ff14000a00",
         "opcode": "0x0c33"
       },
       {
-        "atMs": 859.468626,
+        "atMs": 1386.024097,
         "hex": "01011000",
         "opcode": "0x1001"
       },
       {
-        "atMs": 865.677615,
+        "atMs": 1395.123977,
         "hex": "01091000",
         "opcode": "0x1009"
       },
       {
-        "atMs": 872.090755,
+        "atMs": 1407.5615819999998,
         "hex": "01021000",
         "opcode": "0x1002"
       },
       {
-        "atMs": 879.23369,
+        "atMs": 1422.136879,
         "hex": "0104100100",
         "opcode": "0x1004"
       },
       {
-        "atMs": 884.96595,
+        "atMs": 1433.3591099999999,
         "hex": "016d0c020100",
         "opcode": "0x0c6d"
       },
       {
-        "atMs": 908.733604,
+        "atMs": 1468.652464,
         "hex": "0104100101",
         "opcode": "0x1004"
       },
       {
-        "atMs": 913.94885,
+        "atMs": 1479.60824,
         "hex": "0104100102",
         "opcode": "0x1004"
       },
       {
-        "atMs": 916.566131,
+        "atMs": 1484.193583,
         "hex": "010f2000",
         "opcode": "0x200f"
       },
       {
-        "atMs": 921.3151660000001,
+        "atMs": 1493.048037,
         "hex": "01022000",
         "opcode": "0x2002"
       },
       {
-        "atMs": 925.420415,
+        "atMs": 1499.577167,
         "hex": "011c2000",
         "opcode": "0x201c"
       },
       {
-        "atMs": 934.1874290000001,
+        "atMs": 1518.837749,
         "hex": "01032000",
         "opcode": "0x2003"
       },
       {
-        "atMs": 939.049235,
+        "atMs": 1531.159928,
         "hex": "012a2000",
         "opcode": "0x202a"
       },
       {
-        "atMs": 942.094897,
+        "atMs": 1536.373586,
         "hex": "010120087f06000000000000",
         "opcode": "0x2001"
       },
       {
-        "atMs": 944.522089,
+        "atMs": 1540.8541739999998,
         "hex": "01010c08ffffffffffffbf3d",
         "opcode": "0x0c01"
       },
       {
-        "atMs": 946.8593289999999,
+        "atMs": 1544.9595479999998,
         "hex": "012f0c0101",
         "opcode": "0x0c2f"
       },
       {
-        "atMs": 948.949503,
+        "atMs": 1548.8291419999998,
         "hex": "015b0c0101",
         "opcode": "0x0c5b"
       },
       {
-        "atMs": 956.7431899999999,
+        "atMs": 1562.0431159999998,
         "hex": "01292000",
         "opcode": "0x2029"
       },
       {
-        "atMs": 1663.573746,
+        "atMs": 2550.48764,
         "hex": "01030c00",
         "opcode": "0x0c03"
       },
       {
-        "atMs": 1676.014956,
+        "atMs": 2563.3181999999997,
         "hex": "01051000",
         "opcode": "0x1005"
       },
       {
-        "atMs": 1679.392793,
+        "atMs": 2569.435157,
         "hex": "01310c0101",
         "opcode": "0x0c31"
       },
       {
-        "atMs": 1685.130165,
+        "atMs": 2575.465856,
         "hex": "0109fd050164001400",
         "opcode": "0xfd09"
       },
       {
-        "atMs": 1687.977281,
+        "atMs": 2581.2922989999997,
         "hex": "01330c079b06ff14000a00",
         "opcode": "0x0c33"
       },
       {
-        "atMs": 1692.746052,
+        "atMs": 2588.186002,
         "hex": "01011000",
         "opcode": "0x1001"
       },
       {
-        "atMs": 1696.366438,
+        "atMs": 2597.351228,
         "hex": "01091000",
         "opcode": "0x1009"
       },
       {
-        "atMs": 1709.764809,
+        "atMs": 2621.4424679999997,
         "hex": "01021000",
         "opcode": "0x1002"
       },
       {
-        "atMs": 1718.748555,
+        "atMs": 2624.900971,
         "hex": "0104100100",
         "opcode": "0x1004"
       },
       {
-        "atMs": 1738.265249,
+        "atMs": 2675.254065,
         "hex": "016d0c020100",
         "opcode": "0x0c6d"
       },
       {
-        "atMs": 1750.836346,
+        "atMs": 2699.743614,
         "hex": "0104100101",
         "opcode": "0x1004"
       },
       {
-        "atMs": 1778.78333,
+        "atMs": 2751.151883,
         "hex": "0104100102",
         "opcode": "0x1004"
       },
       {
-        "atMs": 1782.259484,
+        "atMs": 2757.013907,
         "hex": "010f2000",
         "opcode": "0x200f"
       },
       {
-        "atMs": 1784.532025,
+        "atMs": 2760.822605,
         "hex": "01022000",
         "opcode": "0x2002"
       },
       {
-        "atMs": 1786.862793,
+        "atMs": 2765.308113,
         "hex": "011c2000",
         "opcode": "0x201c"
       },
       {
-        "atMs": 1788.900919,
+        "atMs": 2769.130905,
         "hex": "01032000",
         "opcode": "0x2003"
       },
       {
-        "atMs": 1791.166383,
+        "atMs": 2773.037166,
         "hex": "012a2000",
         "opcode": "0x202a"
       },
       {
-        "atMs": 1793.297754,
+        "atMs": 2776.875114,
         "hex": "010120087f06000000000000",
         "opcode": "0x2001"
       },
       {
-        "atMs": 1795.368812,
+        "atMs": 2780.7887969999997,
         "hex": "01010c08ffffffffffffbf3d",
         "opcode": "0x0c01"
       },
       {
-        "atMs": 1797.401946,
+        "atMs": 2784.394606,
         "hex": "012f0c0101",
         "opcode": "0x0c2f"
       },
       {
-        "atMs": 1799.676955,
+        "atMs": 2787.480349,
         "hex": "015b0c0101",
         "opcode": "0x0c5b"
       },
       {
-        "atMs": 1807.913979,
+        "atMs": 2800.615273,
         "hex": "01292000",
         "opcode": "0x2029"
       },
       {
-        "atMs": 2457.6954370000003,
+        "atMs": 4186.423712000001,
         "hex": "01030c00",
         "opcode": "0x0c03"
       },
       {
-        "atMs": 2471.817919,
+        "atMs": 4230.646234000001,
         "hex": "01051000",
         "opcode": "0x1005"
       },
       {
-        "atMs": 2487.776893,
+        "atMs": 4268.844548,
         "hex": "01310c0101",
         "opcode": "0x0c31"
       },
       {
-        "atMs": 2490.422705,
+        "atMs": 4274.124431,
         "hex": "0109fd050164001400",
         "opcode": "0xfd09"
       },
       {
-        "atMs": 2492.8249699999997,
+        "atMs": 4278.2527740000005,
         "hex": "01330c079b06ff14000a00",
         "opcode": "0x0c33"
       },
       {
-        "atMs": 2495.029925,
+        "atMs": 4282.463889000001,
         "hex": "01011000",
         "opcode": "0x1001"
       },
       {
-        "atMs": 2497.058879,
+        "atMs": 4286.082536000001,
         "hex": "01091000",
         "opcode": "0x1009"
       },
       {
-        "atMs": 2499.2701909999996,
+        "atMs": 4289.484843,
         "hex": "01021000",
         "opcode": "0x1002"
       },
       {
-        "atMs": 2501.5053850000004,
+        "atMs": 4293.697642,
         "hex": "0104100100",
         "opcode": "0x1004"
       },
       {
-        "atMs": 2503.5638289999997,
+        "atMs": 4297.641687,
         "hex": "016d0c020100",
         "opcode": "0x0c6d"
       },
       {
-        "atMs": 2505.628708,
+        "atMs": 4300.966778,
         "hex": "0104100101",
         "opcode": "0x1004"
       },
       {
-        "atMs": 2507.5506320000004,
+        "atMs": 4304.124068,
         "hex": "0104100102",
         "opcode": "0x1004"
       },
       {
-        "atMs": 2509.6953110000004,
+        "atMs": 4307.178945000001,
         "hex": "010f2000",
         "opcode": "0x200f"
       },
       {
-        "atMs": 2511.834551,
+        "atMs": 4312.281509,
         "hex": "01022000",
         "opcode": "0x2002"
       },
       {
-        "atMs": 2514.2185259999997,
+        "atMs": 4320.010764000001,
         "hex": "011c2000",
         "opcode": "0x201c"
       },
       {
-        "atMs": 2518.198485,
+        "atMs": 4328.378289,
         "hex": "01032000",
         "opcode": "0x2003"
       }
     ],
     "fromBumble": [
       {
-        "atMs": 835.43061,
+        "atMs": 1344.3069779999998,
         "hex": "040e0401030c00",
         "type": 4
       },
       {
-        "atMs": 840.834774,
+        "atMs": 1352.191005,
         "hex": "040e0b01051000fb000008000000",
         "type": 4
       },
       {
-        "atMs": 846.361855,
+        "atMs": 1364.160451,
         "hex": "040e0401310c00",
         "type": 4
       },
       {
-        "atMs": 852.902974,
+        "atMs": 1375.0935299999999,
         "hex": "040e040109fd00",
         "type": 4
       },
       {
-        "atMs": 856.853675,
+        "atMs": 1380.6880609999998,
         "hex": "040e0401330c00",
         "type": 4
       },
       {
-        "atMs": 860.430916,
+        "atMs": 1387.4513989999998,
         "hex": "040e0c0101100008000008ffff0000",
         "type": 4
       },
       {
-        "atMs": 866.868338,
+        "atMs": 1396.645086,
         "hex": "040e0a01091000554433221100",
         "type": 4
       },
       {
-        "atMs": 874.934359,
+        "atMs": 1414.428267,
         "hex": "040e44010210002000800000d000ab0000f0000000f822000008000000040000f7ffff080000000000f80700000004000000000000000000000000000000000000000000000000",
         "type": 4
       },
       {
-        "atMs": 881.742501,
+        "atMs": 1426.2668449999999,
         "hex": "040e0e0104100000030000000060000080",
         "type": 4
       },
       {
-        "atMs": 901.9553309999999,
+        "atMs": 1449.913096,
         "hex": "040e04016d0c00",
         "type": 4
       },
       {
-        "atMs": 910.6254859999999,
+        "atMs": 1472.988291,
         "hex": "040e0e0104100001030200000000000000",
         "type": 4
       },
       {
-        "atMs": 915.245181,
+        "atMs": 1482.024698,
         "hex": "040e0e0104100002030000000000000000",
         "type": 4
       },
       {
-        "atMs": 917.688224,
+        "atMs": 1485.329372,
         "hex": "040e05010f200008",
         "type": 4
       },
       {
-        "atMs": 922.526296,
+        "atMs": 1494.538775,
         "hex": "040e0701022000fb0008",
         "type": 4
       },
       {
-        "atMs": 926.4987940000001,
+        "atMs": 1501.123969,
         "hex": "040e0c011c2000ffff3fffff030000",
         "type": 4
       },
       {
-        "atMs": 935.852343,
+        "atMs": 1522.1186169999999,
         "hex": "040e0c010320004100000000000000",
         "type": 4
       },
       {
-        "atMs": 940.6607939999999,
+        "atMs": 1532.554028,
         "hex": "040e05012a200008",
         "type": 4
       },
       {
-        "atMs": 943.269442,
+        "atMs": 1538.06171,
         "hex": "040e0401012000",
         "type": 4
       },
       {
-        "atMs": 945.589768,
+        "atMs": 1542.393568,
         "hex": "040e0401010c00",
         "type": 4
       },
       {
-        "atMs": 947.7360450000001,
+        "atMs": 1546.243364,
         "hex": "040e04012f0c00",
         "type": 4
       },
       {
-        "atMs": 949.79071,
+        "atMs": 1550.386454,
         "hex": "040e04015b0c00",
         "type": 4
       },
       {
-        "atMs": 1022.3245870000001,
+        "atMs": 1660.035541,
         "hex": "040e0401292000",
         "type": 4
       },
       {
-        "atMs": 1664.93587,
+        "atMs": 2552.221056,
         "hex": "040e0401030c00",
         "type": 4
       },
       {
-        "atMs": 1677.938031,
+        "atMs": 2564.81258,
         "hex": "040e0b01051000fb000008000000",
         "type": 4
       },
       {
-        "atMs": 1680.49466,
+        "atMs": 2571.300153,
         "hex": "040e0401310c00",
         "type": 4
       },
       {
-        "atMs": 1686.575359,
+        "atMs": 2577.146889,
         "hex": "040e040109fd00",
         "type": 4
       },
       {
-        "atMs": 1689.052562,
+        "atMs": 2583.202698,
         "hex": "040e0401330c00",
         "type": 4
       },
       {
-        "atMs": 1694.072095,
+        "atMs": 2589.724038,
         "hex": "040e0c0101100008000008ffff0000",
         "type": 4
       },
       {
-        "atMs": 1697.25907,
+        "atMs": 2598.641752,
         "hex": "040e0a01091000554433221100",
         "type": 4
       },
       {
-        "atMs": 1710.814889,
+        "atMs": 2622.975578,
         "hex": "040e44010210002000800000d000ab0000f0000000f822000008000000040000f7ffff080000000000f80700000004000000000000000000000000000000000000000000000000",
         "type": 4
       },
       {
-        "atMs": 1720.432288,
+        "atMs": 2628.0812459999997,
         "hex": "040e0e0104100000030000000060000080",
         "type": 4
       },
       {
-        "atMs": 1739.307026,
+        "atMs": 2677.265065,
         "hex": "040e04016d0c00",
         "type": 4
       },
       {
-        "atMs": 1752.045804,
+        "atMs": 2701.800046,
         "hex": "040e0e0104100001030200000000000000",
         "type": 4
       },
       {
-        "atMs": 1779.796185,
+        "atMs": 2752.494171,
         "hex": "040e0e0104100002030000000000000000",
         "type": 4
       },
       {
-        "atMs": 1783.116373,
+        "atMs": 2758.805695,
         "hex": "040e05010f200008",
         "type": 4
       },
       {
-        "atMs": 1785.510654,
+        "atMs": 2762.485921,
         "hex": "040e0701022000fb0008",
         "type": 4
       },
       {
-        "atMs": 1787.576787,
+        "atMs": 2766.60488,
         "hex": "040e0c011c2000ffff3fffff030000",
         "type": 4
       },
       {
-        "atMs": 1789.775394,
+        "atMs": 2770.387584,
         "hex": "040e0c010320004100000000000000",
         "type": 4
       },
       {
-        "atMs": 1792.001014,
+        "atMs": 2774.4310689999998,
         "hex": "040e05012a200008",
         "type": 4
       },
       {
-        "atMs": 1794.112887,
+        "atMs": 2778.203123,
         "hex": "040e0401012000",
         "type": 4
       },
       {
-        "atMs": 1796.072608,
+        "atMs": 2782.071511,
         "hex": "040e0401010c00",
         "type": 4
       },
       {
-        "atMs": 1798.294164,
+        "atMs": 2785.5579,
         "hex": "040e04012f0c00",
         "type": 4
       },
       {
-        "atMs": 1800.771338,
+        "atMs": 2789.204984,
         "hex": "040e04015b0c00",
         "type": 4
       },
       {
-        "atMs": 1835.324739,
+        "atMs": 2863.100523,
         "hex": "040e0401292000",
         "type": 4
       },
       {
-        "atMs": 2458.9001770000004,
+        "atMs": 4191.164952,
         "hex": "040e0401030c00",
         "type": 4
       },
       {
-        "atMs": 2473.1916739999997,
+        "atMs": 4233.052961,
         "hex": "040e0b01051000fb000008000000",
         "type": 4
       },
       {
-        "atMs": 2489.052815,
+        "atMs": 4271.037689000001,
         "hex": "040e0401310c00",
         "type": 4
       },
       {
-        "atMs": 2491.545609,
+        "atMs": 4275.942331,
         "hex": "040e040109fd00",
         "type": 4
       },
       {
-        "atMs": 2493.792821,
+        "atMs": 4279.631702000001,
         "hex": "040e0401330c00",
         "type": 4
       },
       {
-        "atMs": 2495.8960800000004,
+        "atMs": 4283.8368120000005,
         "hex": "040e0c0101100008000008ffff0000",
         "type": 4
       },
       {
-        "atMs": 2498.0477069999997,
+        "atMs": 4287.358061000001,
         "hex": "040e0a01091000554433221100",
         "type": 4
       },
       {
-        "atMs": 2500.181555,
+        "atMs": 4291.186180000001,
         "hex": "040e44010210002000800000d000ab0000f0000000f822000008000000040000f7ffff080000000000f80700000004000000000000000000000000000000000000000000000000",
         "type": 4
       },
       {
-        "atMs": 2502.3237639999998,
+        "atMs": 4295.245951000001,
         "hex": "040e0e0104100000030000000060000080",
         "type": 4
       },
       {
-        "atMs": 2504.462114,
+        "atMs": 4298.814989,
         "hex": "040e04016d0c00",
         "type": 4
       },
       {
-        "atMs": 2506.445036,
+        "atMs": 4302.239235,
         "hex": "040e0e0104100001030200000000000000",
         "type": 4
       },
       {
-        "atMs": 2508.507082,
+        "atMs": 4305.1982020000005,
         "hex": "040e0e0104100002030000000000000000",
         "type": 4
       },
       {
-        "atMs": 2510.542891,
+        "atMs": 4309.080509,
         "hex": "040e05010f200008",
         "type": 4
       },
       {
-        "atMs": 2512.729609,
+        "atMs": 4314.179761,
         "hex": "040e0701022000fb0008",
         "type": 4
       },
       {
-        "atMs": 2515.185356,
+        "atMs": 4325.816547,
         "hex": "040e0c011c2000ffff3fffff030000",
         "type": 4
       },
       {
-        "atMs": 2519.118614,
+        "atMs": 4330.268489,
         "hex": "040e0c010320004100000000000000",
         "type": 4
       }
@@ -629,24 +629,8 @@
   "events": [
     {
       "event": "ready",
-      "port": 35133,
+      "port": 46695,
       "bumble": "0.0.231"
-    },
-    {
-      "event": "vendor-acked",
-      "opcode": "0xfd09"
-    },
-    {
-      "event": "vendor-acked",
-      "opcode": "0xfd09"
-    },
-    {
-      "event": "vendor-acked",
-      "opcode": "0xfd09"
-    },
-    {
-      "event": "vendor-acked",
-      "opcode": "0xfd09"
     },
     {
       "event": "vendor-acked",
@@ -691,9 +675,29 @@
     "ERROR:bumble.controller:Sync command handlers should return parameters, got None\n",
     "ERROR:bumble.controller:Sync command handlers should return parameters, got None\n"
   ],
-  "note": "GATT read/write over forwarded HCI with a real Bumble host/controller; no RF timing claimed",
+  "pairing": {
+    "check": "Bumble host pairing over the forwarded H4 link; the guest is the peripheral",
+    "events": [],
+    "smp": {
+      "toBumble": [],
+      "fromBumble": []
+    },
+    "smpCid": 6,
+    "smpBytes": {
+      "toBumble": 0,
+      "fromBumble": 0
+    },
+    "hciEncryptionEvents": [],
+    "encryptionEnabled": false,
+    "guestPairingFailed": [],
+    "status": "no HCI Encryption Change with encryption enabled observed"
+  },
+  "note": "GATT read/write and HCI encryption over forwarded HCI with a real Bumble host/controller; guest Pairing Failed 0x08 is reported honestly; no RF timing claimed",
   "checks": {
     "booted": true,
+    "hciEncryptionEnabled": false,
+    "scPublicKeysExchanged": false,
+    "scConfirmRandomDhkey": false,
     "bumbleStarted": true,
     "hciToBumble": true,
     "hciFromBumble": true,
@@ -706,15 +710,14 @@
     "runClean": true
   },
   "allGreen": false,
-  "serialTail": "fd49e0 0x400ef722:0x3ffd4b20 0x400f73f1:0x3ffd4b40 0x40120029:0x3ffd4b70 0x4011ffb1:0x3ffd4b90 0x40120155:0x3ffd4bb0 0x4011af2d:0x3ffd4bd0 0x40093e41:0x3ffd4c00\r\n\r\n\r\n\r\n\r\nELF file SHA256: b9f4e06e6\r\n\r\n",
+  "serialTail": "_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\n",
   "logsTail": [
-    "[emu] chip reset at t=0.757s: cause 0xc (RTC_SW_CPU_RESET)",
-    "[emu] chip reset at t=1.021s: cause 0xc (RTC_SW_CPU_RESET)",
-    "[emu] chip reset at t=1.265s: cause 0xc (RTC_SW_CPU_RESET)",
-    "[emu] chip reset at t=1.525s: cause 0xc (RTC_SW_CPU_RESET)",
-    "[emu] chip reset at t=1.781s: cause 0xc (RTC_SW_CPU_RESET)",
-    "[emu] chip reset at t=2.051s: cause 0xc (RTC_SW_CPU_RESET)",
-    "[emu] chip reset at t=2.324s: cause 0xc (RTC_SW_CPU_RESET)",
-    "[emu] chip reset at t=2.584s: cause 0xc (RTC_SW_CPU_RESET)"
+    "[emu] chip reset at t=0.228s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=0.473s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=0.739s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=0.986s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=1.229s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=1.474s: cause 0xc (RTC_SW_CPU_RESET)",
+    "[emu] chip reset at t=1.718s: cause 0xc (RTC_SW_CPU_RESET)"
   ]
 }

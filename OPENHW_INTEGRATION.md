@@ -865,3 +865,25 @@ WASM hash still apply. Re-ran on the unchanged artifact: Bumble proofs
 C3/S3/C6 all green (including the encrypted GATT and SMP byte capture),
 Pyodide browser proof green, and the pre-existing boot/BLE/WiFi/component/HCI
 proofs remain green. No push was made.
+
+## 16. Gap-closure loop, round 3 (same branch `md`, no push)
+
+Date 2026-11-29. No Rust/WASM source changed: the artifact is still
+`f3440da353bd75b3468804d1801bd46804cc038a6b0ab273a14d002f57db65c0`.
+Only probe harnesses, evidence and this document changed.
+
+| Item | Status | Evidence / precise blocker |
+| --- | --- | --- |
+| Guest SMP `0508` / full SC completion | **Partially closed** | Bumble's SC crypto succeeds on both sides (Pairing Confirm and DHKey Check `expected == got` in Bumble's debug log) and the guest receives HCI Encryption Change `04080400010001`. With `PairingConfig(sc=True, mitm=False, bonding=False)` and a delegate whose initiator/responder key distributions are both 0, Bumble logs `pairing complete` and emits `{"event":"pairing-complete","encryption":"1"}`; the GATT read/write after it succeeds. The guest nevertheless still sends SMP Pairing Failed `0508` (UNSPECIFIED_REASON) **after** encryption, so mutual completion is not achieved. Injecting `LE Long Term Key Request` and acking the guest's LTK reply made NimBLE log `Received status 0` and reset, so that experiment was reverted rather than left in the proof. Honest status: encrypted link + Bumble-side complete, guest-side failure bytes preserved in evidence. |
+| Pyodide + Bumble | **Closed** | `ble-hci-pyodide-bumble-page.html` + `ble-hci-pyodide-bumble-proof.mjs` install Bumble **0.0.236** with `micropip` inside Pyodide 0.27.7 in headless Chromium, instantiate a real `bumble.controller.Controller`, and feed it the WASM guest's H4 across the worker + WebSocket echo relay. Six guest commands were parsed and answered by Bumble; first `01030c00` → `040e0401030c00`, plus version/features/command-mask replies. `{"ok":true,...,"bumble":{"result":"OK bumble-controller 0.0.236"},"echoes":8,"tx":6,"rx":6,"pageErrors":[]}` (`wasm/openhw-c3-ble-hci-pyodide-bumble-evidence.json`). A small synchronous sink adapter was needed because Bumble normally dispatches events on an asyncio loop; no HCI bytes were synthesized by the adapter. |
+| Classic ESP32 under Bumble | **Blocked (guest stack, not Bumble framing)** | The earlier `Guru Meditation` crash no longer reproduces, but the guest never advertises. A direct-WASM run with the minimal responder shows the same stop after exactly 26 commands, ending `0x2008` (LE Set Advertising Data) and `0x2009` (LE Set Scan Response Data), with **no** LE Set Advertising Enable (`0x200a`) ever sent. Adding the built-in controller's full 249-byte `Read Local Name` response did not change it. Under Bumble the classic run likewise reports `no advertisement from guest`. Bluedroid needs controller state this forwarding path does not provide; no fake event is injected. |
+| Linux `hciN` | **Blocked (unchanged, now with credentials evidence)** | `sudo -n id` returns "a password is required"; `CapEff` is `0x0000000000000000`. Raw `AF_BLUETOOTH` sockets open/bind/send but `recv` times out and `HCI_FILTER` returns EINVAL; BlueZ owns the powered `hci0`. No `cap_net_admin` and no dedicated adapter, so a real `--ble-hci hciN` backend cannot be proven here. Browser/WASM has no kernel-socket API at all. |
+| BR/EDR / RF physics | **Blocked (architectural, unchanged)** | H4 forwarding carries opaque bytes only; no link manager, SCO, inquiry/SDP, PHY, path-loss or interference model exists. `esp-soc/src/ble/vhci.rs:270` records the LE-only controller in mode 2. No registration or timing was faked. |
+
+### Round-3 checks
+
+No Rust changes. `cargo check -p esp32sim-wasm`, `cargo test -p esp-soc --lib
+-- ble::` (19 pass) and Clippy `--no-deps -D warnings` on touched packages
+remain green from §15. Re-ran on the unchanged WASM: Bumble C3/S3/C6 green
+(with pairing-complete, encryption and GATT), both Pyodide proofs green, and
+boot/BLE/WiFi/components/24-round-trip/ACL/TCP/latency proofs green. No push.
