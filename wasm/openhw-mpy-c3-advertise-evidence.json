@@ -3,8 +3,8 @@
   "script": "advertise",
   "board": "esp32c3",
   "nearby": null,
-  "wasm": "../../../../../../tmp/esp32sim-committed.wasm",
-  "wasmSha256": "c4a02c870cfab4e37686cd42989d10d249c532911f52405bdf4a9604a0043a67",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "b5cddd6466d273edde3ad1bde8be58e59d6e1de233ea1b06b95f00ac456a1115",
   "firmware": {
     "rom": "19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c",
     "image": "bf72ed9eb88ad3a8f49d02c3d371f9ea34c90a8a303aeb9e324d8efd4a2a655a",
