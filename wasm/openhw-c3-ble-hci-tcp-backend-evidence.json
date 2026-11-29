@@ -1,7 +1,7 @@
 {
   "chip": "c3",
   "backend": "wasm/openhw-probe/ble-hci-tcp-backend.mjs --ble-hci tcp:PORT equivalent",
-  "port": 38339,
+  "port": 44661,
   "wasm": "wasm/esp32sim-bridge.wasm",
   "wasmSha256": "c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854",
   "rounds": 24,

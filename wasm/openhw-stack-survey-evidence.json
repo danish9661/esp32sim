@@ -1,0 +1,42 @@
+{
+  "surveyed": [
+    {
+      "stack": "Google Bumble 0.0.231 (native) and 0.0.236 (Pyodide/micropip)",
+      "result": "already proven real H4 controller + GATT on C3/S3/C6; Pyodide controller proven in browser",
+      "evidence": "wasm/openhw-{c3,s3,c6}-ble-hci-bumble-evidence.json, wasm/openhw-c3-ble-hci-pyodide-bumble-evidence.json"
+    },
+    {
+      "stack": "BSController (XiaoMi/bsworld, pip bsc ontroller 0.1.4)",
+      "attempt": "python3 -m pip install --target /tmp/bscontroller-probe bscontroller; PYTHONPATH=/tmp/bscontroller-probe python3 -m bscontroller serve --hci-socket /tmp/bs-probe.sock",
+      "install": "success (bscontroller 0.1.4, cryptography 50.0.2)",
+      "error": "bscontroller: set BSIM_OUT_PATH or pass --bsim-dir to select a BabbleSim build",
+      "why_not_provable_here": "BabbleSim PHY build required; 'repo' is not installed and gcc -m32 fails (missing crt1.o, crti.o, /lib/libgcc_s.so.1). bsc ontroller has no H4-only mode: Controller always connects through radio/babblesim.py.",
+      "source": "/tmp/bscontroller-probe/bscontroller/runtime/phy.py:33-46 passes -at=<attenuation_db> to the BabbleSim PHY process"
+    },
+    {
+      "stack": "Zephyr nrf52_bsim / native_sim virtual controller",
+      "attempt": "west/zephyr/babblesim availability check",
+      "error": "west, zephyr and babblesim modules not present; requires a 32-bit BabbleSim build (same missing toolchain)",
+      "source": "https://docs.zephyrproject.org/latest/boards/native/nrf_bsim/doc/nrf52_bsim.html"
+    },
+    {
+      "stack": "BlueZ btvirt / vhci / hciN",
+      "attempt": "command -v btvirt; raw AF_BLUETOOTH socket probe",
+      "error": "no btvirt binary; sudo -n requires a password; CapEff 0x0; raw HCI command gets no event; HCI_FILTER EINVAL",
+      "equivalent": "wasm/openhw-probe/ble-hci-tcp-backend.mjs (--ble-hci tcp:PORT equivalent), proven 24 H4 round trips on four chips"
+    },
+    {
+      "stack": "Bumble Classic peer (Espressif tools/bumble_classic_peer.py)",
+      "result": "Bumble has a BR/EDR controller mode, but it needs OGF 2/3/0x3F command shims, faked SSP pairing events, eSCO feature overrides and a Bluedroid guest controller (S31 BTDM)",
+      "blocker": "this tree has no S31 Bluedroid VHCI hook and classic ESP32 is LE-only; no guest can consume BR/EDR HCI",
+      "source": "https://github.com/espressif/esp-emulator/blob/main/tools/bumble_classic_peer.py"
+    }
+  ],
+  "source_facts": {
+    "s31": "esp32s31/src/soc.rs impl Soc for S31 has no function_hooks/function_hook and no enable_ble; esp32s31/src/bus.rs has no ble field or VHCI intercept; s31-wifi app.elf contains no esp_vhci_host_send_packet/esp_bt_controller_init/ble_transport_to_ll strings",
+    "p4c6": "MachineApi for CoSim routes bus() to the P4 bus and exposes only C6 WiFi; esp32p4/src/coproc.rs has no hci/vhci strings",
+    "classic_esp32": "esp32/src/ble.rs and vhci.rs model LE only; vhci.rs:270 logs the virtual controller is LE-only in mode 2",
+    "rf": "BSController delegates path loss to the external BabbleSim PHY via -at=; its radio/babblesim.py only converts PHY RSSI Q16 to dBm. No spectrum/fading/timing model is available in-process."
+  },
+  "conclusion": "Bumble is the only independent H4 stack proven end-to-end here; BSController/Zephyr need a BabbleSim build unavailable in this environment, and BlueZ needs CAP_NET_ADMIN. No BlueZ/BabbleSim/BR-EDR/RF parity claim."
+}

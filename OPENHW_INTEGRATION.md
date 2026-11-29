@@ -931,3 +931,21 @@ historical. Node exports confirmed by `WebAssembly.Module.exports`.
 packages pass. Re-ran green on the rebuilt WASM: boot/BLE/WiFi/components (C3),
 24-round-trip HCI, ACL, TCP, latency, Bumble C3, both Pyodide proofs, TCP
 backend (4 chips), chip limits, RSSI model, and the new classic proof. No push.
+
+## 19. Stack survey and architectural blockers (same branch `md`, no push)
+
+Date 2026-11-29. No Rust/WASM source changed in this round.
+`wasm/openhw-stack-survey-evidence.json` records the commands, errors and
+source references.
+
+| Item | Status | Evidence |
+| --- | --- | --- |
+| Second independent H4 stack | **Blocked (real attempts made)** | Bumble remains the only stack proven end-to-end (C3/S3/C6 native, plus Bumble 0.0.236 under Pyodide). `bscontroller` 0.1.4 was installed and launched, but returns `bscontroller: set BSIM_OUT_PATH or pass --bsim-dir to select a BabbleSim build`; BabbleSim itself cannot be built here (`repo` missing; `gcc -m32` fails with missing `crt1.o`/`crti.o`/`libgcc_s.so.1`). Its `Controller` has no H4-only mode — every controller goes through `radio/babblesim.py`. Zephyr `nrf52_bsim`/`native_sim` is likewise absent and needs the same 32-bit PHY build. BlueZ `btvirt` is not installed and kernel HCI needs CAP_NET_ADMIN. The supported software equivalent remains the proven TCP H4 backend. |
+| S31 VHCI | **Blocked (source-level)** | `esp32s31/src/soc.rs::impl Soc for S31` has no `function_hooks`/`function_hook` and no `enable_ble`; `esp32s31/src/bus.rs` has no `ble` field or VHCI intercept; the pinned S31 firmware ELF contains no `esp_vhci_host_send_packet`, `esp_bt_controller_init` or `ble_transport_to_ll` symbol strings. There is nothing analogous to C3's `enable_ble` to extend, so no additive hook was fabricated. |
+| P4 / C6 HCI-over-SDIO | **Blocked (source-level)** | `MachineApi for CoSim` routes `bus()` to the P4 bus and exposes only the C6's WiFi (`attach_wifi`, `add_wifi_ap`, `attach_nat`, `net_monitor`); `esp32p4/src/coproc.rs` models SDIO boot, flash, EN and faults and contains no `hci`/`vhci` pipe to attach to. ESP-Hosted HCI-over-SDIO is not implemented in this tree. |
+| BR/EDR | **Blocked (no consumer)** | Bumble does have a BR/EDR controller mode (`tools/bumble_classic_peer.py`), but it needs OGF 2/3/0x3F command shims, faked SSP pairing events, eSCO feature overrides and a Bluedroid BTDM guest controller. This tree's classic ESP32 is LE-only (`esp-soc/src/ble/vhci.rs:270`: mode 2 logs "virtual controller is LE-only") and S31 Bluedroid VHCI is absent (above). No BR/EDR controller was registered. |
+| RF physics | **Blocked beyond a value model** | BSController delegates path loss to an external BabbleSim PHY via `-at=<attenuation_db>`; its `radio/babblesim.py` only converts PHY RSSI from Q16 to dBm. Without a PHY build there is no reusable in-process spectrum/fading/timing model. Our RSSI helper remains a deterministic H4 field value only (§17). |
+
+No proofs were re-run for this research-only round; the committed build is still
+`c1f09b1ef1443b339a8bd2dca8fb60bc67439c5935262f1c7f63f82c887db854` from §18.
+No push.
