@@ -1,0 +1,15 @@
+{
+ "board": "esp32c3",
+ "flash_mb": 4,
+ "psram_mb": 0,
+ "files": {
+  "rom": "esp32c3_rev3_rom.elf"
+ },
+ "flash_at": {
+  "0x0": "ESP32_GENERIC_C3-20260824-v1.29.0.bin",
+  "0x200000": "public/mpy-ble-vfs.bin"
+ },
+ "expect": "MPY-BLE-BOOT",
+ "seconds": 12,
+ "_note": "Stock MicroPython v1.29.0 ESP32_GENERIC_C3 (MIT; fetched by tools/fetch-micropython-boards.sh, SHA-256 pinned) booted by the RISC-V mask ROM from the combined image at 0x0, with a LittleFS image built by examples/micropython-ble/build-vfs.sh in the auto-created vfs partition at 0x200000. main.py imports bluetooth and exercises BLE.active."
+}
