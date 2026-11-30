@@ -1286,12 +1286,9 @@ central for S3, C3 and C6. Each board prints `Starting BLE work!` /
 Bumble reports `advertisement`, `connected`, LE Secure Connections
 (`ltk-request-sent`, `ltk-reply-acked`, `deferred-encryption-change`,
 `pairing-complete`), then GATT read `48656c6c6f20576f726c642073617973204e65696c`,
-write `4f4857`, read-back `4f4857` and `gatt-complete`. S3/C3 were green in
-one serial run; C6 was green in an isolated rerun after replacing the tiny
-symbol ELF with the matching full `esp32sc-c6-hci-ble-app.elf` (SHA-256
+write `4f4857`, read-back `4f4857` and `gatt-complete`. The final spec run is **3/3 green in one serial pass**; C6 needed the matching full `esp32sc-c6-hci-ble-app.elf` (SHA-256
 `f60ae28dc9cb03f02c94a5fc61c9285f9113890cd472672c5ebe50e05a1eb3de`); with
-the tiny C6 ELF the guest crashed after the first H4 exchange, so the final
-spec uses the full ELF for C6. No fake H4 bytes: every packet crossed the
+the tiny C6 ELF the guest crashed after the first H4 exchange. No fake H4 bytes: every packet crossed the
 `esp32sim_ble_hci_*` ABI. The three merged flash images originally placed the
 bootloader at 0x1000 and booted to `invalid header: 0xffffffff`; they were
 rebuilt with the bootloader at **0x0**, matching `Soc::BOOTLOADER_OFFSET`, and
