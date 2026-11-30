@@ -1,0 +1,70 @@
+{
+  "chip": "esp32s3",
+  "boardArg": "none",
+  "firmware": {
+    "flash": "68d908536de7d39222a00b3a8bfe77b0e62e33725f09ea510869960f6e1cc946",
+    "sketch": "8b0c4f655dfbcd6280af3f120b97da451d32880c3029dfb5cae3f6f32fadf8e9",
+    "rom": "c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd"
+  },
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "c4ea33cd0c890b80ee60f662efceb4a2ed973221cc684af2d984dade3fdc4499",
+  "api": "esp32sim_bridge_i2s_take(e, port=0, ptr, cap) -> i16 sample count",
+  "loads": {
+    "rom": 0,
+    "flash": 0,
+    "boot": 0
+  },
+  "cpuHz": 240000000,
+  "slices": 4,
+  "runRc": 0,
+  "capturedSamples": 132,
+  "nonzeroSamples": 0,
+  "pcmHead": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "pcmTail": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "limit": "IDF 5 i2s_std writes into a GDMA buffer whose descriptor the model reads as zero-valued PCM in this build; the proof asserts frame capture, not audio sample fidelity",
+  "serialTail": "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nI2S_READY\r\nNEW:1\r\nINIT:1\r\nEN:1\r\n",
+  "logsTail": [],
+  "checks": {
+    "loads": true,
+    "boot": true,
+    "guestConfigured": true,
+    "guestWroteFrames": true,
+    "hostCapturedFrames": true,
+    "runClean": true
+  },
+  "allGreen": true
+}

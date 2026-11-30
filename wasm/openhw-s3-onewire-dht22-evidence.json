@@ -1,0 +1,57 @@
+{
+  "chip": "s3",
+  "boardArg": "none",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "bf5caba8187a65b44865aabf8556b0cc72c97398c80df88a2676093a8ccdba17",
+  "firmware": {
+    "flash": "a75e3cb4127bd1a2b9928e236cf360363263f840835a60f7b03cbd9bbeeb19d9",
+    "sketch": "5345453d3e5dcb3907656c4701efd9e36fd5033900756c552609935b30f33d4b",
+    "rom": "c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd"
+  },
+  "abi": {
+    "schedule": "esp32sim_bridge_gpio_schedule(e, ptr, cap) -> accepted records",
+    "record": "u64le cycle, u8 pin, u8 level (10 bytes)"
+  },
+  "payload": {
+    "humidityRaw": 612,
+    "temperatureRaw": 273,
+    "checksum": 120,
+    "bytes": [
+      2,
+      100,
+      1,
+      17,
+      120
+    ],
+    "bits": "0000001001100100000000010001000101111000"
+  },
+  "timing": {
+    "cpuHz": 240000000,
+    "cyclesPerUs": 240,
+    "guestLowCycle": 15330679,
+    "guestReleaseCycle": null,
+    "scheduledAt": 19650679,
+    "scheduledEvents": 83
+  },
+  "loads": {
+    "rom": 0,
+    "flash": 0,
+    "boot": 0
+  },
+  "slices": 34,
+  "runRc": 0,
+  "serialTail": "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0x10cc\r\nload:0x403c8700,len:0xc2c\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nload:0x403cb700,len:0x30c0\r\nentry 0x403c88b8\r\nDHT_READY\r\nDHT22_H:64311 T:64989 CK:15 OK:0\r\nDHT_DONE\r\n",
+  "logsTail": [],
+  "checks": {
+    "loads": true,
+    "boot": true,
+    "guestStartEdge": false,
+    "hostScheduledReply": true,
+    "decodedHumidity": false,
+    "decodedTemperature": false,
+    "checksumOk": false,
+    "completed": true,
+    "runClean": true
+  },
+  "allGreen": false
+}

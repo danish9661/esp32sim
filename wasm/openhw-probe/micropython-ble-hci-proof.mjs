@@ -19,6 +19,8 @@ const chip = process.argv[2] || 'c3';
 const script = process.argv[3] || 'advertise';
 const CFG = {
   c3: { board: 'esp32c3', rom: 'esp32c3_rev3_rom.elf', fw: 'ESP32_GENERIC_C3-20260824-v1.29.0.bin', elf: 'ESP32_GENERIC_C3-20260824-v1.29.0.elf' },
+  s3: { board: 'none', rom: 'esp32s3_rev0_rom.elf', fw: 'ESP32_GENERIC_S3-20260824-v1.29.0.bin', elf: 'ESP32_GENERIC_S3-20260824-v1.29.0.elf' },
+  c6: { board: 'esp32c6', rom: 'esp32c6_rev0_rom.elf', fw: 'ESP32_GENERIC_C6-20260824-v1.29.0.bin', elf: 'ESP32_GENERIC_C6-20260824-v1.29.0.elf' },
 };
 if (!(chip in CFG)) throw new Error(`unknown chip ${chip}`);
 const cfg = CFG[chip];

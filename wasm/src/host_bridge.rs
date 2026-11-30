@@ -323,6 +323,32 @@ pub unsafe extern "C" fn esp32sim_bridge_gpio_set(e: *mut Emu, pin: u32, level: 
     0
 }
 
+/// Schedule host GPIO levels at exact emulated cycles (additive one-wire reply ABI).
+/// Each 10-byte record is `u64le cycle, u8 pin, u8 level`. Only records strictly
+/// after the current cycle are accepted; the count of accepted records is
+/// returned. This is the same script timeline the CLI uses for `gpio`, so a
+/// bit-banged DHT22 answer can be placed at microsecond offsets from the
+/// guest's start edge instead of at a host-tick boundary.
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive access;
+/// `ptr` must be readable for `cap` bytes for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_bridge_gpio_schedule(e: *mut Emu, ptr: *const u8, cap: u32) -> u32 {
+    if !cap.is_multiple_of(10) { return 0; }
+    let emu = unsafe { &mut *e };
+    let raw = unsafe { super::bytes(ptr, cap as usize) };
+    let now = emu.m.bus().cycles();
+    let mut events = Vec::new();
+    for rec in raw.as_chunks::<10>().0 {
+        let at = u64::from_le_bytes([rec[0], rec[1], rec[2], rec[3], rec[4], rec[5], rec[6], rec[7]]);
+        let pin = rec[8];
+        if at <= now { continue; }
+        events.push((at, pin, rec[9] != 0));
+    }
+    emu.m.schedule_gpio(&events) as u32
+}
+
 /// Release a host drive, restoring the chip's pad resolution.
 ///
 /// # Safety

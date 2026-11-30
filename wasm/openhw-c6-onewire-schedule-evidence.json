@@ -1,0 +1,377 @@
+{
+  "chip": "c6",
+  "boardArg": "esp32c6",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "c4ea33cd0c890b80ee60f662efceb4a2ed973221cc684af2d984dade3fdc4499",
+  "firmware": {
+    "flash": "628b3e5a638d3311235926e73849e971c35ae87bc684902fd71bf967ce273a43",
+    "sketch": "4f74fb041d61bad6370ab9277532021546f005ecfa171c2544a567ca6eed89ba",
+    "rom": "788e1d38724aeb8fd974fa10c4a7b089c02627d35342ce84b9e0b12b239f3551"
+  },
+  "abi": {
+    "schedule": "esp32sim_bridge_gpio_schedule(e, ptr, cap) -> accepted records",
+    "record": "u64le cycle, u8 pin, u8 level (10 bytes)",
+    "take": "esp32sim_bridge_gpio_take(e, ptr, cap) -> 16-byte edges"
+  },
+  "cpuHz": 160000000,
+  "slices": 11,
+  "runRc": 0,
+  "guestStartCycle": 10900092,
+  "scheduled": [
+    {
+      "at": 11200000,
+      "pin": 4,
+      "level": 0
+    },
+    {
+      "at": 11400000,
+      "pin": 4,
+      "level": 1
+    },
+    {
+      "at": 11600000,
+      "pin": 4,
+      "level": 0
+    }
+  ],
+  "accepted": 3,
+  "sampledTransitions": [
+    0,
+    1,
+    0
+  ],
+  "sampledLevels": [
+    [
+      11010000,
+      0
+    ],
+    [
+      11020000,
+      0
+    ],
+    [
+      11030000,
+      0
+    ],
+    [
+      11040000,
+      0
+    ],
+    [
+      11050000,
+      0
+    ],
+    [
+      11060000,
+      0
+    ],
+    [
+      11070000,
+      0
+    ],
+    [
+      11080000,
+      0
+    ],
+    [
+      11090000,
+      0
+    ],
+    [
+      11100000,
+      0
+    ],
+    [
+      11110000,
+      0
+    ],
+    [
+      11120000,
+      0
+    ],
+    [
+      11130000,
+      0
+    ],
+    [
+      11140000,
+      0
+    ],
+    [
+      11150000,
+      0
+    ],
+    [
+      11160000,
+      0
+    ],
+    [
+      11170000,
+      0
+    ],
+    [
+      11180000,
+      0
+    ],
+    [
+      11190000,
+      0
+    ],
+    [
+      11200000,
+      0
+    ],
+    [
+      11210000,
+      0
+    ],
+    [
+      11220000,
+      0
+    ],
+    [
+      11230000,
+      0
+    ],
+    [
+      11240000,
+      0
+    ],
+    [
+      11250000,
+      0
+    ],
+    [
+      11260000,
+      0
+    ],
+    [
+      11270000,
+      0
+    ],
+    [
+      11280000,
+      0
+    ],
+    [
+      11290000,
+      0
+    ],
+    [
+      11300000,
+      0
+    ],
+    [
+      11310000,
+      0
+    ],
+    [
+      11320000,
+      0
+    ],
+    [
+      11330000,
+      0
+    ],
+    [
+      11340000,
+      0
+    ],
+    [
+      11350000,
+      0
+    ],
+    [
+      11360000,
+      0
+    ],
+    [
+      11370000,
+      0
+    ],
+    [
+      11380000,
+      0
+    ],
+    [
+      11390000,
+      0
+    ],
+    [
+      11400000,
+      1
+    ],
+    [
+      11410000,
+      1
+    ],
+    [
+      11420000,
+      1
+    ],
+    [
+      11430000,
+      1
+    ],
+    [
+      11440000,
+      1
+    ],
+    [
+      11450000,
+      1
+    ],
+    [
+      11460000,
+      1
+    ],
+    [
+      11470000,
+      1
+    ],
+    [
+      11480000,
+      1
+    ],
+    [
+      11490000,
+      1
+    ],
+    [
+      11500000,
+      1
+    ],
+    [
+      11510000,
+      1
+    ],
+    [
+      11520000,
+      1
+    ],
+    [
+      11530000,
+      1
+    ],
+    [
+      11540000,
+      1
+    ],
+    [
+      11550000,
+      1
+    ],
+    [
+      11560000,
+      1
+    ],
+    [
+      11570000,
+      1
+    ],
+    [
+      11580000,
+      1
+    ],
+    [
+      11590000,
+      1
+    ],
+    [
+      11600000,
+      0
+    ],
+    [
+      11610000,
+      0
+    ],
+    [
+      11620000,
+      0
+    ],
+    [
+      11630000,
+      0
+    ],
+    [
+      11640000,
+      0
+    ],
+    [
+      11650000,
+      0
+    ],
+    [
+      11660000,
+      0
+    ],
+    [
+      11670000,
+      0
+    ],
+    [
+      11680000,
+      0
+    ],
+    [
+      11690000,
+      0
+    ],
+    [
+      11700000,
+      0
+    ],
+    [
+      11710000,
+      0
+    ],
+    [
+      11720000,
+      0
+    ],
+    [
+      11730000,
+      0
+    ],
+    [
+      11740000,
+      0
+    ],
+    [
+      11750000,
+      0
+    ],
+    [
+      11760000,
+      0
+    ],
+    [
+      11770000,
+      0
+    ],
+    [
+      11780000,
+      0
+    ],
+    [
+      11790000,
+      0
+    ],
+    [
+      11800000,
+      0
+    ]
+  ],
+  "limit": "DHT22 library decode at stock 26/70 us pulses is not claimed: the guest GPIO polling loop in this engine costs more than the pulse width. The bridge timeline itself is proven with wider, host-scheduled levels.",
+  "serialTail": "SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0x1278\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nload:0x4086b910,len:0xdd0\r\nload:0x4086e610,len:0x3154\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nDHT_READY\r\n",
+  "logsTail": [],
+  "checks": {
+    "loads": true,
+    "boot": true,
+    "guestStartEdgeCaptured": true,
+    "scheduleAccepted": true,
+    "hostLevelsObserved": true,
+    "runClean": true
+  },
+  "allGreen": true
+}

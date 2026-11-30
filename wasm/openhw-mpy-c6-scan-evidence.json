@@ -1,0 +1,55 @@
+{
+  "chip": "c6",
+  "script": "scan",
+  "board": "esp32c6",
+  "nearby": "name=OpenHW-Peer,addr=60:55:f9:00:11:24,type=public,rssi=-60",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "b5cddd6466d273edde3ad1bde8be58e59d6e1de233ea1b06b95f00ac456a1115",
+  "firmware": {
+    "rom": "788e1d38724aeb8fd974fa10c4a7b089c02627d35342ce84b9e0b12b239f3551",
+    "image": "3688ba4e2c3949e639f5772e99fdb0efa1258b162a496133f78c108434195c89",
+    "elf": "9bc6f6eb17ae2251173b8378f1cef9e204d57efdc89666a232788f4ece69e185",
+    "vfs": "da2e2d8fe4e9d9497846cd6accde3a5c47ee8bccc51a7fd67a46662fe0bc145f"
+  },
+  "loads": {
+    "rom": 0,
+    "fw": 0,
+    "vfs": 0,
+    "ble": 0,
+    "nearby": 0,
+    "boot": 0
+  },
+  "commands": [],
+  "cpuHz": 160000000,
+  "slices": 1920,
+  "runRc": 0,
+  "emulatedSeconds": 12,
+  "insns": 1920000000,
+  "serialTail": "ESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0xdbc\r\nESP-ROM:esp32c6-20220919\r\nBuild:Sep 19 2022\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:2\r\nload:0x40875730,len:0xdbc\r\nload:0x4086b910,len:0xc50\r\nload:0x4086e610,len:0x2e3c\r\nload:0x4086b910,len:0xc50\r\nload:0x4086e610,len:0x2e3c\r\nentry 0x4086b910\r\nentry 0x4086b910\r\nMPY-BLE-BOOT\r\nMPY-BLE-VERSION 3.4.0; MicroPython v1.29.0 on 2026-08-24\r\nMPY-BLE-BOOT\r\nMPY-BLE-VERSION 3.4.0; MicroPython v1.29.0 on 2026-08-24\r\nMPY-BLE-ACTIVE True\r\nMPY-BLE-ACTIVE True\r\nMPY-SCAN-STARTED\r\nMPY-SCAN-STARTED\r\nMPY-SCAN-RESULT 025349000002 -35 02010603030f180909657370333273696d\r\nMPY-SCAN-RESULT 025349000002 -35 02010603030f180909657370333273696d\r\nMPY-SCAN-RESULT 6055f9001124 -60 0201060c094f70656e48572d50656572\r\nMPY-SCAN-RESULT 6055f9001124 -60 0201060c094f70656e48572d50656572\r\nMPY-SCAN-DONE 2\r\nMPY-SCAN-DONE 2\r\nMPY-SCAN-FINAL 2\r\nMicroPython v1.29.0 on 2026-08-24; ESP32C6 module with ESP32-C6\r\nType \"help()\" for more information.\r\n>>> MPY-SCAN-FINAL 2\r\nMicroPython v1.29.0 on 2026-08-24; ESP32C6 module with ESP32-C6\r\nType \"help()\" for more information.\r\n>>> ",
+  "serialBytes": 1236,
+  "bleLineCount": 2,
+  "bleLines": [
+    "t=0.299165s scan report name=esp32sim service=180f",
+    "t=0.299165s scan report addr=60:55:f9:00:11:24 rssi=-60 name=\"OpenHW-Peer\""
+  ],
+  "bleLinesTail": [
+    "t=0.299165s scan report name=esp32sim service=180f",
+    "t=0.299165s scan report addr=60:55:f9:00:11:24 rssi=-60 name=\"OpenHW-Peer\""
+  ],
+  "logsTail": [],
+  "checks": {
+    "loads": true,
+    "boot": true,
+    "version": true,
+    "active": true,
+    "scan": true,
+    "scanDone": true,
+    "advertising": true,
+    "hostSawAdvertising": true,
+    "connected": true,
+    "hostSawConnection": true,
+    "commandOk": true,
+    "runClean": true
+  },
+  "allGreen": true
+}

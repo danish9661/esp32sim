@@ -1196,3 +1196,84 @@ ops (the clone's `wasm/worker-ble.js` is the reference) and a page-side
 controller is required before a frontend Bumble relay can be claimed. This
 round did not add those worker ops; the clone's Bumble proofs remain the
 full-network evidence.
+
+## 25. One-wire timeline, I2S TX capture and MicroPython BLE on S3/C6 (same branch `md`, no push)
+
+Date 2026-11-30. No behaviour of the existing 18 bridge exports changed; one
+**additive** export was added and the whole module rebuilt. All three mirrors
+(`src/engines/esp32sim/`, `public/vendor/board-engines/esp32sim/`,
+`public/wasm/`) plus `dist/` are byte-identical to
+`wasm/esp32sim-bridge.wasm`: **4,945,773 bytes**, md5
+`d8563cce74b261861b0fbd9e32bae514`, SHA-256
+`c4ea33cd0c890b80ee60f662efceb4a2ed973221cc684af2d984dade3fdc4499`.
+`npm run check:engine-bytes` reports REPO SIDE OK; `npm run build` is green;
+`public/version.json` build noise was reverted. `cargo clippy
+-p esp32sim-wasm --no-deps -- -D warnings` passes. The full workspace clippy
+with `--features jit-tests` currently fails in `esp32s31` on a pre-existing
+`needless_range_loop` warning from Rust 1.99.1, unrelated to this change.
+
+### Additive one-wire ABI
+
+| Export | Contract |
+| --- | --- |
+| `esp32sim_bridge_gpio_schedule(e, ptr, cap) -> records` | Each 10-byte record is `u64le cycle, u8 pin, u8 level`. Only cycles strictly after the current bus cycle are accepted; they enter the same `ScriptAction::Gpio` timeline the CLI's `gpio` script uses. The existing `esp32sim_bridge_gpio_take` supplies the guest's timed output edges. |
+
+`Machine::schedule_gpio` (`esp-soc/src/machine.rs`) inserts and re-sorts from
+the script cursor so already-consumed events stay in order; the WASM wrapper
+validates the record size and never trusts a guest value to panic.
+`wasm/openhw-probe/onewire-schedule-proof.mjs s3|c3|c6` boots a bit-banged
+DHT22 sketch, captures the guest's GPIO4 start edge from `gpio_take` and then
+schedules three host levels at exact cycles. The sampled pin sequence is
+`0,1,0` on all three chips (`wasm/openhw-{s3,c3,c6}-onewire-schedule-evidence.json`,
+`allGreen: true`). **Precise limit:** a full DHT22 library decode at stock
+26/70 us pulses is NOT claimed. In this engine the guest's GPIO polling loop
+costs more than a pulse width (measured widths 50/94 us for 26/70 us host
+slots, with later bits lost), which is a guest-side timing artefact rather
+than an ABI gap; `onewire-dht22-proof.mjs` retains the negative result and its
+width trace. The bridge timeline itself is proven.
+
+### I2S TX host truth on S3
+
+`wasm/openhw-probe/i2s-take-proof.mjs` boots an Arduino-ESP32 3.x sketch using
+IDF 5's `i2s_std` driver from `fw/s3-i2s-tx/` and calls
+`esp32sim_bridge_i2s_take` on the real WASM module. Guest printed
+`NEW:1 INIT:1 EN:1 W:64`; the host captured 132 PCM frames through the S3
+GDMA→I2S0 path (`wasm/openhw-s3-i2s-take-evidence.json`,
+`allGreen: true`). The captured samples are zero-valued in this build even
+though the guest wrote a non-zero byte pattern: the proof asserts **frame
+capture**, not audio sample fidelity. C3/C6 have no `SocBus::audio()` PCM and
+remain exact skips.
+
+### MicroPython v1.29 BLE on S3/C6
+
+`tools/fetch-micropython-boards.sh` now pins all three generic boards. The new
+images and ELFs are `ESP32_GENERIC_S3-20260824-v1.29.0.bin` SHA-256
+`1dd9dcd27ba2d6a1cb7f7b49a063f46d3d807d68b0151161233920228285e300` /
+`.elf` `2b4e7ca7685957fba8ac3ba88473c85a69ad20886b961489494efbf8a17074ba`
+and `ESP32_GENERIC_C6-20260824-v1.29.0.bin` `3688ba4e2c3949e639f5772e99fdb0efa1258b162a496133f78c108434195c89` /
+`.elf` `9bc6f6eb17ae2251173b8378f1cef9e204d57efdc89666a232788f4ece69e185`
+(`.meta.zip` hashes are recorded in the script). `micropython-ble-proof.mjs
+{s3,c6} {scan,advertise}` and `micropython-ble-hci-proof.mjs {s3,c6} advertise`
+are green: the guest scans the host's `OpenHW-Peer` at −60 dBm, advertises
+`MPY-Peer`, and a real Bumble 0.0.231 central completes LE Secure Connections
+and GATT read `48656c6c6f20576f726c642073617973204e65696c` / write `4f4857` /
+read-back `4f4857`. H4 bytes: S3 753/984, C6 749/969. Evidence:
+`wasm/openhw-mpy-{s3,c6}-{scan,advertise,advertise-hci}-evidence.json`.
+`micropython-ble-hci-proof.mjs` now accepts all three chips; C3's original
+evidence is unchanged. A C3 scan proof was re-run on the final rebuilt module
+to confirm the new export does not affect BLE behaviour.
+
+### Frontend forwarded-HCI wiring
+
+`src/worker/runners/esp32sc-runner.ts` gained opt-in `bleForwardMode` and
+`bleHciRelayUrl` board attrs plus public `bleForward`, `bleHciRx` and
+`bleHciRelay` methods; it owns one binary WebSocket whose frames are exactly
+one H4 packet (Bumble `ws-server` framing), queues packets emitted before the
+socket opens, and publishes H4 counters and host-truth lines. The shared
+message routers in `simulation.worker.ts` / `board.worker.ts` gained the
+`ble-forward` / `ble-hci-rx` / `ble-hci-relay` ops and a `BLE_HCI_TX` fan-out;
+every op is a no-op for boards without an esp32sc runner, and no socket, poll
+or extra WASM call exists while forwarding is off. Curated merged flash images
+and symbol ELFs for S3/C3/C6 live in `OpenHW-studio-frontend/public/firmware`
+with hashes in `esp32sc-hci-ble-NOTICE.txt`; `tools/make-ble-symbols-elf.py
+--c6` preserves the 160-byte `esp_app_desc` record C6's `Ble::enable` needs.

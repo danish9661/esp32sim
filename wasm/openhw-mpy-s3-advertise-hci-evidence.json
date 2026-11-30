@@ -1,0 +1,836 @@
+{
+  "chip": "s3",
+  "script": "advertise",
+  "board": "none",
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "b5cddd6466d273edde3ad1bde8be58e59d6e1de233ea1b06b95f00ac456a1115",
+  "firmware": {
+    "rom": "c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd",
+    "image": "1dd9dcd27ba2d6a1cb7f7b49a063f46d3d807d68b0151161233920228285e300",
+    "elf": "2b4e7ca7685957fba8ac3ba88473c85a69ad20886b961489494efbf8a17074ba",
+    "vfs": "b25406be9e59646365df6d748c4295cc00286f5357511b32ff90bbbf278d7c8f"
+  },
+  "loads": {
+    "rom": 0,
+    "fw": 0,
+    "vfs": 0,
+    "ble": 0,
+    "forward": 0,
+    "boot": 0
+  },
+  "bumbleVersion": "0.0.231",
+  "transport": "Bumble ws-server H4 <-> esp32sim_ble_hci_* ABI",
+  "slices": 6950,
+  "wallMs": 9980.206938,
+  "emulatedSeconds": 2.8958333333333335,
+  "insns": 55948869,
+  "wireBytes": {
+    "toBumble": 753,
+    "fromBumble": 984
+  },
+  "wire": {
+    "toBumble": [
+      {
+        "atMs": 4080.8997269999995,
+        "hex": "01030c00",
+        "type": 1
+      },
+      {
+        "atMs": 4096.279497,
+        "hex": "01011000",
+        "type": 1
+      },
+      {
+        "atMs": 4110.62131,
+        "hex": "01021000",
+        "type": 1
+      },
+      {
+        "atMs": 4113.9379850000005,
+        "hex": "01031000",
+        "type": 1
+      },
+      {
+        "atMs": 4122.356086000001,
+        "hex": "01010c089088000200800020",
+        "type": 1
+      },
+      {
+        "atMs": 4132.167291000001,
+        "hex": "01630c080000800000000000",
+        "type": 1
+      },
+      {
+        "atMs": 4198.892797,
+        "hex": "010120087f06000000000000",
+        "type": 1
+      },
+      {
+        "atMs": 4216.755001,
+        "hex": "01022000",
+        "type": 1
+      },
+      {
+        "atMs": 4267.133264,
+        "hex": "01032000",
+        "type": 1
+      },
+      {
+        "atMs": 4299.521928,
+        "hex": "01091000",
+        "type": 1
+      },
+      {
+        "atMs": 4302.002874000001,
+        "hex": "01182000",
+        "type": 1
+      },
+      {
+        "atMs": 4310.590531000001,
+        "hex": "01182000",
+        "type": 1
+      },
+      {
+        "atMs": 4366.977387,
+        "hex": "012d200100",
+        "type": 1
+      },
+      {
+        "atMs": 4400.948967,
+        "hex": "01292000",
+        "type": 1
+      },
+      {
+        "atMs": 4423.7323910000005,
+        "hex": "012d200101",
+        "type": 1
+      },
+      {
+        "atMs": 4518.067766,
+        "hex": "010a200100",
+        "type": 1
+      },
+      {
+        "atMs": 4834.4772060000005,
+        "hex": "01272027000000000000000000000000000000000000000000000022fe4878781f6a62817c99fbac0ede77",
+        "type": 1
+      },
+      {
+        "atMs": 4864.132342,
+        "hex": "014e20080000000000000001",
+        "type": 1
+      },
+      {
+        "atMs": 4869.042252,
+        "hex": "01182000",
+        "type": 1
+      },
+      {
+        "atMs": 4910.344546,
+        "hex": "01182000",
+        "type": 1
+      },
+      {
+        "atMs": 5006.735274000001,
+        "hex": "010820200d02010609094d50592d5065657200000000000001000000040000009c2a153c",
+        "type": 1
+      },
+      {
+        "atMs": 5010.390297,
+        "hex": "0106200fa000a0000000000000000000000700",
+        "type": 1
+      },
+      {
+        "atMs": 5012.113513,
+        "hex": "010a200101",
+        "type": 1
+      },
+      {
+        "atMs": 5360.959957,
+        "hex": "011d04020100",
+        "type": 1
+      },
+      {
+        "atMs": 5514.612873,
+        "hex": "0201000b000700060002030009100000",
+        "type": 2
+      },
+      {
+        "atMs": 5515.824015,
+        "hex": "01182000",
+        "type": 1
+      },
+      {
+        "atMs": 5552.567719000001,
+        "hex": "01182000",
+        "type": 1
+      },
+      {
+        "atMs": 9209.733282,
+        "hex": "0201004500410006000c6d2c0bd1e209335a192e8182cff2bff4d6c14cd4bab6c969e505f2f5883e5977a23925c30f3e81daedfaac05bd9546f751dce0775acc58d6acb2399ea493a502",
+        "type": 2
+      },
+      {
+        "atMs": 9212.268538999999,
+        "hex": "020100150011000600034baad252b29d35952ee409cd496cc929",
+        "type": 2
+      },
+      {
+        "atMs": 9357.057405,
+        "hex": "02010015001100060004e56aa1ffecfad76d0a9e28dd24b59812",
+        "type": 2
+      },
+      {
+        "atMs": 9383.659101,
+        "hex": "0201001500110006000dbbaee7da430475ae3e6c28e10716baae",
+        "type": 2
+      },
+      {
+        "atMs": 9427.189887999999,
+        "hex": "011a20120100ed09f7af8a0b9f17e04f540ab54762a9",
+        "type": 1
+      },
+      {
+        "atMs": 9507.025622,
+        "hex": "02010012000e000400110601000500001806000d000118",
+        "type": 2
+      },
+      {
+        "atMs": 9541.683533,
+        "hex": "0201001a001600040011140e00ffffa8261b3607eaf5b78846e1363e48b5be",
+        "type": 2
+      },
+      {
+        "atMs": 9554.851171999999,
+        "hex": "02010014001000040009070200020300002a0400020500012a",
+        "type": 2
+      },
+      {
+        "atMs": 9568.431507,
+        "hex": "020100090005000400010805000a",
+        "type": 2
+      },
+      {
+        "atMs": 9591.894029,
+        "hex": "0201000e000a0004000b4d5059204553503332",
+        "type": 2
+      },
+      {
+        "atMs": 9673.660433,
+        "hex": "0201000e000a0004000b4d5059204553503332",
+        "type": 2
+      },
+      {
+        "atMs": 9707.497646,
+        "hex": "0201000700030004000b0000",
+        "type": 2
+      },
+      {
+        "atMs": 9721.96745,
+        "hex": "0201000700030004000b0000",
+        "type": 2
+      },
+      {
+        "atMs": 9762.565915,
+        "hex": "0201001b001700040009070700200800052a0a00020b003a2b0c000a0d00292b",
+        "type": 2
+      },
+      {
+        "atMs": 9782.459305999999,
+        "hex": "02010009000500040001080d000a",
+        "type": 2
+      },
+      {
+        "atMs": 9839.854389999999,
+        "hex": "0201000600020004000b00",
+        "type": 2
+      },
+      {
+        "atMs": 9873.601313,
+        "hex": "0201000600020004000b00",
+        "type": 2
+      },
+      {
+        "atMs": 9882.93818,
+        "hex": "0201000600020004000b00",
+        "type": 2
+      },
+      {
+        "atMs": 9906.000934,
+        "hex": "0201000600020004000b07",
+        "type": 2
+      },
+      {
+        "atMs": 9911.410442999999,
+        "hex": "0201001b001700040009150f000a1000a9261b3607eaf5b78846e1363e48b5be",
+        "type": 2
+      },
+      {
+        "atMs": 9920.464678999999,
+        "hex": "020100090005000400010810000a",
+        "type": 2
+      },
+      {
+        "atMs": 9938.191479,
+        "hex": "0201001a00160004000b48656c6c6f20576f726c642073617973204e65696c",
+        "type": 2
+      },
+      {
+        "atMs": 9979.122834,
+        "hex": "0201000800040004000b4f4857",
+        "type": 2
+      }
+    ],
+    "fromBumble": [
+      {
+        "atMs": 4086.930239,
+        "hex": "040e0401030c00",
+        "type": 4
+      },
+      {
+        "atMs": 4097.7801580000005,
+        "hex": "040e0c0101100008000008ffff0000",
+        "type": 4
+      },
+      {
+        "atMs": 4111.65323,
+        "hex": "040e44010210002000800000d000ab0000f0000000f822000008000000040000f7ffff080000000000f80700000004000000000000000000000000000000000000000000000000",
+        "type": 4
+      },
+      {
+        "atMs": 4115.264347,
+        "hex": "040e0c010310000000000060000080",
+        "type": 4
+      },
+      {
+        "atMs": 4124.054919,
+        "hex": "040e0401010c00",
+        "type": 4
+      },
+      {
+        "atMs": 4132.93879,
+        "hex": "040e0401630c00",
+        "type": 4
+      },
+      {
+        "atMs": 4204.963127,
+        "hex": "040e0401012000",
+        "type": 4
+      },
+      {
+        "atMs": 4217.844985000001,
+        "hex": "040e0701022000fb0008",
+        "type": 4
+      },
+      {
+        "atMs": 4272.392688,
+        "hex": "040e0c010320004100000000000000",
+        "type": 4
+      },
+      {
+        "atMs": 4300.70061,
+        "hex": "040e0a01091000554433221100",
+        "type": 4
+      },
+      {
+        "atMs": 4302.8555160000005,
+        "hex": "040e0c0118200022fe4878781f6a62",
+        "type": 4
+      },
+      {
+        "atMs": 4320.913881,
+        "hex": "040e0c01182000817c99fbac0ede77",
+        "type": 4
+      },
+      {
+        "atMs": 4367.778225,
+        "hex": "040e04012d2000",
+        "type": 4
+      },
+      {
+        "atMs": 4402.203153,
+        "hex": "040e0401292000",
+        "type": 4
+      },
+      {
+        "atMs": 4425.185339000001,
+        "hex": "040e04012d2000",
+        "type": 4
+      },
+      {
+        "atMs": 4523.607251,
+        "hex": "040e04010a2000",
+        "type": 4
+      },
+      {
+        "atMs": 4845.663687,
+        "hex": "040e0401272000",
+        "type": 4
+      },
+      {
+        "atMs": 4864.852561000001,
+        "hex": "040e04014e2000",
+        "type": 4
+      },
+      {
+        "atMs": 4871.04593,
+        "hex": "040e0c01182000c153b969d4767d40",
+        "type": 4
+      },
+      {
+        "atMs": 4911.010118,
+        "hex": "040e0c01182000090342b1585f08a0",
+        "type": 4
+      },
+      {
+        "atMs": 5008.653566,
+        "hex": "040e0401082000",
+        "type": 4
+      },
+      {
+        "atMs": 5011.294354000001,
+        "hex": "040e0401062000",
+        "type": 4
+      },
+      {
+        "atMs": 5013.89873,
+        "hex": "040e04010a2000",
+        "type": 4
+      },
+      {
+        "atMs": 5342.227884,
+        "hex": "043e130100010001017bb9b0a452cb0a0000000a0007",
+        "type": 4
+      },
+      {
+        "atMs": 5348.14403,
+        "hex": "0201200b000700060001030008100000",
+        "type": 2
+      },
+      {
+        "atMs": 5362.319398000001,
+        "hex": "040e0b011d0400010008ffff0000",
+        "type": 4
+      },
+      {
+        "atMs": 5516.050516,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 5516.134379,
+        "hex": "0201204500410006000ccdfe3756ecda3fea7d1461505d59428bab5419a0a8ef818f1e33b9d2fb5c2d1440e432cb16b2d130800f49000e2d4fbdb4e43cbb67fd90a2e5ca7eee3eb2ec54",
+        "type": 2
+      },
+      {
+        "atMs": 5516.195981000001,
+        "hex": "040e0c01182000e56aa1ffecfad76d",
+        "type": 4
+      },
+      {
+        "atMs": 5553.175368,
+        "hex": "040e0c011820000a9e28dd24b59812",
+        "type": 4
+      },
+      {
+        "atMs": 9212.724106,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9213.138126,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9213.380932,
+        "hex": "02012015001100060004947081d9570c42a340b0ceea10d6b867",
+        "type": 2
+      },
+      {
+        "atMs": 9359.612795,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9359.914078,
+        "hex": "0201201500110006000dd35cf86c7368b794897ada67e9a4a577",
+        "type": 2
+      },
+      {
+        "atMs": 9384.6454,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9384.958574,
+        "hex": "043e0d05010000000000000000000000",
+        "type": 4
+      },
+      {
+        "atMs": 9385.103594,
+        "hex": "0201200b0007000400100100ffff0028",
+        "type": 2
+      },
+      {
+        "atMs": 9428.045857,
+        "hex": "040e06011a20000100",
+        "type": 4
+      },
+      {
+        "atMs": 9428.288236999999,
+        "hex": "04080400010001",
+        "type": 4
+      },
+      {
+        "atMs": 9508.026057,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9508.198105,
+        "hex": "0201200b0007000400100e00ffff0028",
+        "type": 2
+      },
+      {
+        "atMs": 9542.698021,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9543.701927,
+        "hex": "0201200b000700040008010005000328",
+        "type": 2
+      },
+      {
+        "atMs": 9555.803984999999,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9555.977417,
+        "hex": "0201200b000700040008050005000328",
+        "type": 2
+      },
+      {
+        "atMs": 9569.66671,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9569.982409999999,
+        "hex": "0201200700030004000a0300",
+        "type": 2
+      },
+      {
+        "atMs": 9592.836479,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9593.070839,
+        "hex": "0201200700030004000a0300",
+        "type": 2
+      },
+      {
+        "atMs": 9674.718670999999,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9674.963237,
+        "hex": "0201200700030004000a0500",
+        "type": 2
+      },
+      {
+        "atMs": 9708.891993,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9709.080156,
+        "hex": "0201200700030004000a0500",
+        "type": 2
+      },
+      {
+        "atMs": 9722.970948,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9723.191164,
+        "hex": "0201200b00070004000806000d000328",
+        "type": 2
+      },
+      {
+        "atMs": 9763.57699,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9767.871191,
+        "hex": "0201200b0007000400080d000d000328",
+        "type": 2
+      },
+      {
+        "atMs": 9783.446922,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9783.588544,
+        "hex": "0201200700030004000a0b00",
+        "type": 2
+      },
+      {
+        "atMs": 9840.781432,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9841.064644,
+        "hex": "0201200700030004000a0b00",
+        "type": 2
+      },
+      {
+        "atMs": 9874.64114,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9874.847015,
+        "hex": "0201200700030004000a0d00",
+        "type": 2
+      },
+      {
+        "atMs": 9883.867122,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9884.100842,
+        "hex": "0201200a0006000400520d004f4857",
+        "type": 2
+      },
+      {
+        "atMs": 9885.092749,
+        "hex": "0201200700030004000a0d00",
+        "type": 2
+      },
+      {
+        "atMs": 9907.063210999999,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9907.310007999999,
+        "hex": "0201200b0007000400080e00ffff0328",
+        "type": 2
+      },
+      {
+        "atMs": 9912.39956,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9912.572461,
+        "hex": "0201200b0007000400081000ffff0328",
+        "type": 2
+      },
+      {
+        "atMs": 9921.414556,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9921.592429999999,
+        "hex": "0201200700030004000a1000",
+        "type": 2
+      },
+      {
+        "atMs": 9939.149900999999,
+        "hex": "0413050101000100",
+        "type": 4
+      },
+      {
+        "atMs": 9939.296911,
+        "hex": "0201200a00060004005210004f4857",
+        "type": 2
+      },
+      {
+        "atMs": 9939.481705,
+        "hex": "0201200700030004000a1000",
+        "type": 2
+      }
+    ]
+  },
+  "events": [
+    {
+      "event": "ready",
+      "port": 44211,
+      "bumble": "0.0.231"
+    },
+    {
+      "event": "advertisement",
+      "address": "00:11:22:33:44:55/P",
+      "name": "MPY-Peer"
+    },
+    {
+      "event": "connected",
+      "address": "00:11:22:33:44:55/P"
+    },
+    {
+      "event": "pairing-start"
+    },
+    {
+      "event": "remote-version-acked",
+      "handle": 1
+    },
+    {
+      "event": "ltk-request-sent"
+    },
+    {
+      "event": "pairing-complete",
+      "encrypted": false,
+      "encryption": "1"
+    },
+    {
+      "event": "ltk-reply-acked",
+      "opcode": "0x201a",
+      "handle": 1
+    },
+    {
+      "event": "deferred-encryption-change"
+    },
+    {
+      "event": "read",
+      "uuid": "UUID-16:2A00 (Device Name)",
+      "value": "4d5059204553503332"
+    },
+    {
+      "event": "read-back",
+      "uuid": "UUID-16:2A00 (Device Name)",
+      "value": "4d5059204553503332"
+    },
+    {
+      "event": "read",
+      "uuid": "UUID-16:2A01 (Appearance)",
+      "value": "0000"
+    },
+    {
+      "event": "read-back",
+      "uuid": "UUID-16:2A01 (Appearance)",
+      "value": "0000"
+    },
+    {
+      "event": "read",
+      "uuid": "UUID-16:2B3A (Server Supported Features)",
+      "value": "00"
+    },
+    {
+      "event": "read-back",
+      "uuid": "UUID-16:2B3A (Server Supported Features)",
+      "value": "00"
+    },
+    {
+      "event": "read",
+      "uuid": "UUID-16:2B29 (Client Supported Features)",
+      "value": "00"
+    },
+    {
+      "event": "write",
+      "uuid": "UUID-16:2B29 (Client Supported Features)",
+      "value": "4f4857"
+    },
+    {
+      "event": "read-back",
+      "uuid": "UUID-16:2B29 (Client Supported Features)",
+      "value": "07"
+    },
+    {
+      "event": "read",
+      "uuid": "BEB5483E-36E1-4688-B7F5-EA07361B26A9",
+      "value": "48656c6c6f20576f726c642073617973204e65696c"
+    },
+    {
+      "event": "write",
+      "uuid": "BEB5483E-36E1-4688-B7F5-EA07361B26A9",
+      "value": "4f4857"
+    },
+    {
+      "event": "read-back",
+      "uuid": "BEB5483E-36E1-4688-B7F5-EA07361B26A9",
+      "value": "4f4857"
+    },
+    {
+      "event": "gatt-complete",
+      "services": 3
+    }
+  ],
+  "failed": null,
+  "peerLogTail": [
+    "ERROR:bumble.controller:Sync command handlers should return parameters, got None\n",
+    "ERROR:bumble.controller:Sync command handlers should return parameters, got None\n",
+    "ERROR:bumble.controller:Sync command handlers should return parameters, got None\n",
+    "ERROR:bumble.controller:Sync command handlers should return parameters, got None\n"
+  ],
+  "serialUnique": [
+    "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0xeac\r\nload:0x403c8700,len:0xc28\r\n",
+    "load:0x403cb700,len:0x2ff8\r\n",
+    "entry 0x403c88ac\r\n",
+    "E (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\n",
+    "E (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enable",
+    "E (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\nE cpu_start: Failed to init external RAM; continuing without it.\r\nE (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\n",
+    "d but initialization failed. Bailing out.\r\nE cpu_start: Failed to init external RAM; continuing without it.\r\nE (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\n",
+    "MPY-BLE-BOOT\r\nMPY-BLE-VERSION 3.4.0; MicroPython v1.29.0 on 2026-08-24\r\n",
+    "MPY-BLE-ACTIVE True\r\n",
+    "MPY-ADVERTISING 16\r\n",
+    "MPY-IRQ-OTHER 29 (2, 0, None)\r\nMPY-IRQ-OTHER 29 (1, 0, <memoryview>)\r\nMPY-IRQ-OTHER 29 (2, ",
+    "0, <memoryview>)\r\n",
+    "MPY-IRQ-OTHER 28 (1, 1, 0, 0, 16)\r\n",
+    "MPY-IRQ-OTHER 4 (1, 16)\r\n",
+    "MPY-GATTS-WRITE 4f4857\r\n"
+  ],
+  "serialRawTail": [
+    "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0xeac\r\nload:0x403c8700,len:0xc28\r\n",
+    "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0xeac\r\nload:0x403c8700,len:0xc28\r\n",
+    "load:0x403cb700,len:0x2ff8\r\n",
+    "load:0x403cb700,len:0x2ff8\r\n",
+    "entry 0x403c88ac\r\n",
+    "entry 0x403c88ac\r\n",
+    "E (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\n",
+    "E (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enable",
+    "E (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\nE cpu_start: Failed to init external RAM; continuing without it.\r\nE (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\n",
+    "d but initialization failed. Bailing out.\r\nE cpu_start: Failed to init external RAM; continuing without it.\r\nE (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\n",
+    "MPY-BLE-BOOT\r\nMPY-BLE-VERSION 3.4.0; MicroPython v1.29.0 on 2026-08-24\r\n",
+    "MPY-BLE-ACTIVE True\r\n",
+    "MPY-ADVERTISING 16\r\n",
+    "MPY-IRQ-OTHER 29 (2, 0, None)\r\nMPY-IRQ-OTHER 29 (1, 0, <memoryview>)\r\nMPY-IRQ-OTHER 29 (2, ",
+    "0, <memoryview>)\r\n",
+    "MPY-IRQ-OTHER 28 (1, 1, 0, 0, 16)\r\n",
+    "MPY-IRQ-OTHER 4 (1, 16)\r\n",
+    "MPY-GATTS-WRITE 4f4857\r\n",
+    "MPY-IRQ-OTHER 4 (1, 16)\r\n"
+  ],
+  "bleLines": [],
+  "logsTail": [],
+  "checks": {
+    "loads": true,
+    "boot": true,
+    "active": true,
+    "advertising": true,
+    "hciToBumble": true,
+    "hciFromBumble": true,
+    "bumbleSawAdvertisement": true,
+    "bumbleConnected": true,
+    "guestSawConnectionTraffic": true,
+    "bumbleGattRead": true,
+    "bumbleGattWrite": true,
+    "bumbleGattReadBack": true,
+    "guestSawWrite": true,
+    "bumbleComplete": true,
+    "runClean": true
+  },
+  "allGreen": true,
+  "note": "Bumble owns the controller; its LocalLink does not emit LE Connection Complete to the peripheral controller, so the guest has no _IRQ_CENTRAL_CONNECT line on this path. The built-in-controller proof micropython-ble-proof.mjs c3 advertise shows that IRQ with host truth. Guest connection traffic and the Bumble connected event are recorded here."
+}

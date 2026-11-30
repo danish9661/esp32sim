@@ -1,0 +1,62 @@
+{
+  "chip": "s3",
+  "script": "advertise",
+  "board": "none",
+  "nearby": null,
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "b5cddd6466d273edde3ad1bde8be58e59d6e1de233ea1b06b95f00ac456a1115",
+  "firmware": {
+    "rom": "c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd",
+    "image": "1dd9dcd27ba2d6a1cb7f7b49a063f46d3d807d68b0151161233920228285e300",
+    "elf": "2b4e7ca7685957fba8ac3ba88473c85a69ad20886b961489494efbf8a17074ba",
+    "vfs": "b25406be9e59646365df6d748c4295cc00286f5357511b32ff90bbbf278d7c8f"
+  },
+  "loads": {
+    "rom": 0,
+    "fw": 0,
+    "vfs": 0,
+    "ble": 0,
+    "nearby": 0,
+    "boot": 0
+  },
+  "commands": [
+    [
+      "connect",
+      0
+    ]
+  ],
+  "cpuHz": 240000000,
+  "slices": 2880,
+  "runRc": 0,
+  "emulatedSeconds": 12,
+  "insns": 81726476,
+  "serialTail": "ESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0xeac\r\nload:0x403c8700,len:0xc28\r\nESP-ROM:esp32s3-20210327\r\nBuild:Mar 27 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nconfigspi:0x00000008\r\nSPIWP:0x00\r\nmode:DIO, clock div:1\r\nload:0x3fce2820,len:0xeac\r\nload:0x403c8700,len:0xc28\r\nload:0x403cb700,len:0x2ff8\r\nentry 0x403c88ac\r\nload:0x403cb700,len:0x2ff8\r\nentry 0x403c88ac\r\nE (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\nE cpu_start: Failed to init external RAM; continuing without it.\r\nE (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\nE cpu_start: Failed to init external RAM; continuing without it.\r\nE (129) quad_psram: PSRAM chip is not connecteE (129) quad_psram: PSRAM chip is not connected, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\nd, or wrong PSRAM line mode\r\nE (129) esp_psram: PSRAM enabled but initialization failed. Bailing out.\r\nMPY-BLE-BOOT\r\nMPY-BLE-VERSION 3.4.0; MicroPython v1.29.0 on 2026-08-24\r\nMPY-BLE-ACTIVE True\r\nMPY-ADVERTISING 16\r\nMPY-CONNECTED 1\r\n",
+  "serialBytes": 1362,
+  "bleLineCount": 3,
+  "bleLines": [
+    "t=0.490064s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.491667s connected handle=0x0001 guest=peripheral",
+    "t=0.580064s unsupported HCI opcode=0x2022"
+  ],
+  "bleLinesTail": [
+    "t=0.490064s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.491667s connected handle=0x0001 guest=peripheral",
+    "t=0.580064s unsupported HCI opcode=0x2022"
+  ],
+  "logsTail": [],
+  "checks": {
+    "loads": true,
+    "boot": true,
+    "version": true,
+    "active": true,
+    "scan": true,
+    "scanDone": true,
+    "advertising": true,
+    "hostSawAdvertising": true,
+    "connected": true,
+    "hostSawConnection": true,
+    "commandOk": true,
+    "runClean": true
+  },
+  "allGreen": true
+}

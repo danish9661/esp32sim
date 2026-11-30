@@ -18,6 +18,8 @@ pub(super) trait MachineApi {
     fn cpu_hz(&self) -> f64;
     fn cycles(&self) -> f64;
     fn insns(&self) -> f64;
+    /// Host-driven GPIO levels on the CLI script timeline (one-wire replies).
+    fn schedule_gpio(&mut self, events: &[(u64, u8, bool)]) -> usize;
     fn stub(&mut self, name: &str, value: u32) -> u32;
     fn observer(&mut self, name: &str, arg: &str) -> u32;
     fn reports(&mut self) -> String;
@@ -70,6 +72,7 @@ impl<S: Soc> MachineApi for Machine<S> {
     fn cpu_hz(&self) -> f64 { S::CPU_HZ as f64 }
     fn cycles(&self) -> f64 { self.bus.cycles() as f64 }
     fn insns(&self) -> f64 { Machine::insns(self) as f64 }
+    fn schedule_gpio(&mut self, events: &[(u64, u8, bool)]) -> usize { Machine::schedule_gpio(self, events) }
     fn stub(&mut self, name: &str, value: u32) -> u32 {
         match self.resolve_stub(name) {
             Some(addr) => { self.stubs.insert(addr, value); log(&format!("[emu] stub {} @ {:#x} -> returns {:#x}", name, addr, value)); 0 }
@@ -148,6 +151,7 @@ impl<R: esp32p4::Revision> MachineApi for esp32p4::coproc::CoSim<R> {
     fn cpu_hz(&self) -> f64 { <esp32p4::Esp32p4<R> as Soc>::CPU_HZ as f64 }
     fn cycles(&self) -> f64 { self.p4.bus.cycles() as f64 }
     fn insns(&self) -> f64 { (self.p4.insns() + self.c6.borrow().m.insns()) as f64 }
+    fn schedule_gpio(&mut self, events: &[(u64, u8, bool)]) -> usize { Machine::schedule_gpio(&mut self.p4, events) }
     fn stub(&mut self, name: &str, value: u32) -> u32 {
         match name.strip_prefix("c6:") { Some(n) => MachineApi::stub(&mut self.c6.borrow_mut().m, n, value), None => MachineApi::stub(&mut self.p4, name, value) }
     }

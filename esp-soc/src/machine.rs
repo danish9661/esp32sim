@@ -1251,6 +1251,24 @@ impl<S: Soc> Machine<S> {
     /// `--inject` / `--inject-on`: console input on the script's timeline. A payload without a trigger goes into UART0
     /// at the start; the triggered ones form one chain of `waituart0` (without a timeout) and `uart0` steps, so each
     /// trigger is looked for after the previous payload went in, as the prompts of a dialogue appear in turn.
+    /// Schedule host-driven GPIO levels at exact emulated cycles. The bridge's
+    /// one-wire/DHT models need microsecond-accurate reply slots; a page can
+    /// observe the guest's start edge in `take_edges` and queue its answer here
+    /// before the next run slice. Only future cycles are accepted; queued
+    /// events are sorted from the current cursor so already-fired events stay
+    /// in order. This is the same script timeline the CLI uses for `gpio`.
+    pub fn schedule_gpio(&mut self, events: &[(u64, u8, bool)]) -> usize {
+        let now = self.bus.cycles();
+        let mut accepted = 0;
+        for &(at, pin, level) in events {
+            if at <= now { continue; }
+            self.script.events.push((at, ScriptAction::Gpio(pin, level)));
+            accepted += 1;
+        }
+        if accepted != 0 { self.script.events[self.script.pos..].sort_by_key(|e| e.0); }
+        accepted
+    }
+
     pub fn add_injections(&mut self, plan: &[(Option<String>, String)]) {
         let untriggered = plan.iter().filter(|(t, _)| t.is_none()).map(|(_, d)| (0, ScriptAction::Uart(0, d.clone())));
         let chain = plan.iter().filter_map(|(t, d)| Some([(0, ScriptAction::WaitUart0(t.clone()?, u64::MAX, 0)), (0, ScriptAction::Uart(0, d.clone()))])).flatten();

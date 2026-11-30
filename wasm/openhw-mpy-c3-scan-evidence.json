@@ -4,7 +4,7 @@
   "board": "esp32c3",
   "nearby": "name=OpenHW-Peer,addr=60:55:f9:00:11:24,type=public,rssi=-60",
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "b5cddd6466d273edde3ad1bde8be58e59d6e1de233ea1b06b95f00ac456a1115",
+  "wasmSha256": "c4ea33cd0c890b80ee60f662efceb4a2ed973221cc684af2d984dade3fdc4499",
   "firmware": {
     "rom": "19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c",
     "image": "bf72ed9eb88ad3a8f49d02c3d371f9ea34c90a8a303aeb9e324d8efd4a2a655a",
