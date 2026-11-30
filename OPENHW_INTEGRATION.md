@@ -1277,3 +1277,22 @@ or extra WASM call exists while forwarding is off. Curated merged flash images
 and symbol ELFs for S3/C3/C6 live in `OpenHW-studio-frontend/public/firmware`
 with hashes in `esp32sc-hci-ble-NOTICE.txt`; `tools/make-ble-symbols-elf.py
 --c6` preserves the 160-byte `esp_app_desc` record C6's `Ble::enable` needs.
+
+**WebUI result (final):** `tests/e2e/esp32sc-ble-hci.spec.js` against a
+`vite preview` of the built frontend (no HMR) drives a real Bumble 0.0.231
+central for S3, C3 and C6. Each board prints `Starting BLE work!` /
+`Characteristic defined!`; the worker publishes the first H4 Reset
+`01030c00` guest→relay and the matching `040e0401030c00` relay→guest, and
+Bumble reports `advertisement`, `connected`, LE Secure Connections
+(`ltk-request-sent`, `ltk-reply-acked`, `deferred-encryption-change`,
+`pairing-complete`), then GATT read `48656c6c6f20576f726c642073617973204e65696c`,
+write `4f4857`, read-back `4f4857` and `gatt-complete`. S3/C3 were green in
+one serial run; C6 was green in an isolated rerun after replacing the tiny
+symbol ELF with the matching full `esp32sc-c6-hci-ble-app.elf` (SHA-256
+`f60ae28dc9cb03f02c94a5fc61c9285f9113890cd472672c5ebe50e05a1eb3de`); with
+the tiny C6 ELF the guest crashed after the first H4 exchange, so the final
+spec uses the full ELF for C6. No fake H4 bytes: every packet crossed the
+`esp32sim_ble_hci_*` ABI. The three merged flash images originally placed the
+bootloader at 0x1000 and booted to `invalid header: 0xffffffff`; they were
+rebuilt with the bootloader at **0x0**, matching `Soc::BOOTLOADER_OFFSET`, and
+the NOTICE hashes were updated.
