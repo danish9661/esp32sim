@@ -130,6 +130,13 @@ impl esp_soc::SocBus for SocBus {
     fn receive_ethernet_frame(&mut self, frame: &[u8]) -> Result<(), String> {
         self.periph.wifi.link.receive_relay_frame(frame)
     }
+    fn take_espnow_frames(&mut self) -> Vec<Vec<u8>> { self.periph.wifi.link.take_espnow_frames() }
+    fn receive_espnow_frame(&mut self, frame: &[u8]) -> Result<(), String> {
+        self.periph.wifi.link.receive_espnow_frame(frame)
+    }
+    fn set_mac(&mut self, mac: [u8; 6]) {
+        self.periph.efuse = crate::periph::ClassicEfuse::new(mac);
+    }
     fn cycles(&self) -> u64 {
         self.cycles
     }

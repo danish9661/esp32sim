@@ -539,6 +539,10 @@ pub struct StationLink {
     eth_tx: Vec<Vec<u8>>,
     /// Ethernet frames for the station, from the network or the relay
     eth_rx: Vec<Vec<u8>>,
+    /// Raw 802.11 ESP-NOW Action frames sent by the guest
+    espnow_tx: Vec<Vec<u8>>,
+    /// Raw 802.11 ESP-NOW Action frames queued for the guest
+    espnow_rx: Vec<Vec<u8>>,
     /// when the last frame went into the receive ring
     last_rx_us: u64,
     /// the descriptor that frame went into, 0 before the first one
@@ -720,7 +724,7 @@ impl StationLink {
         if frame.len() >= 16 {
             if let Some(a) = self.aps.iter().skip(1).find(|a| frame[10..16] == a.cfg.bssid) { return (a.cfg.channel, -40); }
         }
-        self.aps.first().map_or((0, -40), |a| a.rx_meta(frame))
+        self.aps.first().map_or((1, -40), |a| a.rx_meta(frame))
     }
     pub fn net(&self) -> Option<&crate::net::VirtualNet> { self.net.as_ref() }
     pub fn net_mut(&mut self) -> Option<&mut crate::net::VirtualNet> { self.net.as_mut() }
@@ -755,6 +759,20 @@ impl StationLink {
     /// data goes to the network or the relay.
     pub fn station_tx(&mut self, frame: &[u8], now_us: u64) {
         self.tx_frames += 1;
+        if is_espnow_action(frame) {
+            let trimmed = if frame.len() >= 34 && frame[32] == 0xdd {
+                let exact = 34 + frame[33] as usize;
+                if frame.len() == exact + 4 { &frame[..exact] } else { frame }
+            } else {
+                frame
+            };
+            if trimmed.len() <= RELAY_FRAME_MAX && self.espnow_tx.len() < RELAY_QUEUE {
+                self.espnow_tx.push(trimmed.to_vec());
+            } else {
+                self.tx_dropped += 1;
+            }
+            return;
+        }
         if self.sta.is_some() {
             let Some(eth) = self.sta.as_mut().and_then(|s| s.on_ap_tx(frame, now_us)) else { return };
             if !self.relay {
@@ -821,6 +839,7 @@ impl StationLink {
     /// every scheduling round while WiFi is on, before it reads the ring.
     #[inline]
     pub fn nothing_due(&self, now_us: u64) -> bool {
+        if !self.in_rx_gap(now_us) && !self.espnow_rx.is_empty() { return false; }
         if let Some(s) = &self.sta { return self.in_rx_gap(now_us) || (s.idle_at(now_us) && self.eth_rx.is_empty()); }
         self.in_rx_gap(now_us) || self.aps.is_empty() || (self.aps.iter().all(|ap| ap.idle_at(now_us)) && self.eth_rx.is_empty())
     }
@@ -839,6 +858,10 @@ impl StationLink {
     pub fn next_rx(&mut self, now_us: u64, ring_busy: bool) -> Option<Vec<u8>> {
         if self.in_rx_gap(now_us) { return None; }
         if ring_busy && now_us.wrapping_sub(self.last_rx_us) < RX_STALL_US { return None; }
+        if !self.espnow_rx.is_empty() {
+            self.last_rx_us = now_us;
+            return Some(self.espnow_rx.remove(0));
+        }
         if self.sta.is_some() {
             let mut due = self.sta.as_mut().map_or(Vec::new(), |s| s.step(now_us));
             let sent = self.sta.as_mut().map_or(Vec::new(), |s| s.take_sent());
@@ -950,6 +973,23 @@ impl StationLink {
         Ok(())
     }
 
+    /// Raw 802.11 ESP-NOW Action frames sent by the guest since the last call.
+    pub fn take_espnow_frames(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.espnow_tx)
+    }
+
+    /// Queue a raw 802.11 ESP-NOW Action frame from a peer for the guest's receive ring.
+    pub fn receive_espnow_frame(&mut self, frame: &[u8]) -> Result<(), String> {
+        if !(24..=RELAY_FRAME_MAX).contains(&frame.len()) {
+            return Err(format!("ESP-NOW frame must be 24..={RELAY_FRAME_MAX} bytes without FCS"));
+        }
+        if self.espnow_rx.len() >= RELAY_QUEUE {
+            return Err("ESP-NOW receive queue full".into());
+        }
+        self.espnow_rx.push(frame.to_vec());
+        Ok(())
+    }
+
     /// The end-of-run lines, one per line without a final newline: what the station sent and
     /// received, what the access point saw, and what the network behind it answered. Empty when
     /// the station never used the radio and there is no network.
@@ -974,6 +1014,14 @@ impl StationLink {
             if let Some(t) = &n.nat { lines.push(nat_line(t)); } }
         lines.join("\n")
     }
+}
+
+/// True for IEEE 802.11 Vendor-Specific Action frames carrying the Espressif ESP-NOW OUI (18:fe:34).
+fn is_espnow_action(frame: &[u8]) -> bool {
+    frame.len() >= 28
+        && (frame[0] & 0xfc) == 0xd0
+        && frame[24] == 0x7f
+        && frame[25..28] == [0x18, 0xfe, 0x34]
 }
 
 /// The end-of-run line of a NAT, behind the access point's network or the virtual station.

@@ -173,6 +173,12 @@ pub trait SocBus: Bus {
     /// Queue a 14..=1518-byte Ethernet frame without FCS. Requires relay mode and an AP.
     /// At most 64 frames may await delivery; a full queue returns an error without changing it.
     fn receive_ethernet_frame(&mut self, _frame: &[u8]) -> Result<(), String> { Err("this chip has no Ethernet transport".into()) }
+    /// Drain raw 802.11 ESP-NOW Action frames without FCS, in transmit order.
+    fn take_espnow_frames(&mut self) -> Vec<Vec<u8>> { Vec::new() }
+    /// Queue a raw 802.11 ESP-NOW Action frame without FCS for delivery to the guest.
+    fn receive_espnow_frame(&mut self, _frame: &[u8]) -> Result<(), String> { Err("this chip has no ESP-NOW transport".into()) }
+    /// Set the chip's 6-byte factory eFuse MAC address (before boot).
+    fn set_mac(&mut self, _mac: [u8; 6]) {}
     fn cycles(&self) -> u64;
     /// Convert a positive bus-reference interval to CPU clocks, rounding up to
     /// the first CPU boundary at/after it. Fixed-clock chips compile to identity.
