@@ -6,6 +6,16 @@
 //! GP-SPI MISO are supplied through the board callbacks the S3/C3/C6 buses already make.
 //! The two extra `*_txn_take` exports expose controller-observed START/STOP/RW
 //! framing (see `TxnStream`); the original byte-stream exports stay unchanged.
+//!
+//! Each I2C address is in one of two mutually exclusive modes, last `_set` wins: the
+//! scripted queue (`esp32sim_bridge_i2c_set`; reads pop bytes in order, 0xff when empty),
+//! or the register file (`esp32sim_bridge_i2c_regfile_set`; a write's first `reg_width`
+//! bytes set the internal register pointer — big-endian for width 2, as the in-tree
+//! `Gt911`/`Ov5640` models decode it — later bytes and reads auto-increment through a
+//! shadow of the supplied contents, wrapping at the address space (256 or 65536 registers)
+//! and returning 0x00 past the supplied bytes). The register pointer persists across
+//! transactions and STOP. Captured writes, txn framing and the NACK flag are shared by
+//! both modes and survive a mode switch.
 use super::{bytes, Emu};
 use esp_periph::i2c::I2cDevice;
 use esp_soc::board::{Board, BoardEdge, BoardModel, SpiPins, VirtualCycle};
@@ -95,14 +105,36 @@ impl TxnStream {
     }
 }
 
+/// Register-file shadow for one I2C address (`esp32sim_bridge_i2c_regfile_set`).
+struct Regfile {
+    shadow: Vec<u8>,
+    /// Register-address width in bytes (1 or 2).
+    reg_width: u8,
+    /// Internal register pointer, in `0..space()`; persists across transactions and STOP,
+    /// as in the in-tree register devices (`Reg8Device`, `Ft5x06`, `Gt911`).
+    ptr: usize,
+    /// Register-address bytes consumed so far in the current write transaction.
+    addr_seen: u8,
+}
+
+impl Regfile {
+    /// Address-space size the pointer wraps at (the `u8`/`u16` pointer wrap of
+    /// `Reg8Device`/`Gt911` generalized; also the cap on shadow growth).
+    fn space(&self) -> usize { if self.reg_width == 1 { 256 } else { 65_536 } }
+    fn advance(&self, ptr: usize) -> usize { ptr.wrapping_add(1) & (self.space() - 1) }
+}
+
 #[derive(Default)]
 struct I2cSlot {
     /// Bytes the guest reads from this device, in order. Empty reads return 0xff.
+    /// Only consulted in queue mode; cleared when register-file mode is installed.
     rx: VecDeque<u8>,
     /// Bytes the guest wrote (register pointer and data), bounded by MAX_CAPTURE.
     writes: Vec<u8>,
     /// When set, address and data bytes are NACKed.
     nack: bool,
+    /// Register-file mode, when installed; takes precedence over `rx` for reads.
+    regfile: Option<Regfile>,
 }
 
 #[derive(Default)]
@@ -135,6 +167,22 @@ impl BridgeState {
         if self.edges.len() >= MAX_EDGES { self.edges.pop_front(); }
         self.edges.push_back((cycle, pin, level));
     }
+    /// Scripted-queue mode for `key`: replaces the reply bytes and any register file there.
+    /// Captured writes and the NACK flag are kept, so `*_take`/`*_nack` stay order-independent.
+    fn set_queue(&mut self, key: (u8, u8), data: &[u8]) {
+        let slot = self.i2c.entry(key).or_default();
+        slot.rx.clear();
+        slot.rx.extend(data.iter().copied());
+        slot.regfile = None;
+    }
+    /// Register-file mode for `key`: replaces the reply queue with a shadow seeded from
+    /// `data` (index 0 = register 0, truncated at the address space), pointer at register 0.
+    fn set_regfile(&mut self, key: (u8, u8), reg_width: u8, data: &[u8]) {
+        let space = if reg_width == 1 { 256 } else { 65_536 };
+        let slot = self.i2c.entry(key).or_default();
+        slot.rx.clear();
+        slot.regfile = Some(Regfile { shadow: data[..data.len().min(space)].to_vec(), reg_width, ptr: 0, addr_seen: 0 });
+    }
 }
 
 struct HostI2cDevice {
@@ -149,6 +197,11 @@ impl I2cDevice for HostI2cDevice {
     fn start(&mut self, read: bool) -> bool {
         let mut s = BridgeState::lock(&self.state);
         let nack = s.i2c.get(&self.key).is_some_and(|slot| slot.nack);
+        // A write transaction re-arms the register-address phase; the pointer itself
+        // persists (the `if !read { first/phase = .. }` of the in-tree register devices).
+        if !read {
+            if let Some(r) = s.i2c.get_mut(&self.key).and_then(|slot| slot.regfile.as_mut()) { r.addr_seen = 0; }
+        }
         s.i2c_txns.finish(false, nack);                   // close a repeated start
         s.i2c_txns.begin(self.key.0, self.key.1, read, nack);
         !nack
@@ -156,17 +209,34 @@ impl I2cDevice for HostI2cDevice {
     fn write(&mut self, b: u8) -> bool {
         let mut s = BridgeState::lock(&self.state);
         s.i2c_txns.byte(b);
-        match s.i2c.get_mut(&self.key) {
-            Some(slot) => {
-                if slot.writes.len() < MAX_CAPTURE { slot.writes.push(b); }
-                !slot.nack
+        let Some(slot) = s.i2c.get_mut(&self.key) else { return true };
+        if slot.writes.len() < MAX_CAPTURE { slot.writes.push(b); }
+        if slot.nack { return false; }                    // captured, but a NACKing device stores nothing
+        if let Some(r) = slot.regfile.as_mut() {
+            if r.addr_seen < r.reg_width {
+                // Width 2 is big-endian (high byte first), as in `Gt911`/`Ov5640`.
+                r.ptr = if r.addr_seen == 0 { usize::from(b) } else { (r.ptr << 8) | usize::from(b) };
+                r.addr_seen += 1;
+            } else {
+                if r.ptr >= r.shadow.len() && r.ptr < r.space() { r.shadow.resize(r.ptr + 1, 0); }
+                if let Some(cell) = r.shadow.get_mut(r.ptr) { *cell = b; }
+                let next = r.advance(r.ptr);
+                r.ptr = next;
             }
-            None => true,
         }
+        true
     }
     fn read(&mut self) -> u8 {
         let mut s = BridgeState::lock(&self.state);
-        let b = s.i2c.get_mut(&self.key).and_then(|slot| slot.rx.pop_front()).unwrap_or(0xff);
+        let b = match s.i2c.get_mut(&self.key) {
+            Some(slot) => match slot.regfile.as_mut() {
+                // Past the supplied/extended contents a register file reads 0x00, and reads
+                // never grow the shadow; queue mode keeps its 0xff empty read.
+                Some(r) => { let b = r.shadow.get(r.ptr).copied().unwrap_or(0); let next = r.advance(r.ptr); r.ptr = next; b }
+                None => slot.rx.pop_front().unwrap_or(0xff),
+            },
+            None => 0xff,
+        };
         s.i2c_txns.byte(b);
         b
     }
@@ -418,7 +488,8 @@ pub unsafe extern "C" fn esp32sim_bridge_gpio_take(e: *mut Emu, ptr: *mut u8, ca
 /// Set the bytes an I2C device at (`bus`, `addr`) returns to guest reads. The
 /// bus's device list is refreshed immediately when the machine has not booted
 /// yet; changing the reply bytes after boot is safe, attaching a new address
-/// after boot is not. 0 on success.
+/// after boot is not. Calling this for an address in register-file mode switches
+/// it back to queue mode (the shadow is discarded). 0 on success.
 ///
 /// # Safety
 /// `e` must point to a live emulator to which the caller has exclusive access;
@@ -434,12 +505,61 @@ pub unsafe extern "C" fn esp32sim_bridge_i2c_set(e: *mut Emu, bus: u32, addr: u3
     let data = unsafe { bytes(ptr, len) };
     {
         let mut s = BridgeState::lock(&shared);
-        let slot = s.i2c.entry((bus as u8, addr as u8)).or_default();
-        slot.rx.clear();
-        slot.rx.extend(data.iter().copied());
+        s.set_queue((bus as u8, addr as u8), data);
     }
     // `attach_board_devices` already ran at create, so refresh the device list
     // now that a new address exists. After boot this would disturb live devices.
+    if !emu.booted { emu.m.attach_devices(); }
+    0
+}
+
+/// Install a register-file I2C device at (`bus`, `addr`) whose registers initially
+/// hold `ptr[0..len]` (index 0 = register 0): the opt-in alternative to the scripted
+/// reply queue of `esp32sim_bridge_i2c_set`, for firmware that reads ID/config
+/// registers by address. Replaces any device mode previously set for the address.
+///
+/// Semantics mirror the in-tree register devices (`Reg8Device` in `esp-periph`,
+/// `Ft5x06`/`Gt911`/`Ov5640`): the first `reg_width` bytes of a write transaction set
+/// the internal register pointer — most-significant byte first when `reg_width` is 2
+/// (big-endian, as `Gt911`/`Ov5640` decode it) — and later bytes write the shadow at
+/// the pointer, auto-incrementing. The pointer persists across STOP and repeated
+/// starts; only a write transaction's address bytes move it. Reads return the shadow
+/// from the pointer, auto-incrementing and wrapping at the address space (256
+/// registers for width 1, 65536 for width 2). Reads past the supplied or extended
+/// contents return 0x00 (not queue mode's 0xff) and never grow the shadow; a write
+/// past the contents extends it with 0x00 up to the address space, and initial
+/// contents longer than the address space are truncated to it.
+///
+/// Mode precedence is last `_set` wins per address: installing a register file here
+/// discards the scripted queue (and `esp32sim_bridge_i2c_set` discards the shadow),
+/// so a register-file address never reads queue bytes. Captured writes
+/// (`esp32sim_bridge_i2c_take` and txn framing) and the `esp32sim_bridge_i2c_nack`
+/// flag behave the same in both modes and survive a mode switch; while NACK is set,
+/// writes are still captured but change neither shadow nor pointer. Like
+/// `esp32sim_bridge_i2c_set`, a new address attaches only before boot (the device
+/// list is refreshed immediately when the machine has not booted yet).
+///
+/// Returns 0 on success, 1 if this emulator was not created with
+/// `esp32sim_new_bridge`, 2 on bad arguments: a null `ptr`, `len` of 0 or over
+/// 65536, `reg_width` other than 1 or 2, `bus` over 255 or `addr` over 127.
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive access;
+/// `ptr` must be readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_bridge_i2c_regfile_set(e: *mut Emu, bus: u32, addr: u32, reg_width: u32, ptr: *const u8, len: usize) -> u32 {
+    if bus > 255 || addr > 127 || !(1..=2).contains(&reg_width) || len == 0 || len > 65_536 || ptr.is_null() { return 2; }
+    // SAFETY: the ABI caller guarantees exclusive access to a live emulator.
+    let emu = unsafe { &mut *e };
+    let Some(shared) = emu.bridge.clone() else { return 1 };
+    // SAFETY: the caller supplies a readable buffer of `len` bytes.
+    let data = unsafe { bytes(ptr, len) };
+    {
+        let mut s = BridgeState::lock(&shared);
+        s.set_regfile((bus as u8, addr as u8), reg_width as u8, data);
+    }
+    // Same refresh as `esp32sim_bridge_i2c_set`: the new address joins the bus's
+    // device list now; after boot this would disturb live devices.
     if !emu.booted { emu.m.attach_devices(); }
     0
 }
@@ -679,5 +799,121 @@ mod tests {
         assert_eq!(out[21], 9);
         assert_eq!(out[22], 0);                          // no STOP
         assert_eq!(s.take(&mut out), 0);
+    }
+
+    fn reg_device(state: &Shared) -> HostI2cDevice {
+        HostI2cDevice { state: state.clone(), key: (0, 0x42) }
+    }
+    fn install_regfile(state: &Shared, reg_width: u8, data: &[u8]) {
+        BridgeState::lock(state).set_regfile((0, 0x42), reg_width, data);
+    }
+    fn write_reg(d: &mut HostI2cDevice, reg: &[u8], data: &[u8]) {
+        assert!(d.start(false));
+        for &b in reg.iter().chain(data) { assert!(d.write(b)); }
+        d.stop();
+    }
+    fn read_reg(d: &mut HostI2cDevice, reg: &[u8], n: usize) -> Vec<u8> {
+        assert!(d.start(false));
+        for &b in reg { assert!(d.write(b)); }
+        assert!(d.start(true));
+        (0..n).map(|_| d.read()).collect()
+    }
+
+    #[test]
+    fn regfile_write_then_readback_shadow() {
+        let state = new_state();
+        install_regfile(&state, 1, &[0x10, 0x20, 0x30, 0x40]);
+        let mut d = reg_device(&state);
+        assert_eq!(read_reg(&mut d, &[0], 2), [0x10, 0x20], "initial contents by register");
+        write_reg(&mut d, &[2], &[0xEE]);
+        assert_eq!(read_reg(&mut d, &[2], 2), [0xEE, 0x40]);
+        // Captured writes still see the register-address byte and the data byte.
+        let s = BridgeState::lock(&state);
+        assert_eq!(s.i2c[&(0, 0x42)].writes, [0, 2, 0xEE, 2]);
+    }
+
+    #[test]
+    fn regfile_pointer_persists_across_stop_and_start() {
+        let state = new_state();
+        install_regfile(&state, 1, &[0xa0, 0xa1, 0xa2, 0xa3]);
+        let mut d = reg_device(&state);
+        assert!(d.start(false));
+        assert!(d.write(1));
+        d.stop();
+        assert!(d.start(true));
+        assert_eq!(d.read(), 0xa1);
+        assert_eq!(d.read(), 0xa2);
+        d.stop();
+        // A bare read transaction continues where the pointer stopped.
+        assert!(d.start(true));
+        assert_eq!(d.read(), 0xa3);
+    }
+
+    #[test]
+    fn regfile_two_byte_address_is_big_endian() {
+        let state = new_state();
+        let mut shadow = [0u8; 512];
+        shadow[1] = 0xaa;
+        shadow[0x100] = 0xbb;
+        install_regfile(&state, 2, &shadow);
+        let mut d = reg_device(&state);
+        // 0x0100 sent high byte first (Gt911/Ov5640 order); little-endian would land on 0x0001.
+        assert_eq!(read_reg(&mut d, &[0x01, 0x00], 1), [0xbb]);
+        write_reg(&mut d, &[0x01, 0x00], &[0x5c]);
+        assert_eq!(read_reg(&mut d, &[0x01, 0x00], 1), [0x5c]);
+        assert_eq!(read_reg(&mut d, &[0x00, 0x01], 1), [0xaa]);
+    }
+
+    #[test]
+    fn regfile_read_past_end_is_zero_and_write_extends_the_shadow() {
+        let state = new_state();
+        install_regfile(&state, 1, &[1, 2, 3]);
+        let mut d = reg_device(&state);
+        assert_eq!(read_reg(&mut d, &[0], 5), [1, 2, 3, 0, 0]);
+        write_reg(&mut d, &[5], &[0x77]);
+        assert_eq!(read_reg(&mut d, &[3], 4), [0, 0, 0x77, 0]);
+    }
+
+    #[test]
+    fn regfile_pointer_wraps_at_the_address_space() {
+        let state = new_state();
+        install_regfile(&state, 1, &[0xa0, 0xa1]);
+        let mut d = reg_device(&state);
+        assert!(d.start(false));
+        assert!(d.write(0xff));
+        assert!(d.write(0xee));
+        assert!(d.start(true));
+        assert_eq!(d.read(), 0xa0, "the data write at 0xff wrapped the pointer to register 0");
+    }
+
+    #[test]
+    fn regfile_nack_nacks_and_leaves_the_shadow_and_pointer_alone() {
+        let state = new_state();
+        install_regfile(&state, 1, &[0xa0, 0xa1, 0xa2]);
+        let mut d = reg_device(&state);
+        write_reg(&mut d, &[1], &[]);
+        BridgeState::lock(&state).i2c.entry((0, 0x42)).or_default().nack = true;
+        assert!(!d.start(false));
+        assert!(!d.write(0));
+        assert!(!d.write(0xee));
+        assert!(!d.start(true));
+        BridgeState::lock(&state).i2c.entry((0, 0x42)).or_default().nack = false;
+        assert!(d.start(true));
+        assert_eq!(d.read(), 0xa1, "the nacked write moved neither pointer nor shadow");
+    }
+
+    #[test]
+    fn regfile_and_queue_modes_replace_each_other_per_address() {
+        let state = new_state();
+        let mut d = reg_device(&state);
+        BridgeState::lock(&state).set_queue((0, 0x42), &[0xde, 0xad]);
+        assert!(d.start(true));
+        assert_eq!(d.read(), 0xde);
+        install_regfile(&state, 1, &[0x11, 0x22]);
+        assert_eq!(read_reg(&mut d, &[0], 3), [0x11, 0x22, 0], "the queued 0xad is not consulted");
+        BridgeState::lock(&state).set_queue((0, 0x42), &[0x99]);
+        assert!(d.start(true));
+        assert_eq!(d.read(), 0x99, "back in queue mode");
+        assert_eq!(d.read(), 0xff, "an empty queue still reads 0xff");
     }
 }
