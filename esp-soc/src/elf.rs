@@ -155,16 +155,29 @@ fn parse_with_copy_limit(d: &[u8], mut remaining: usize) -> Result<Elf, String> 
 
 
 impl Elf {
-    pub fn idf_version(&self) -> Option<&str> {
+    /// The `esp_app_desc` symbol's bytes (at least the 144 bytes up to `idf_ver`), wherever the
+    /// descriptor was linked: an alloc section or a load segment.
+    fn app_desc_bytes(&self) -> Option<&[u8]> {
         let addr = *self.by_name.get("esp_app_desc")?;
-        let data = self.sections.iter().filter(|s| !s.is_bss).map(|s| (s.addr, s.data.as_slice()))
+        self.sections.iter().filter(|s| !s.is_bss).map(|s| (s.addr, s.data.as_slice()))
             .chain(self.segments.iter().map(|s| (s.vaddr, s.data.as_slice())))
             .find_map(|(base, bytes)| addr.checked_sub(base).and_then(|off| bytes.get(off as usize..))
-                .filter(|bytes| bytes.len() >= 144))?;
+                .filter(|bytes| bytes.len() >= 144))
+    }
+
+    pub fn idf_version(&self) -> Option<&str> {
+        let data = self.app_desc_bytes()?;
         if data[..4] != 0xabcd5432u32.to_le_bytes() { return None; }
         // esp_app_desc_t: magic, secure version, two reserved words, version/name[32], time/date[16].
         let version = &data[112..144];
         std::str::from_utf8(&version[..version.iter().position(|&b| b == 0)?]).ok()
+    }
+
+    /// Project name and version from the embedded `esp_app_desc` (`version[32]` at 16,
+    /// `project_name[32]` at 48; see `crate::partition`), for matching this ELF against the
+    /// app image in flash.
+    pub fn app_desc(&self) -> Option<crate::partition::AppDesc> {
+        crate::partition::AppDesc::from_desc_bytes(self.app_desc_bytes()?)
     }
 }
 
@@ -219,9 +232,13 @@ mod tests {
         elf.by_name.insert("esp_app_desc".into(), 0x3c000020);
         let mut data = vec![0; 256];
         data[..4].copy_from_slice(&0xabcd5432u32.to_le_bytes());
+        data[16..21].copy_from_slice(b"2.0.1");
+        data[48..54].copy_from_slice(b"myproj");
         data[112..118].copy_from_slice(b"v5.5.4");
         elf.sections.push(Section { name: ".flash.appdesc".into(), addr: 0x3c000020, data, is_bss: false });
         assert_eq!(elf.idf_version(), Some("v5.5.4"));
+        let desc = elf.app_desc().unwrap();
+        assert_eq!((desc.project_name.as_str(), desc.version.as_str()), ("myproj", "2.0.1"));
         elf.sections[0].data[0] = 0;
         assert_eq!(elf.idf_version(), None);
         elf.sections[0].data.truncate(118);
