@@ -416,3 +416,37 @@ fn radio154_injects_into_the_c6_and_refuses_other_chips() {
     assert_eq!(receive(s3.0, &frame, -65, 255), 1, "no 802.15.4 radio on the S3");
     assert_eq!(take(s3.0), 0);
 }
+
+/// The register-file I2C install: refused on a plain machine, accepted on a bridge
+/// machine before boot, and bad arguments (null buffer, empty/oversized contents,
+/// register width other than 1/2, out-of-range bus/address) rejected with 2.
+/// Guest readback through firmware is the integrator's bridge-proof concern; the
+/// device semantics themselves are unit-tested in `host_bridge.rs`.
+#[test]
+fn bridge_i2c_regfile_set_reports_bridge_and_bad_args() {
+    let data = [0x11u8, 0x22];
+    // SAFETY: each emulator is live and used by this thread alone; the buffers are readable for the calls.
+    let regfile = |e: *mut esp32sim_wasm::Emu, bus: u32, addr: u32, width: u32, d: &[u8]| unsafe {
+        esp32sim_bridge_i2c_regfile_set(e, bus, addr, width, d.as_ptr(), d.len())
+    };
+    let plain = Emu::new("none", 4, 0);
+    assert_eq!(regfile(plain.0, 0, 0x42, 1, &data), 1, "not a bridge machine");
+
+    // SAFETY: the board name is readable and the returned pointer is checked for null.
+    let e = unsafe { esp32sim_new_bridge(b"none".as_ptr(), 4, 4, 0) };
+    assert!(!e.is_null(), "bridge machine on the bare S3 board");
+    let bridge = Emu(e);
+    assert_eq!(regfile(bridge.0, 0, 0x42, 1, &data), 0);
+    assert_eq!(regfile(bridge.0, 0, 0x42, 2, &data), 0, "reinstalling replaces the device");
+    assert_eq!(regfile(bridge.0, 0, 0x42, 0, &data), 2, "register width 0");
+    assert_eq!(regfile(bridge.0, 0, 0x42, 3, &data), 2, "register width 3");
+    assert_eq!(regfile(bridge.0, 0, 0x42, 1, &[]), 2, "empty contents");
+    assert_eq!(regfile(bridge.0, 256, 0x42, 1, &data), 2, "bus out of range");
+    assert_eq!(regfile(bridge.0, 0, 128, 1, &data), 2, "address out of range");
+    // SAFETY: as above; the length is rejected before the buffer is read.
+    assert_eq!(unsafe { esp32sim_bridge_i2c_regfile_set(bridge.0, 0, 0x42, 1, data.as_ptr(), 65_537) }, 2, "past 64 KiB");
+    // SAFETY: the null is the bad argument under test; nothing may be dereferenced.
+    assert_eq!(unsafe { esp32sim_bridge_i2c_regfile_set(bridge.0, 0, 0x42, 1, std::ptr::null(), 2) }, 2, "null buffer");
+    // SAFETY: the bridge emulator is live and exclusively borrowed by this test.
+    assert_eq!(unsafe { esp32sim_bridge_i2c_set(bridge.0, 0, 0x42, data.as_ptr(), data.len()) }, 0, "queue mode still installs");
+}
