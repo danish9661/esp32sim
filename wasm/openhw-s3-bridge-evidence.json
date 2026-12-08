@@ -4,7 +4,7 @@
   "flash_mb": 4,
   "psram_mb": 2,
   "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "0bfde8b98d8d45f6317f812cae93229b8b6041756267509505adf10eacd9eea4",
+  "wasmSha256": "6174114edebad343aad90ad1f354e367054cbe91773282deb3904c0b540d14b8",
   "firmware": {
     "rom": "sha256 pending",
     "app": "sha256 pending"

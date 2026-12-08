@@ -1,8 +1,8 @@
 {
   "artifact": "wasm/esp32sim-bridge.wasm",
-  "bytes": 4278184,
-  "sha256": "895173d62567d99bcec475198fc8dba49702e7959b8f851fbe3524040b6f9b5b",
-  "md5": "13228d2a1a67073efd20fbc5fc1f000d",
+  "bytes": 4814270,
+  "sha256": "6174114edebad343aad90ad1f354e367054cbe91773282deb3904c0b540d14b8",
+  "md5": "c14af53ad9251ef6f185ed9b4473a7c2",
   "exports": [
     "esp32sim_new_bridge",
     "esp32sim_bridge_gpio_set",
@@ -12,6 +12,7 @@
     "esp32sim_bridge_i2c_set",
     "esp32sim_bridge_i2c_take",
     "esp32sim_bridge_i2c_nack",
+    "esp32sim_bridge_i2c_regfile_set",
     "esp32sim_bridge_spi_set",
     "esp32sim_bridge_spi_take",
     "esp32sim_bridge_pwm_hz",
@@ -29,6 +30,7 @@
     "esp32sim_bridge_i2c_set",
     "esp32sim_bridge_i2c_take",
     "esp32sim_bridge_i2c_nack",
+    "esp32sim_bridge_i2c_regfile_set",
     "esp32sim_bridge_spi_set",
     "esp32sim_bridge_spi_take",
     "esp32sim_bridge_pwm_hz",

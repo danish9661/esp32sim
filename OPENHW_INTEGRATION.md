@@ -1402,3 +1402,80 @@ passes; `bridge-proof.mjs` all-green on S3/C3/C6;
 `0bfde8b98d8d45f6317f812cae93229b8b6041756267509505adf10eacd9eea4`, 119 exports
 (the 115 of §26 plus the four `radio154` exports; `esp32sim_set_mac` now honoured
 on C3/S3/C6 as well as classic ESP32).
+
+## 28. Thread completion and Phase-1 engine batch (2026-12-08)
+
+Four agents in parallel worktrees off `3ee04d35`, integrated as merges
+`thread/finish` (`e3a5f65a`), `wasm/i2c-regfile` (`befc8628`),
+`esp-periph/timg-wdt` (`5730c828`), `esp-soc/ota-boot` (`0d50288e`); the only
+conflict was both appended tests at the end of `wasm/tests/abi.rs` (kept both).
+
+**Guest enhanced ACKs.** When firmware writes `ENHACK_GENERATE_DONE_NOTIFY`
+(0x7c, IDF 5.5.4 `ieee802154_struct.h`) during `TX_ENH_ACK` for a version-2 AR
+frame, the bus fetches the frame at `DMA_TX_ADDR` and that exact frame (guest
+CSL/link-metric IEs, pending bit, addressing) goes on the air instead of the
+synthesised ACK; no notify by turnaround expiry sends the synthesised ACK.
+Exactly one ACK per frame either way. Deviations from IDF, documented in code:
+synthesised fallback exists (IDF sends nothing without a generator), the
+deadline is turnaround expiry rather than `TX_ACK_TIMEOUT`, and the fetch
+happens at the notify write. Note OpenThread's own data frames are 802.15.4-2006,
+so OT-to-OT traffic takes the plain hardware ACK even on silicon; the enhack
+path fires for v2 AR frames. The two-instance proof
+(`wasm/openhw-probe/thread-two-instance-proof.mjs`, IDF `ot_cli` firmware, two
+module instances pumping `radio154` frames) verifies leader+child attach and a
+guest-generated enhanced ACK `[12 28 77 ff ff 34 12]` to a crafted v2 probe.
+
+**WASM 802.15.4 ABI additions.** `esp32sim_radio154_set_pending(emu, short,
+pending)` drives the frame-pending table (sleepy-child/page-as-parent flows);
+`esp32sim_radio154_receive_ch` adds a channel argument (rc 4 = wrong channel,
+not delivered, checked after bad-args/non-C6 and before not-listening);
+`esp32sim_radio154_chan(emu, index)` returns the channel captured at TX/ACK
+start. Worker drains post `{radio154, radio154Ch}`; copies stay identical.
+
+**I2C register-file bridge device.** New
+`esp32sim_bridge_i2c_regfile_set(e, bus, addr, reg_width, ptr, len)` installs a
+shadow-register device (rc 1 not a bridge machine, 2 bad args: null/empty/>64KiB
+contents, width not 1/2, bus>255, addr>127). First `reg_width` bytes of a write
+set the register pointer, which persists across STOP (as every in-tree device
+model), subsequent bytes write the shadow (extends with zeros, wraps at the
+address space), reads return shadow bytes auto-incrementing (past the end:
+0x00). Two-byte register addresses are big-endian, matching every 2-byte device
+in-tree (GT911, OV5640). Last `_set` wins per address against the older scripted
+byte-queue mode; txn capture and the NACK flag are shared. Firmware-level
+readback proof (guest writes a register address, reads an ID register with
+repeated start) remains to be added on top of the unit/ABI tests.
+
+**TIMG watchdog.** The shared `TimerGroup` now counts watchdog stages over
+delivered APB ticks/prescaler: stage interrupt sets `INT_RAW` at the per-chip
+bit (**2** on S3/P4/classic, **1** on C3/C6 — IDF 5.5.4 `timer_group_reg.h` per
+chip) and the matrix source; `WDTFEED` restarts counter/stage, raw clears via
+`INT_CLR`. S31 keeps its own `Mwdt`. Limits: reset stages set a flag no SoC
+polls yet (counter stops until fed; no reboot), `WPROTECT` is stored not
+enforced, `USE_XTAL` is ignored (C3/C6 expiry at ~half the XTAL-based wall time;
+S3/classic/P4 APB-sourced unaffected).
+
+**OTA-aware boot + multi-ELF.** New `esp-soc/src/partition.rs`: partition-table
+parsing and otadata selection exactly as IDF 5.5.4's bootloader (CRC over the
+4 seq bytes only; active copy = larger valid seq; candidates: otadata slot →
+backwards to factory → remaining OTA slots → test). `Machine::boot_app_auto()`
+tries candidates in order (skipping erased/out-of-flash slots); the WASM
+app-direct path uses it when a table is present and falls back to the historical
+fixed `0x10000`. Deviations: no MD5 entry verification, no anti-rollback
+secure-version check. `add_symbols` now keeps every ELF and re-matches symbols
+to the running app's `esp_app_desc` (project+version) at boot/reboot, logging a
+mismatch once; consequence: with several `--elf` files only the matching app's
+symbols stay applied after boot (bootloader+app merged tracing loses the
+bootloader's symbols; pre-boot stub resolution improves).
+
+**Checks on the integrated tree:** both Clippy steps pass;
+`ESP32SIM_ROM_DIR=<fw> cargo test --release --workspace --no-fail-fast --
+--include-ignored --skip external_` → **2431 passed, 0 failed** (goldens
+unchanged, none regenerated); `wasm-test.mjs hello c3-hello c6-hello
+c6-energy-scan c6-contiki c6-rpl-net` pass; `thread-two-instance-proof` OK
+(guest-generated enhack seen, synth fallbacks 0); `bridge-proof.mjs` all-green
+S3/C3/C6; `check-evidence-privacy.mjs` passes.
+
+**Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt (`wasm-opt -O3 -g`), 4,814,270
+bytes, SHA-256 `6174114edebad343aad90ad1f354e367054cbe91773282deb3904c0b540d14b8`,
+123 exports; `wasm/openhw-bridge-exports.json` refreshed (16 required bridge
+exports incl. `esp32sim_bridge_i2c_regfile_set`, missing []).
