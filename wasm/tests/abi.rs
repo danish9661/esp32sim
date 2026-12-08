@@ -378,3 +378,41 @@ fn c6_station_frames_reach_the_network_panel() {
     // IPv4 (20-byte header) carrying UDP to the DHCP server port
     assert!(frames.iter().any(|f| ethertype(f) == 0x0800 && f[24 + 9] == 17 && u16::from_be_bytes([f[24 + 22], f[24 + 23]]) == 67), "DHCP");
 }
+
+/// The C6's IEEE 802.15.4 radio through the page ABI: a PSDU in, the guest's frames out;
+/// the codes for a machine without the radio, for bad arguments, and for a radio that is
+/// not listening (offered, not taken).
+#[test]
+fn radio154_injects_into_the_c6_and_refuses_other_chips() {
+    // A data frame (PAN compression, short broadcast destination) in the shape the
+    // radio's own tests use.
+    let frame = [0x41u8, 0xd8, 0x01, 0xcd, 0xab, 0xff, 0xff, 0x01, 0x01, 0x01, 0x00, 0x01, 0x74, 0x12, 0x00, 0x07, 0, 0, 0];
+    // SAFETY: each emulator is live and used by this thread alone; the buffers are readable for the calls.
+    let receive = |e: *mut esp32sim_wasm::Emu, d: &[u8], rssi: i32, lqi: u32| unsafe { esp32sim_radio154_receive(e, d.as_ptr(), d.len(), rssi, lqi) };
+    // SAFETY: as above.
+    let take = |e: *mut esp32sim_wasm::Emu| unsafe { esp32sim_radio154_take(e) };
+
+    let c6 = Emu::new("esp32c6", 4, 0);
+    assert_eq!(receive(c6.0, &frame, -65, 255), 3, "the radio is not listening yet: offered, not taken");
+    assert_eq!(receive(c6.0, &frame[..2], -65, 255), 2, "shorter than a MAC header");
+    assert_eq!(receive(c6.0, &[0u8; 126], -65, 255), 2, "past the 125-byte PSDU without FCS");
+    // SAFETY: the nulls are the bad arguments under test; nothing may be dereferenced.
+    assert_eq!(unsafe { esp32sim_radio154_receive(std::ptr::null_mut(), frame.as_ptr(), frame.len(), -65, 255) }, 2);
+    // SAFETY: as above.
+    assert_eq!(unsafe { esp32sim_radio154_receive(c6.0, std::ptr::null(), frame.len(), -65, 255) }, 2);
+    assert_eq!(take(c6.0), 0, "the guest has sent nothing");
+    // SAFETY: `c6` is live; the index is past the empty batch.
+    assert!(unsafe { esp32sim_radio154_ptr(c6.0, 0) }.is_null());
+    // SAFETY: as above.
+    assert_eq!(unsafe { esp32sim_radio154_len(c6.0, 0) }, 0);
+    // SAFETY: null takes and reads nothing.
+    assert_eq!(unsafe { esp32sim_radio154_take(std::ptr::null_mut()) }, 0);
+    // SAFETY: as above.
+    assert!(unsafe { esp32sim_radio154_ptr(std::ptr::null(), 0) }.is_null());
+    // SAFETY: as above.
+    assert_eq!(unsafe { esp32sim_radio154_len(std::ptr::null(), 0) }, 0);
+
+    let s3 = Emu::new("none", 4, 0);
+    assert_eq!(receive(s3.0, &frame, -65, 255), 1, "no 802.15.4 radio on the S3");
+    assert_eq!(take(s3.0), 0);
+}
