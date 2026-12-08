@@ -322,3 +322,84 @@ fn full_ble_script_connect_read_and_stop() {
     let stopped = r.stderr.lines().find(|l| l.starts_with("[ble-central] stopped")).unwrap();
     assert!((1_200_000..1_260_000).contains(&time(stopped, "hus=")));
 }
+
+/// The `examples/ble-tx-power` markers as the real C3 controller answers them in full mode;
+/// the virtual modes must reproduce them line for line. `init_scan` is the pair of enhanced
+/// INIT/SCAN lines, which differ only on the C6 (INIT aliased onto SCAN in its bt.c).
+fn tx_power_run(bin: &str, rom: &str, chip: &str, ble: &[&str], init_scan: [&str; 2]) {
+    const FW: &str = "web/wasm/fw/public";
+    let (bootloader, ptable, app) = (format!("{FW}/{chip}-ble-tx-power-bootloader.bin"),
+        format!("{FW}/{chip}-ble-tx-power-ptable.bin"), format!("{FW}/{chip}-ble-tx-power.bin"));
+    let mut args = vec!["--rom", rom, "--boot", "rom", "--flash-mb", "4", "--no-dump",
+        "--bootloader", &bootloader, "--ptable", &ptable, "--app", &app];
+    if chip == "s3" { args.extend(["--board", "none", "--console", "uart0"]); }
+    args.extend(ble);
+    args.extend(["--max-seconds", "3"]);
+    let r = common::run(bin, &args);
+    for line in [
+        "txpwr: pre-init get_default=255 get_adv=255",
+        "txpwr: begin controller_status=2",
+        "txpwr: initial get_default=11 get_adv=11 get_scan=11 get_conn0=255",
+        "txpwr: legacy set_adv=P9 rc=0 get_adv=11",
+        "txpwr: legacy set_default=N0 rc=0 get_default=8 get_scan=8 get_conn0=255",
+        "txpwr: legacy set_scan=P6 rc=0 get_scan=10",
+        "txpwr: legacy set_conn0=P12 rc=-1 get_conn0=255",
+        "txpwr: legacy set_bad_type rc=262 get_bad_type=255",
+        "txpwr: legacy set_adv_bad_level rc=-1 get_adv=11",
+        "txpwr: enh set_adv0=P12 rc=0 get_adv0=12 get_adv1=12 get_legacy_adv=12",
+        "txpwr: enh set_default=N3 rc=0 get_default=7 get_legacy_default=7",
+        init_scan[0],
+        init_scan[1],
+        "txpwr: enh set_conn0=P6 rc=-1 get_conn0=255 get_legacy_conn0=255",
+        "txpwr: enh set_bad_type rc=262 get_bad_type=255",
+        "txpwr: enh set_adv0_bad_level rc=-1 get_adv0=12",
+        "txpwr: end controller_status=2",
+        "txpwr: advertising name=esp32sim service=180f interval_units=160 channels=37,38,39",
+    ] {
+        assert!(r.stdout.contains(line), "missing `{line}`:\n{}", r.stdout);
+    }
+    assert!(!r.stdout.contains("Guru Meditation") && !r.stdout.contains("assert"), "{}", r.stdout);
+    if chip != "s3" {
+        // The S3 exception counter also counts routine Xtensa traps (the committed candle
+        // shows ~9k in 3 s), so only the RISC-V chips assert on it.
+        assert!(r.stderr.contains("0 exceptions"), "{}", r.stderr);
+    }
+}
+
+const TX_POWER_INIT_SCAN: [&str; 2] = [
+    "txpwr: enh set_scan=P9 rc=0 get_scan=11 get_legacy_scan=11 get_init=7",
+    "txpwr: enh set_init=N6 rc=0 get_init=6 get_scan=11",
+];
+
+#[test]
+#[ignore = "needs the ESP32-C3 mask ROM ELF fetched by CI"]
+fn ble_tx_power_c3_full() {
+    let rom = common::rom("esp32c3_rev3").to_str().unwrap().to_owned();
+    tx_power_run(env!("CARGO_BIN_EXE_esp32sim-c3"), &rom, "c3", &["--ble", "full", "--ble-observe"], TX_POWER_INIT_SCAN);
+}
+
+#[test]
+#[ignore = "needs the ESP32-C3 mask ROM ELF fetched by CI"]
+fn ble_tx_power_c3_virtual() {
+    let rom = common::rom("esp32c3_rev3").to_str().unwrap().to_owned();
+    tx_power_run(env!("CARGO_BIN_EXE_esp32sim-c3"), &rom, "c3",
+        &["--elf", "web/wasm/fw/public/c3-ble-tx-power.symbols.elf", "--ble"], TX_POWER_INIT_SCAN);
+}
+
+#[test]
+#[ignore = "needs the ESP32-S3 mask ROM ELF fetched by CI"]
+fn ble_tx_power_s3_virtual() {
+    let rom = common::rom("esp32s3_rev0").to_str().unwrap().to_owned();
+    tx_power_run(env!("CARGO_BIN_EXE_esp32sim"), &rom, "s3",
+        &["--elf", "web/wasm/fw/public/s3-ble-tx-power.symbols.elf", "--ble"], TX_POWER_INIT_SCAN);
+}
+
+#[test]
+#[ignore = "needs the ESP32-C6 mask ROM ELF fetched by CI"]
+fn ble_tx_power_c6_virtual() {
+    let rom = common::rom("esp32c6_rev0").to_str().unwrap().to_owned();
+    tx_power_run(env!("CARGO_BIN_EXE_esp32sim-c6"), &rom, "c6",
+        &["--elf", "web/wasm/fw/public/c6-ble-tx-power.elf", "--ble"],
+        ["txpwr: enh set_scan=P9 rc=0 get_scan=11 get_legacy_scan=11 get_init=11",
+         "txpwr: enh set_init=N6 rc=0 get_init=6 get_scan=6"]);
+}

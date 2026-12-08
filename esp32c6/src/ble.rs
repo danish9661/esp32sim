@@ -31,6 +31,8 @@ enum Hook {
     Acl,
     PowerGet,
     PowerSet,
+    PowerGetEnhanced,
+    PowerSetEnhanced,
 }
 #[derive(Default)]
 enum Receive {
@@ -55,6 +57,7 @@ pub struct Ble {
     status: u32,
     heap: u32,
     callback: u32,
+    pub tx_power: esp_soc::ble::vhci::TxPower,
     task_created: bool,
     receive: Receive,
     pub(crate) original_flash: Option<(usize, Vec<u8>)>,
@@ -89,7 +92,15 @@ impl Ble {
             ("esp_bt_mem_release", Hook::Release),
             ("esp_ble_tx_power_get", Hook::PowerGet),
             ("esp_ble_tx_power_set", Hook::PowerSet),
+            ("esp_ble_tx_power_get_enhanced", Hook::PowerGetEnhanced),
+            ("esp_ble_tx_power_set_enhanced", Hook::PowerSetEnhanced),
         ] { if let Some(&pc) = symbols.get(name) { next.kinds.insert(pc, kind); } }
+        // IDF v5.5.4's C6 header: levels N15..P20 (3..=15), Kconfig default P9, INIT aliased to
+        // SCAN in bt.c (`esp32c6/bt.c:1505`), failures ESP_FAIL/`ESP_ERR_NOT_SUPPORTED`.
+        next.tx_power = esp_soc::ble::vhci::TxPower::new(esp_soc::ble::vhci::TxPowerParams {
+            min_level: 3, max_level: 15, initial: 11, init_aliases_scan: true,
+            bad_level_rc: u32::MAX, bad_type_rc: 0x106,
+        });
         for name in [
             "npl_freertos_funcs_init",
             "npl_freertos_funcs_get",
@@ -121,6 +132,7 @@ impl Ble {
         self.session.reset();
         self.log(cycles);
         self.status = 0;
+        self.tx_power.reset();
         self.heap = 0;
         self.callback = 0;
         self.task_created = false;
@@ -389,6 +401,7 @@ pub fn intercept(cpu: &mut Cpu, bus: &mut SocBus) -> bool {
             } else {
                 bus.ble.status = 0;
                 bus.ble.callback = 0;
+                bus.ble.tx_power.reset();
                 bus.ble.session.reset();
                 let cycles = bus.cycles;
                 bus.ble.log(cycles);
@@ -446,8 +459,16 @@ pub fn intercept(cpu: &mut Cpu, bus: &mut SocBus) -> bool {
                 return true;
             }
         }
-        Hook::PowerGet => result = 5,
-        Hook::PowerSet => {}
+        Hook::PowerGet | Hook::PowerSet | Hook::PowerGetEnhanced | Hook::PowerSetEnhanced => {
+            let ready = bus.ble.status != 0;
+            let connected = bus.ble.session.is_connected();
+            result = match hook {
+                Hook::PowerGet => bus.ble.tx_power.get_legacy(arg, ready, connected),
+                Hook::PowerSet => bus.ble.tx_power.set_legacy(arg, cpu.x[11], ready, connected),
+                Hook::PowerGetEnhanced => bus.ble.tx_power.get_enhanced(arg, cpu.x[11] as u16, ready, connected),
+                _ => bus.ble.tx_power.set_enhanced(arg, cpu.x[11] as u16, cpu.x[12], ready, connected),
+            };
+        }
     }
     cpu.return_from_stub(bus, result);
     true
@@ -498,6 +519,10 @@ mod tests {
             "r_os_mbuf_free_chain",
             "xTaskCreatePinnedToCore",
             "vTaskDelay",
+            "esp_ble_tx_power_get",
+            "esp_ble_tx_power_set",
+            "esp_ble_tx_power_get_enhanced",
+            "esp_ble_tx_power_set_enhanced",
         ];
         let mut symbols: HashMap<String, u32> =
             names.into_iter().enumerate().map(|(i, name)| (name.into(), FLASH_LOW + 0x200 + i as u32 * 4)).collect();
@@ -771,6 +796,32 @@ mod tests {
         assert_eq!(cpu.x[5], CALLBACK);
         assert_eq!(&cpu.x[10..13], &[2, HEAP, 19]);
     }
+
+    #[test]
+    fn tx_power_hooks_answer_legacy_and_enhanced_calls() {
+        let (mut bus, symbols) = fixture();
+        bus.ble.status = 2;
+        let call = |bus: &mut SocBus, name: &str, args: [u32; 3]| {
+            let mut cpu = caller(symbols[name], args[0]);
+            cpu.x[11] = args[1];
+            cpu.x[12] = args[2];
+            assert!(intercept(&mut cpu, bus), "{name}");
+            cpu.x[10]
+        };
+        // enhanced ADV handle 0 = 12, visible through the legacy ADV get (9)
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_set_enhanced", [1, 0, 12]), 0);
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get_enhanced", [1, 0, 0]), 12);
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get", [9, 0, 0]), 12);
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_set", [9, 16, 0]), u32::MAX, "bad level");
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get_enhanced", [99, 0, 0]), 255, "bad type");
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_set_enhanced", [2, 0, 2]), u32::MAX, "below C6 floor");
+        // C6 bt.c maps enhanced INIT onto SCAN
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_set_enhanced", [3, 0, 6]), 0);
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get_enhanced", [2, 0, 0]), 6);
+        bus.ble.status = 0;
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get", [11, 0, 0]), 255, "before init");
+    }
+
     #[test]
     fn native_enable_checks_version_and_symbol_extent() {
         let (mut bus, symbols) = fixture();
