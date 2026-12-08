@@ -169,6 +169,27 @@ fn s31_boards_and_imu_motion() {
     assert_eq!(unsafe { esp32sim_cpu_hz(e.0) }, 320e6);
 }
 
+/// The console choice: 0 both, 1 uart0 only, 2 usb only, on the S3, the C6 and the P4+C6
+/// pair; a mode outside those and a null emulator are refused with 1 and change nothing.
+#[test]
+fn console_choice_takes_its_modes_and_refuses_bad_args() {
+    for board in ["none", "esp32c6", "esp32p4+c6"] {
+        let e = Emu::new(board, 4, 0);
+        for mode in [0, 1, 2] {
+            // SAFETY: `e.0` is live and exclusively borrowed by this test.
+            assert_eq!(unsafe { esp32sim_set_console(e.0, mode) }, 0, "{board} mode {mode}");
+        }
+        // SAFETY: as above.
+        assert_eq!(unsafe { esp32sim_set_console(e.0, 3) }, 1, "{board}: no mode 3");
+        // SAFETY: as above.
+        assert_eq!(unsafe { esp32sim_set_console(e.0, u32::MAX) }, 1, "{board}: no mode 2^32-1");
+    }
+    // SAFETY: the nulls are the bad arguments under test; nothing may be dereferenced.
+    assert_eq!(unsafe { esp32sim_set_console(std::ptr::null_mut(), 0) }, 1);
+    // SAFETY: as above.
+    assert_eq!(unsafe { esp32sim_set_console(std::ptr::null_mut(), 1) }, 1);
+}
+
 #[test]
 fn camera_binary_input_reports_boards_without_a_camera() {
     for board in ["none", "atech14", "waveshare-cam", "c3", "c6"] {

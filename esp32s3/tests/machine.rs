@@ -534,6 +534,49 @@ fn console_capture_and_backlog() {
     assert!(m.bus.periph.usb.tx_out.is_empty());
 }
 
+/// The web push is the only place the console choice filters: both (the default) pushes every
+/// tagged source, uart0/usb push only theirs (uart1 goes with them), a mid-run switch takes
+/// effect on the next drain, and the backlogs keep everything either way.
+#[test]
+fn web_console_choice_filters_the_serial_push() {
+    fn pushed(m: &mut esp32s3::Machine, web: &esp_soc::web::WebServer) -> Vec<String> {
+        m.drain_console();
+        web.take_outbox().into_iter().filter(|(kind, _)| *kind == 1).map(|(_, v)| String::from_utf8_lossy(&v).into_owned()).collect()
+    }
+    fn lines(m: &mut esp32s3::Machine, tag: &str) {
+        m.bus.periph.usb.tx_out = format!("usb-{tag}\n").into_bytes();
+        m.bus.periph.uart[0].tx_out = format!("uart0-{tag}\n").into_bytes();
+        m.bus.periph.uart[1].tx_out = format!("uart1-{tag}\n").into_bytes();
+    }
+    let mut m = machine();
+    let web = esp_soc::web::WebServer::queued();
+    m.web = Some(web.clone());
+
+    lines(&mut m, "default");
+    let out = pushed(&mut m, &web);
+    for src in ["usb", "uart0", "uart1"] { assert!(out.iter().any(|t| t.contains(&format!("\"src\":\"{src}\""))), "{src} in both mode: {out:?}"); }
+
+    assert!(m.console.set_web_console(1), "uart0 mode");
+    lines(&mut m, "uart0");
+    let out = pushed(&mut m, &web);
+    assert!(out.iter().any(|t| t.contains("\"src\":\"uart0\"") && t.contains("uart0-uart0")), "{out:?}");
+    assert!(!out.iter().any(|t| t.contains("usb-uart0") || t.contains("uart1-uart0")), "usb and uart1 filtered: {out:?}");
+    assert!(m.console.usb.ends_with(b"usb-uart0\n"), "the backlog kept what the page did not get");
+
+    assert!(m.console.set_web_console(2), "usb mode");
+    lines(&mut m, "usb");
+    let out = pushed(&mut m, &web);
+    assert!(out.iter().any(|t| t.contains("\"src\":\"usb\"") && t.contains("usb-usb")), "{out:?}");
+    assert!(!out.iter().any(|t| t.contains("uart0-usb") || t.contains("uart1-usb")), "uart0 and uart1 filtered: {out:?}");
+
+    assert!(m.console.set_web_console(0), "back to both, mid-run");
+    assert!(!m.console.set_web_console(3), "no mode 3");
+    assert_eq!(m.console.web_mask, 7, "a refused mode changed nothing");
+    lines(&mut m, "both");
+    let out = pushed(&mut m, &web);
+    for src in ["usb", "uart0", "uart1"] { assert!(out.iter().any(|t| t.contains(&format!("\"src\":\"{src}\""))), "{src} again in both mode: {out:?}"); }
+}
+
 /// The aggregate keeps the most recent output, between half of `CONSOLE_ALL_MAX` and all of it,
 /// without growing past it: a guest printing for hours costs no more.
 #[test]

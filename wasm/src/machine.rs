@@ -24,6 +24,9 @@ pub(super) trait MachineApi {
     fn observer(&mut self, name: &str, arg: &str) -> u32;
     fn reports(&mut self) -> String;
     fn set_jit(&mut self, enabled: bool);
+    /// Which tagged serial sources reach the page: 0 both (all, the default), 1 UART0 only,
+    /// 2 USB only. Returns 0, or 1 for a mode outside those.
+    fn set_console_mode(&mut self, mode: u32) -> u32;
     fn approximate_jit_timing(&mut self, cpi: u32, quantum: u32) -> u32;
     /// The virtual access point, on the chip with the radio.
     fn attach_wifi(&mut self, cfg: esp_soc::wifi::ApConfig) -> Result<(), String> { self.bus().attach_wifi(cfg, None) }
@@ -108,6 +111,7 @@ impl<S: Soc> MachineApi for Machine<S> {
         match self.set_approximate_jit_timing(cpi, quantum) { Ok(()) => 0, Err(reason) => { log(&reason); 1 } }
     }
     fn set_jit(&mut self, enabled: bool) { for core in &mut self.cores { xtensa_lx7::Core::set_jit(core, enabled); } }
+    fn set_console_mode(&mut self, mode: u32) -> u32 { if self.console.set_web_console(mode) { 0 } else { 1 } }
     fn net_monitor(&mut self, tap: esp_soc::netcap::NetTap) -> Result<(), String> {
         self.bus.set_net_tap(tap.clone())?;
         self.net_tap = Some(tap);   // the machine's web push hands its live frames to the page
@@ -148,10 +152,11 @@ impl<R: esp32p4::Revision> MachineApi for esp32p4::coproc::CoSim<R> {
     fn run_slice(&mut self, cycles: u32) -> u32 {
         let end = self.now_ns + (cycles as u64 * 25).div_ceil(9);
         let r = self.run_until(end);
-        // The P4's console reached the page as the machine printed it; the C6's is collected here.
+        // The P4's console reached the page as the machine printed it (its mode filtered it);
+        // the C6's is collected here, and goes out only in the both mode (every `web_mask` bit).
         let lines = std::mem::take(&mut self.lines);
         if let Some(w) = &self.p4.web {
-            for (_, line) in lines.iter().filter(|(c6, _)| *c6) {
+            for (_, line) in lines.iter().filter(|(c6, _)| *c6 && self.p4.console.web_mask & 7 == 7) {
                 w.send_text(&format!("{{\"t\":\"serial\",\"src\":\"c6\",\"data\":\"{}\\n\"}}", json_escape(line)));
             }
         }
@@ -173,6 +178,10 @@ impl<R: esp32p4::Revision> MachineApi for esp32p4::coproc::CoSim<R> {
     fn observer(&mut self, name: &str, arg: &str) -> u32 { MachineApi::observer(&mut self.p4, name, arg) }
     fn reports(&mut self) -> String { Machine::reports(&mut self.p4) }
     fn set_jit(&mut self, enabled: bool) { MachineApi::set_jit(&mut self.p4, enabled); MachineApi::set_jit(&mut self.c6.borrow_mut().m, enabled); }
+    // The mode lives on the P4, whose web the page drains: its own pushes are filtered by its
+    // `web_mask` as an ordinary machine's, and the `c6` lines in `run_slice` only go out in
+    // the both mode (mask 7, every bit), never in the UART0-only or USB-only modes.
+    fn set_console_mode(&mut self, mode: u32) -> u32 { MachineApi::set_console_mode(&mut self.p4, mode) }
     fn approximate_jit_timing(&mut self, _cpi: u32, _quantum: u32) -> u32 { log("[emu] approximate timing: not with a co-processor"); 1 }
     fn attach_wifi(&mut self, cfg: esp_soc::wifi::ApConfig) -> Result<(), String> { self.c6.borrow_mut().m.bus.attach_wifi(cfg, None) }
     fn add_wifi_ap(&mut self, cfg: esp_soc::wifi::ApConfig) -> Result<(), String> { self.c6.borrow_mut().m.bus.add_wifi_ap(cfg) }
