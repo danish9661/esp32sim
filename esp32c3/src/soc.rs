@@ -48,6 +48,8 @@ impl esp_soc::SocBus for SocBus {
     }
     fn ble_keep_log(&mut self) { self.ble.lines.keep(); }
     fn ble_log_take(&mut self) -> Option<String> { self.ble.lines.take() }
+    fn ble_att_claim(&mut self) { if !self.periph.ble_lc.enabled() { self.ble.session.claim_att() } }
+    fn ble_att_deliver(&mut self, deliver: &mut dyn FnMut(&esp_soc::ble::peer::AttEvent) -> bool) { if !self.periph.ble_lc.enabled() { self.ble.session.deliver_att(deliver) } }
     fn ble_nearby(&mut self, list: Vec<esp_soc::ble::peer::Nearby>) -> Result<(), String> { self.ble.set_nearby(list, self.cycles, periph::CPU_HZ) }
     fn ble_hci_forward(&mut self, enabled: bool) -> Result<(), String> {
         if self.ble.hooks.is_empty() { return Err("BLE HCI forwarding requires the virtual BLE controller and the application ELF".into()) }
@@ -102,7 +104,8 @@ impl esp_soc::SocBus for SocBus {
     }
     fn cycles(&self) -> u64 { self.cycles }
     fn report(&self) -> String {
-        self.periph.wifi.link.report()
+        let wifi = self.periph.wifi.link.report();
+        [(!wifi.is_empty()).then_some(wifi), self.periph.usb.report()].into_iter().flatten().collect::<Vec<_>>().join("\n")
     }
     fn next_deadline(&self) -> Option<u64> {
         let timer = if self.pins_active { self.pin_deadline() } else {
@@ -117,6 +120,11 @@ impl esp_soc::SocBus for SocBus {
     fn misc(&mut self) -> &mut Misc { &mut self.periph.misc }
     fn load_bytes(&mut self, addr: u32, data: &[u8]) -> Result<(), String> { SocBus::load_bytes(self, addr, data) }
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> { SocBus::write_flash(self, offset, data) }
+    fn read_flash(&self, offset: usize, len: usize) -> Option<&[u8]> {
+        self.flash.get(offset..).and_then(|tail| tail.get(..len))
+    }
+    fn flash_len(&self) -> usize { self.flash.len() }
+    fn flash_patch(&self) -> Option<(usize, &[u8])> { self.ble.original_flash.as_ref().map(|(off, bytes)| (*off, bytes.as_slice())) }
     /// Copy the RAM segments, map the flash-resident ones through the MMU, as the 2nd-stage bootloader would.
     fn boot_app(&mut self, app_off: usize) -> Result<u32, String> {
         let image = self.flash.get(app_off..).ok_or("app offset beyond flash")?;
@@ -161,7 +169,7 @@ impl esp_soc::SocBus for SocBus {
     /// Digital peripherals re-created, SRAM kept.
     fn reboot(&mut self, mac: [u8; 6]) -> u32 {
         self.ble.restore_flash(&mut self.flash);
-        self.ble.reset();
+        self.ble.reset(self.cycles, periph::CPU_HZ);
         let cause = self.periph.rtc.reset_cause;
         let mut old = std::mem::replace(&mut self.periph, periph::Peripherals::new(mac));
         let p = &mut self.periph;
@@ -177,6 +185,7 @@ impl esp_soc::SocBus for SocBus {
         p.adc.analog.set_stream_clock_offset(self.cycles); // the new peripheral clock starts at zero
         p.misc.log_unknown = old.misc.log_unknown;
         p.usb.connected = old.usb.connected;
+        p.usb.rx_dropped = old.usb.rx_dropped;
         p.rtc.reset_cause = cause;
         // The flash chip is on the board, not in the chip: its JEDEC capacity survives a reset.
         // (Real silicon reported 4 MB on every boot; without this the emulator re-detected the
@@ -191,6 +200,7 @@ impl esp_soc::SocBus for SocBus {
         self.mmu = [MMU_INVALID; MMU_ENTRIES];
         // the MMU and the flash bytes the BLE trampoline restored
         self.invalidate_code();
+        self.board.guest_reset(self.cycles, cause);
         self.attach_board_devices();
         for area in self.debug.iter() { esp_periph::Dispatch::debug(&mut self.periph, area, true); }
         self.periph.misc.log_all = self.debug.has("mmio");
@@ -213,6 +223,7 @@ impl esp_soc::SocBus for SocBus {
         u.host_input_queued(data);
         self.irq_dirty |= before != u.irq();
     }
+    fn uart_input_room(&self, n: usize) -> usize { self.periph.uart.get(n).map_or(0, |u| u.input_room()) }
     fn analog_set(&mut self, pin: u8, src: esp_periph::AnalogSource) {
         let offset = self.peripheral_clock_offset();
         self.periph.adc.analog.set(pin, src);

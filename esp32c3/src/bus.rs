@@ -331,7 +331,28 @@ impl SocBus {
             self.board.spi_transfer(2, &transfer.tx, transfer.rx_len)
         };
         self.periph.spi2.finish_transfer(transfer, &rx);
+        if let Some(data) = self.periph.spi2.dma_rx.take() { self.spi2_dma_rx(&data); }
         self.irq_dirty = true;
+    }
+
+    /// MISO of a GP-SPI2 transfer with DMA_CONF.DMA_RX_ENA (bit 27) into the GDMA IN channel of
+    /// trigger 0 (soc/esp32c3 gdma_channel.h:11 in IDF v5.5.5, :19 in v4.4.8), ended with SUC_EOF:
+    /// a master's inlink EOF is its transfer's end, whether SPI_RX_EOF_EN counts the bytes or waits
+    /// for TRANS_DONE (spi_reg.h:601-615, the same lines in v5.5.5 and v4.4.8). Without a running
+    /// IN channel the bytes are dropped. A MISO phase longer than the chain fills the chain and
+    /// raises IN_DSCR_EMPTY, plus the shared scatter's IN_DSCR_ERR (see the S3's `gpspi_dma_rx`).
+    #[cold]
+    #[inline(never)]
+    fn spi2_dma_rx(&mut self, data: &[u8]) {
+        let Some(ch) = self.periph.gdma.gdma.in_channel_for(0) else {
+            if self.periph.spi2.log { eprintln!("[spi2] {} MISO bytes by DMA, but no GDMA IN channel on trigger 0 runs", data.len()); }
+            return;
+        };
+        let mut channel = self.periph.gdma.gdma.inp[ch];
+        let mut irq_changed = false;
+        let _ = channel.receive(self, data, Some(data.len() as u32), false, Self::is_periph, &mut irq_changed);
+        self.irq_dirty |= irq_changed;
+        self.periph.gdma.gdma.inp[ch] = channel;
     }
 
     #[inline(never)]
@@ -471,7 +492,7 @@ impl SocBus {
         // A network around's frames carry its own channel and signal (`VirtualAp::rx_meta`)
         let (chan, rssi, log) = { let link = &self.periph.wifi.link; let (c, r) = link.rx_meta(frame); (c as u32, r, link.rx_log()) };
         let mut b = Vec::with_capacity(total);
-        // address-match bits (`StationLink::rx_match`): inherited from the S3 model, not measured on C3 silicon
+        // address-match bits (`StationLink::rx_match`), as C3 silicon sets them (docs/evidence/wifi-softap-rx-match)
         let fm = self.periph.wifi.link.rx_match(frame);
         let w0: u32 = fm | (rssi as u8 as u32);   // rssi (−40 dBm for the access point), 1 Mbps, legacy
         let w2: u32 = (chan << 16) | (chan << 20);                                        // channel, secondary

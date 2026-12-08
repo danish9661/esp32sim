@@ -86,6 +86,8 @@ impl esp_soc::SocBus for SocBus {
     fn ble_command(&mut self, command: &str) -> Result<(), String> { self.ble.command(command, self.cycles, periph::CPU_HZ) }
     fn ble_keep_log(&mut self) { self.ble.lines.keep(); }
     fn ble_log_take(&mut self) -> Option<String> { self.ble.lines.take() }
+    fn ble_att_claim(&mut self) { self.ble.session.claim_att() }
+    fn ble_att_deliver(&mut self, deliver: &mut dyn FnMut(&esp_soc::ble::peer::AttEvent) -> bool) { self.ble.session.deliver_att(deliver) }
     fn ble_nearby(&mut self, list: Vec<esp_soc::ble::peer::Nearby>) -> Result<(), String> { self.ble.set_nearby(list, self.cycles, periph::CPU_HZ) }
     fn ble_hci_forward(&mut self, enabled: bool) -> Result<(), String> {
         if self.ble.hooks.is_empty() { return Err("BLE HCI forwarding requires the virtual BLE controller and the application ELF".into()) }
@@ -144,6 +146,9 @@ impl esp_soc::SocBus for SocBus {
         cycles.saturating_mul(2).saturating_sub(self.clock_half).div_ceil(self.periph.cpu_scale_half())
     }
     fn next_deadline(&self) -> Option<u64> {
+        // A held UART interrupt is released by re-derivations: an idle core advances one cycle per round meanwhile.
+        // Tested first, so the common case pays one compare and no extra `chain` (the idle loop asks every round).
+        if self.ena_hold != 0 { return Some(1); }
         let timer = match self.periph.cycles_until_timer() {
             u32::MAX => None,
             n => Some(self.cpu_cycles_for_bus(u64::from(n)).max(1)),
@@ -157,6 +162,13 @@ impl esp_soc::SocBus for SocBus {
         &mut self.irq_dirty
     }
     fn refresh_irq(&mut self) -> bool {
+        // A newly enabled UART interrupt (`ENA_HOLD`): keep the lines dirty, so the next step ends (after one
+        // instruction in the interpreter, at the next load, store or block end in the native JIT) and re-derives them,
+        // until the held bits are released.
+        if self.ena_hold != 0 {
+            self.ena_hold -= 1;
+            if self.ena_hold == 0 { for u in &mut self.periph.uart { u.release(); } } else { self.irq_dirty = true; }
+        }
         true
     }
     fn misc(&mut self) -> &mut Misc {
@@ -168,6 +180,11 @@ impl esp_soc::SocBus for SocBus {
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> {
         SocBus::write_flash(self, offset, data)
     }
+    fn read_flash(&self, offset: usize, len: usize) -> Option<&[u8]> {
+        self.flash.get(offset..).and_then(|tail| tail.get(..len))
+    }
+    fn flash_len(&self) -> usize { self.flash.len() }
+    fn flash_patch(&self) -> Option<(usize, &[u8])> { self.ble.original_flash.as_ref().map(|(off, bytes)| (*off, bytes.as_slice())) }
     fn boot_app(&mut self, _app_off: usize) -> Result<u32, String> {
         Err("boot from ROM on the classic ESP32".into())
     }
@@ -175,7 +192,7 @@ impl esp_soc::SocBus for SocBus {
         self.deep_sleep = false;
         self.reset_psram();
         self.ble.restore_flash(&mut self.flash);
-        self.ble.reset();
+        self.ble.reset(self.cycles, periph::CPU_HZ);
         let cause = self.periph.rtc.0.reset_cause;
         let mut old = std::mem::replace(&mut self.periph, Peripherals::new(mac));
         for port in 0..2 { self.periph.i2s[port].inner.keep_rx_input(&mut old.i2s[port].inner); }
@@ -194,6 +211,7 @@ impl esp_soc::SocBus for SocBus {
         // ESP-IDF v5.5.4 esp32/rtc_cntl_reg.h:1615: WDTCONFIG0, not S3's +0x98.
         self.periph.rtc.0.ram.write(0x8c, 0);
         self.periph.rtc.0.reset_cause = cause;
+        self.board.guest_reset(self.cycles, cause);
         self.attach_board_devices();
         for area in self.debug.iter() {
             esp_periph::Dispatch::debug(&mut self.periph, area, true);
@@ -232,6 +250,7 @@ impl esp_soc::SocBus for SocBus {
             self.irq_dirty = true;
         }
     }
+    fn uart_input_room(&self, n: usize) -> usize { self.periph.uart.get(n).map_or(0, |u| u.0.input_room()) }
     fn gpio_release_input(&mut self, pin: u8) { self.periph.gpio.release_input(pin); self.ext0_wake(); self.irq_dirty = true; }
     fn gpio_state(&self, pin: u8) -> Option<esp_soc::GpioState> {
         // IDF v5.5.4 soc_caps.h:182 excludes 24 and 28–31. GPIO20 is only

@@ -23,9 +23,11 @@ pub enum ScriptAction { Gpio(u8, bool), Serial(String), Uart(usize, String), Sto
 /// The stop conditions that are not observers.
 pub struct Debug { pub stop_on_unimplemented: bool, pub stop_after_exceptions: u64 }
 
-/// Guest console output: everything ever printed (`all`), the per-source backlogs the web UI
+/// Guest console output: what all streams printed lately (`all`), the per-source backlogs the web UI
 /// replays to a late client, and what goes to stdout.
 pub struct Console {
+    /// every stream's output in order, the most recent `CONSOLE_ALL_MAX / 2` to `CONSOLE_ALL_MAX`
+    /// bytes of it: a guest that prints for hours would otherwise fill the host's memory
     pub all: Vec<u8>,
     pub usb: Vec<u8>,
     pub uart0: Vec<u8>,
@@ -36,10 +38,20 @@ pub struct Console {
     pub capture: bool,
 }
 
+/// What `Console::all` holds at most; past it the older half goes.
+pub const CONSOLE_ALL_MAX: usize = 16 << 20;
+
 /// Host actions scheduled at emulated times (`--script`, and the UI's encoder detents).
 pub struct Script { pub events: Vec<(u64, ScriptAction)>, pub pos: usize, pub log: bool, knob_next: u64,
                    /// UART0 text seen so far (capped) and where the pending wait started looking
                    uart0_seen: Vec<u8>, wait_mark: Option<usize> }
+
+impl Script {
+    /// Applied actions this many or more are dropped before more are added: the page's knob adds
+    /// four per detent for as long as it is turned, and `events[pos..]` is all that is still used.
+    pub const COMPACT_AT: usize = 1024;
+    fn compact(&mut self) { if self.pos >= Self::COMPACT_AT { self.events.drain(..self.pos); self.pos = 0; } }
+}
 
 /// Host conditions and links around a run (`--exit-on`, `--timeout`, `--uart-tcp`, `--uart1-tcp`). The stop
 /// conditions are tested where the console is drained, the sockets polled from the real-time pacing step: a run
@@ -77,7 +89,18 @@ pub struct Realtime {
 }
 
 struct WebState { last_push_cycles: u64, /// EX170: `CPU_HZ / display_push_hz()` as of the last evaluation (0 = not evaluated yet); boards are fixed once booted.
-    push_interval: u64, audio_sent: usize, ring_updates: u64, grid_updates: Vec<u64>, px_pending: u64, px_sent: u64, px_deferred: bool, cam_pushed: u64, cam_sent: bool }
+    push_interval: u64, audio_sent: u64, ring_updates: u64, grid_updates: Vec<u64>, px_pending: u64, px_sent: u64, px_deferred: bool,
+    /// Change counters of the extra panels (a bare board can show several), and how many display
+    /// slots the page has been told about.
+    px_sent_extra: Vec<u64>, panels_announced: usize, cam_pushed: u64, cam_sent: bool,
+    /// the page's GPIO trace (`gpio_trace`), kept after it is turned off so it can still be saved;
+    /// its generation (new at each start, never repeated in this process), the sequence number of
+    /// the next edge to push, and whether the page has its state yet
+    gpio_trace: Option<std::sync::Arc<std::sync::Mutex<crate::observers::GpioTrace>>>, trace_gen: u64, trace_sent: u64, trace_state: bool }
+
+/// The last GPIO trace generation handed out in this process: a page that sees another one knows
+/// the trace it drew is gone, even after the machine was replaced.
+static TRACE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub struct Machine<S: Soc> {
     pub mac: [u8; 6],
@@ -120,6 +143,8 @@ pub struct Machine<S: Soc> {
     /// can bring the machine back up after the reset. Otherwise the message is ignored, so a run
     /// that stops at a chip reset is not ended from the page.
     pub web_restart: bool,
+    /// A page sent raw ATT (`{"t":"ble","command":"att …"}`): it receives the guest's as `ble-att` messages.
+    web_ble_att: bool,
     button_reset: bool,
     ws: WebState,
     pub rt: Realtime,
@@ -170,7 +195,7 @@ const BB_DEFAULT: u64 = match option_env!("ESP32SIM_BB_BUILD") {
 impl<S: Soc> Machine<S> {
     pub fn new(mac: [u8; 6], bus: S::Bus) -> Self {
         Machine {
-            web_restart: false, button_reset: false, mac, reboots: 0, stubs: HashMap::new(), stub_bloom: 0, probe_bloom: 0, stub_hits: 0, fn_probes: HashMap::new(),
+            web_restart: false, web_ble_att: false, button_reset: false, mac, reboots: 0, stubs: HashMap::new(), stub_bloom: 0, probe_bloom: 0, stub_hits: 0, fn_probes: HashMap::new(),
             cores: (0..S::CORES).map(|i| S::new_core_with_bus(i, &bus)).collect(), core_held: (0..S::CORES).map(|i| i > 0).collect(), quantum: QUANTUM, run_steps: 0, vq_stats: [0; 4], vq_skip: 0, vq_penalty: 0, vq_max: std::env::var("ESP32SIM_VQ").ok().and_then(|v| v.parse().ok()).unwrap_or(VQ_DEFAULT),
             bb_max: std::env::var("ESP32SIM_BB").ok().and_then(|v| v.parse().ok()).unwrap_or(BB_DEFAULT).min(4096), bb_stats: [0; 8],
             bus, symbols: BTreeMap::new(),
@@ -179,7 +204,7 @@ impl<S: Soc> Machine<S> {
             exceptions: 0, interrupts: 0, irq_hist: vec![[0; 32]; S::CORES],
             script: Script { events: Vec::new(), pos: 0, log: true, knob_next: 0, uart0_seen: Vec::new(), wait_mark: None }, max_cycles: u64::MAX,
             console: Console { all: Vec::new(), usb: Vec::new(), uart0: Vec::new(), mask: 3, prefix: false, capture: false },
-            camera_input: None, net_tap: None, web: None, host: HostIo::default(), ws: WebState { last_push_cycles: 0, push_interval: 0, audio_sent: 0, ring_updates: 0, grid_updates: Vec::new(), px_pending: 0, px_sent: 0, px_deferred: false, cam_pushed: u64::MAX, cam_sent: false },
+            camera_input: None, net_tap: None, web: None, host: HostIo::default(), ws: WebState { last_push_cycles: 0, push_interval: 0, audio_sent: 0, ring_updates: 0, grid_updates: Vec::new(), px_pending: 0, px_sent: 0, px_deferred: false, px_sent_extra: Vec::new(), panels_announced: 0, cam_pushed: u64::MAX, cam_sent: false, gpio_trace: None, trace_gen: 0, trace_sent: 0, trace_state: false },
             rt: Realtime { enabled: false, wall_start: None, last_check: 0, behind: 0.0, resyncs: 0, speed: None, speed_mark: None, log: false, log_last: None, log_insns: (0, 0) },
             debug_rom: false, cost: None, model_accesses: Vec::new(), approximate_jit_timing: None, approximate_jit_frontiers: false, model_ready_at: vec![0; S::CORES], model_stop: None, model_attach_error: None,
         }
@@ -197,12 +222,50 @@ impl<S: Soc> Machine<S> {
     pub fn take_button_reset(&mut self) -> bool { std::mem::take(&mut self.button_reset) }
 
     // ------------------------------------------------------------------ observers
+    /// Attach an observer, after handing those already attached what the bus has recorded (the
+    /// page's GPIO trace attaches mid-run); the new one sees the run from here on.
     pub fn add_observer(&mut self, o: Box<dyn Observer<S>>) {
+        self.deliver_events();
         self.probes = self.probes | o.wants();
         self.observers.push(o);
         self.bus.misc().mmio_log = if self.probes.contains(Wants::MMIO) { Some(Vec::new()) } else { None };
         self.bus.observe_gpio(self.probes.contains(Wants::GPIO));
     }
+    /// Detach the observers called `name`, after handing them what the bus has recorded; what the
+    /// rest want is all the run pays for from then on (none left: the unobserved paths again).
+    pub fn remove_observer(&mut self, name: &str) {
+        self.deliver_events();
+        self.observers.retain(|o| o.name() != name);
+        self.probes = self.observers.iter().fold(Wants::NONE, |w, o| w | o.wants());
+        self.bus.misc().mmio_log = if self.probes.contains(Wants::MMIO) { Some(Vec::new()) } else { None };
+        self.bus.observe_gpio(self.probes.contains(Wants::GPIO));
+    }
+    /// Start the page's GPIO trace afresh: a ring of `capacity` edges of `pins` (empty: every
+    /// pin), with a new generation. Until `stop_gpio_trace` the run is observed (`Wants::GPIO`),
+    /// like `--vcd`.
+    pub fn start_gpio_trace(&mut self, capacity: usize, pins: &[u8]) -> std::sync::Arc<std::sync::Mutex<crate::observers::GpioTrace>> {
+        self.stop_gpio_trace();
+        let trace = std::sync::Arc::new(std::sync::Mutex::new(crate::observers::GpioTrace::new(capacity, pins, S::CPU_HZ)));
+        self.add_observer(Box::new(crate::observers::GpioTraceObserver(trace.clone())));
+        self.ws.gpio_trace = Some(trace.clone());
+        self.ws.trace_gen = TRACE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        self.ws.trace_sent = 0;
+        self.ws.trace_state = false;
+        trace
+    }
+    /// Detach the trace's observer and place what it was still waiting to place; what it holds
+    /// stays for `gpio_trace` to save. The page is sent its state again, stopped or not.
+    pub fn stop_gpio_trace(&mut self) {
+        if self.has_observer("gpio-trace") {
+            self.remove_observer("gpio-trace");
+            if let Some(mut t) = self.ws.gpio_trace.as_ref().and_then(|t| t.lock().ok()) { t.finish(); }
+        }
+        self.ws.trace_state = false;
+    }
+    /// The page's GPIO trace, on or stopped; `None` until one was started.
+    pub fn gpio_trace(&self) -> Option<&std::sync::Arc<std::sync::Mutex<crate::observers::GpioTrace>>> { self.ws.gpio_trace.as_ref() }
+    /// The trace's generation: 0 before the first start, then new at each.
+    pub fn gpio_trace_generation(&self) -> u64 { self.ws.trace_gen }
     /// Attach a timing model before the machine has executed or reset.
     pub fn set_cost_model(&mut self, mut model: Box<dyn CostModel>) -> Result<(), String> {
         if self.bus.board_ref().uses_gpio_waveform() { return Err(GPIO_WAVEFORM_TIMING_ERROR.into()); }
@@ -312,6 +375,15 @@ impl<S: Soc> Machine<S> {
 
     pub fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> { self.bus.write_flash(offset, data) }
 
+    /// `len` bytes of flash as the run left them, or `None` past the end of the array.
+    pub fn read_flash(&self, offset: usize, len: usize) -> Option<&[u8]> { self.bus.read_flash(offset, len) }
+
+    /// The flash array's size in bytes.
+    pub fn flash_len(&self) -> usize { self.bus.flash_len() }
+
+    /// The whole flash as the guest left it, without the emulator's own patches ([`crate::flash::guest_image`]).
+    pub fn flash_image(&self) -> Option<Vec<u8>> { crate::flash::guest_image(&self.bus) }
+
     /// Boot the application image at flash `app_off` the way the 2nd-stage bootloader would.
     pub fn boot_app(&mut self, app_off: usize) -> Result<u32, String> {
         if self.cost.is_some() { return Err("synthetic app boot is unsupported with a cost model; boot from the reset vector".into()); }
@@ -334,6 +406,11 @@ impl<S: Soc> Machine<S> {
         let pcs: Vec<u32> = self.cores.iter().map(|c| c.pc()).collect();
         self.bus.note_core_pcs(&pcs);
         let cause = self.bus.reboot(self.mac);
+        // the reset set the outputs low without a report: a running GPIO trace forgets the levels
+        if self.has_observer("gpio-trace") {
+            self.deliver_events();
+            if let Some(mut t) = self.ws.gpio_trace.as_ref().and_then(|t| t.lock().ok()) { t.chip_reset(self.bus.cycles()); }
+        }
         for (i, c) in self.cores.iter_mut().enumerate() { S::reset_core_with_bus(c, &mut self.bus, i); if i > 0 { self.core_held[i] = true; } }
         self.reboots += 1;
         self.model_ready_at.fill(self.bus.cycles());
@@ -364,6 +441,10 @@ impl<S: Soc> Machine<S> {
         let (mask, prefix, capture) = (self.console.mask, self.console.prefix, self.console.capture);
         let mut emit = |bit: u32, tag: &str, d: Vec<u8>, all: &mut Vec<u8>| {
             if d.is_empty() { return; }
+            if all.len() + d.len() > CONSOLE_ALL_MAX { let cut = (all.len() + d.len() - CONSOLE_ALL_MAX / 2).min(all.len()); all.drain(..cut); }
+            // grow as a Vec does, doubling, but not past the cap
+            let need = all.len() + d.len();
+            if need > all.capacity() { all.reserve_exact(need.max(2 * all.capacity()).min(CONSOLE_ALL_MAX).saturating_sub(all.len())); }
             all.extend_from_slice(&d);
             if mask & bit == 0 || capture { return; }
             if prefix { for line in d.split_inclusive(|&b| b == b'\n') { let _ = o.write_all(tag.as_bytes()); let _ = o.write_all(line); } } else { let _ = o.write_all(&d); }
@@ -406,14 +487,16 @@ impl<S: Soc> Machine<S> {
     }
 
     /// `--uart-tcp`, `--uart1-tcp`: what each socket's client sent goes into its UART's receive path, which releases it
-    /// at the line rate (`Uart::host_input_queued`); held output is written.
+    /// at the line rate (`Uart::host_input_queued`), up to the room that path has left: the rest waits in the socket.
+    /// Held output is written.
     #[cold]
     #[inline(never)]
     pub fn poll_uart_tcp(&mut self) {
         let mut input = Vec::new();
         for i in 0..self.host.uart_tcp.len() {
             input.clear();
-            self.host.uart_tcp[i].poll(&mut input);
+            let room = self.bus.uart_input_room(self.host.uart_tcp[i].uart);
+            self.host.uart_tcp[i].poll(&mut input, room);
             if !input.is_empty() { let n = self.host.uart_tcp[i].uart; self.bus.uart_input(n, &input); }
         }
     }
@@ -1273,12 +1356,15 @@ impl<S: Soc> Machine<S> {
         let untriggered = plan.iter().filter(|(t, _)| t.is_none()).map(|(_, d)| (0, ScriptAction::Uart(0, d.clone())));
         let chain = plan.iter().filter_map(|(t, d)| Some([(0, ScriptAction::WaitUart0(t.clone()?, u64::MAX, 0)), (0, ScriptAction::Uart(0, d.clone()))])).flatten();
         let ev: Vec<_> = untriggered.chain(chain).collect();
+        self.script.compact();
         self.script.events.extend(ev);
         self.script.events[self.script.pos..].sort_by_key(|e| e.0);
     }
 
     // ------------------------------------------------------------------ reports and captures
-    /// Write captured I2S audio (left channel) as a 16-bit mono WAV.
+    /// Write captured I2S audio (left channel) as a 16-bit mono WAV: all of it after
+    /// `SocBus::keep_audio` (the CLI calls it for `--wav`), otherwise only the recent samples the
+    /// capture still holds (`esp_periph::i2s::PCM_TAIL` or more).
     pub fn write_wav(&self, path: &str) -> std::io::Result<usize> {
         let (pcm, rate) = self.bus.audio();
         let mut out = Vec::with_capacity(44 + pcm.len() * 2);

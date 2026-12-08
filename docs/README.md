@@ -21,6 +21,7 @@ New here? [quick-start.md](quick-start.md) runs your own firmware from a release
 | [peripherals.md](peripherals.md) | Every modelled block, what part of it is modelled, what is missing |
 | [boards.md](boards.md) | The `BoardModel` trait, the boards, pin maps, how to add one |
 | [uart.md](uart.md) | UART devices on a board: routed bytes to and from a `BoardModel` |
+| [socket-board.md](socket-board.md) | `--board socket:`: a board in another process, over NDJSON, with emulated time |
 | [m5-i2c.md](m5-i2c.md) | The StopWatch's M5PM1 and M5IOE1 I2C devices |
 | [cli.md](cli.md) | Command-line flags, environment variables, action scripts, output files |
 | [web-ui.md](web-ui.md) | The browser UI and its WebSocket protocol |
@@ -38,6 +39,7 @@ New here? [quick-start.md](quick-start.md) runs your own firmware from a release
 | [esp32p4.md](esp32p4.md) | The ESP32-P4 (dual RISC-V) model, draft: rev < 3, and rev ≥ 3 up to hello_world, on one and two cores, the CLIC and hart support in the core, the SD card, USB, the ESP32-C6 co-processor over SDIO (ESP-Hosted, lock-step) |
 | [esp32s31.md](esp32s31.md) | Experimental standalone S31 bring-up: explicit inputs, source-built fixtures, supported subset and remaining faults |
 | [wasm.md](wasm.md) | How to build and run the emulator in the browser (WebAssembly): `tools/wasm-build.sh`, `?wasm`, manifests, what works, limits |
+| [web-bluetooth.md](web-bluetooth.md) | An unchanged Web Bluetooth page driving the emulated ESP32 as a BLE peripheral: `web/webble/`'s `navigator.bluetooth`, what it covers, the demo, the browser test |
 | [wasm-plan.md](wasm-plan.md) | The plan the browser build followed, with the original measurements; status at the top |
 | [testing-plan.md](testing-plan.md) | Plan: test layers, CPU/SoC/board/firmware suites, CI tiers, milestones |
 

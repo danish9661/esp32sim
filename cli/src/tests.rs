@@ -15,6 +15,308 @@ fn stopwatch_memory_defaults_preserve_other_boards_and_explicit_overrides() {
 }
 
 #[test]
+fn custom_board_wires_devices_from_flags() {
+    let args = [
+        "esp32sim", "--board", "custom",
+        "--device", "0:0x76:bmp280",
+        "--device", "1:0x38:ft5x06",
+    ].map(String::from);
+    let options = parse(&args, "esp32s3");
+    let machine = setup_s3(&options);
+    assert_eq!(machine.bus.board.name(), "custom");
+    assert!(machine.bus.periph.i2c[0].has_device(0x76), "BMP280 not attached on I2C0");
+    assert!(machine.bus.periph.i2c[1].has_device(0x38), "FT5X06 not attached on I2C1");
+    assert!(!machine.bus.periph.i2c[0].has_device(0x38), "nothing should be on I2C0:0x38");
+}
+
+#[test]
+fn custom_board_wires_pn532() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x24:pn532"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x24));
+}
+
+#[test]
+fn custom_board_wires_vl6180x() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x30:vl6180x"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x30));
+    assert!(!machine.bus.periph.i2c[0].has_device(0x29));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x30));
+}
+
+#[test]
+fn custom_board_wires_lis2mdl() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x1e:lis2mdl"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x1e));
+}
+
+#[test]
+fn custom_board_wires_tcs34725() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x29:tcs34725"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x29));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x29));
+}
+
+#[test]
+fn custom_board_wires_adxl345() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x53:adxl345", "--device", "1:0x1d:adxl345"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x53));
+    assert!(machine.bus.periph.i2c[1].has_device(0x1d));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x53));
+}
+
+#[test]
+fn custom_board_wires_mpu6500() {
+    for model in ["mpu6500", "mpu6886", "mpu9250"] {
+        let spec = format!("1:0x68:{model}");
+        let args = ["esp32sim", "--board", "custom", "--device", &spec].map(String::from);
+        let machine = setup_s3(&parse(&args, "esp32s3"));
+        assert!(machine.bus.periph.i2c[1].has_device(0x68));
+        assert!(!machine.bus.periph.i2c[0].has_device(0x68));
+    }
+}
+
+#[test]
+fn custom_board_rejects_mpu9250_compass_address_collision() {
+    use esp_soc::board::{DeviceSpec, validate_specs};
+    let imu = DeviceSpec::parse("0:0x68:mpu9250").unwrap();
+    let other = DeviceSpec::parse("0:0x0c:bmp280").unwrap();
+    assert!(validate_specs(&[imu.clone(), other.clone()]).is_err());
+    assert!(validate_specs(&[other, imu]).is_err());
+}
+
+#[test]
+fn custom_board_wires_ak8963_with_mpu9250() {
+    let args = ["esp32sim", "--board", "custom", "--device", "1:0x68:mpu9250"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[1].has_device(0x0c));
+    assert!(!machine.bus.periph.i2c[0].has_device(0x0c));
+}
+
+#[test]
+fn custom_board_wires_bmi160() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x68:bmi160", "--device", "1:0x69:bmi160"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x68));
+    assert!(machine.bus.periph.i2c[1].has_device(0x69));
+    assert!(!machine.bus.periph.i2c[0].has_device(0x69));
+}
+
+#[test]
+fn custom_board_wires_bma400() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x14:bma400", "--device", "1:0x15:bma400"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x14));
+    assert!(machine.bus.periph.i2c[1].has_device(0x15));
+    assert!(!machine.bus.periph.i2c[0].has_device(0x15));
+}
+
+#[test]
+fn custom_board_wires_qmc5883() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x0d:qmc5883l", "--device", "1:0x2c:qmc5883p"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x0d));
+    assert!(machine.bus.periph.i2c[1].has_device(0x2c));
+}
+
+#[test]
+fn custom_board_wires_st_accel() {
+    for model in ["lis3dh", "lis2dw12"] {
+        for addr in [0x18, 0x19] {
+            let spec = format!("0:{addr:#x}:{model}");
+            let args = ["esp32sim", "--board", "custom", "--device", &spec].map(String::from);
+            let machine = setup_s3(&parse(&args, "esp32s3"));
+            assert!(machine.bus.periph.i2c[0].has_device(addr));
+            assert!(!machine.bus.periph.i2c[1].has_device(addr));
+        }
+    }
+}
+
+#[test]
+fn custom_board_wires_lsm303dlhc() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x19:lsm303dlhc-accel", "--device", "0:0x1e:lsm303dlhc-mag"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x19));
+    assert!(machine.bus.periph.i2c[0].has_device(0x1e));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x19));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x1e));
+}
+
+#[test]
+fn custom_board_wires_ina226() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x40:ina226"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x40));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x40));
+}
+
+#[test]
+fn custom_board_wires_amg8833() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x69:amg8833"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x69));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x69));
+}
+
+#[test]
+fn custom_board_wires_max30102() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x57:max30102"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x57));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x57));
+}
+
+#[test]
+fn custom_board_wires_ms56xx() {
+    for (model, addr) in [("ms5611", "0x77"), ("ms5837", "0x76")] {
+        let spec = format!("0:{addr}:{model}");
+        let args = ["esp32sim".to_string(), "--board".into(), "custom".into(), "--device".into(), spec];
+        let machine = setup_s3(&parse(&args, "esp32s3"));
+        let addr = u8::from_str_radix(&addr[2..], 16).unwrap();
+        assert!(machine.bus.periph.i2c[0].has_device(addr));
+        assert!(!machine.bus.periph.i2c[1].has_device(addr));
+    }
+}
+
+#[test]
+fn custom_board_wires_max30100() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x57:max30100"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x57));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x57));
+}
+
+#[test]
+fn custom_board_wires_bmp180() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x77:bmp180"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x77));
+    assert!(!machine.bus.periph.i2c[1].has_device(0x77));
+}
+
+#[test]
+fn custom_board_wires_ili948x() {
+    for model in ["ili9486", "ili9488"] {
+        let spec = format!("2:1:41:40:{model}");
+        let args = ["esp32sim", "--board", "custom", "--device", &spec].map(String::from);
+        let machine = setup_s3(&parse(&args, "esp32s3"));
+        let (width, height, pixels, _) = machine.bus.board.display().unwrap();
+        assert_eq!((width, height, pixels.len()), (320, 480, 320 * 480));
+        let label = if model == "ili9486" { "ILI9486 320×480 (SPI)" } else { "ILI9488 320×480 (SPI)" };
+        assert_eq!(machine.bus.board.display_label(0), label);
+        assert!(machine.bus.board.uses_gpio_edges());
+    }
+}
+
+#[test]
+fn custom_board_wires_spi_and_gpio_without_i2c_addresses() {
+    let args = [
+        "esp32sim", "--board", "custom",
+        "--device", "8:12:ws2812",
+        "--device", "2:1:41:40:st7735",
+        "--device", "2:368:448:16:co5300",
+    ].map(String::from);
+    let options = parse(&args, "esp32s3");
+    let machine = setup_s3(&options);
+    assert_eq!(machine.bus.board.name(), "custom");
+    assert!(!machine.bus.periph.i2c[0].has_device(0x76), "SPI/GPIO specs must not land on I2C");
+    assert!(machine.bus.board.leds().is_some(), "the WS2812 strip is attached");
+    assert!(machine.bus.board.display().is_some(), "a panel is attached");
+}
+
+#[test]
+fn custom_board_wires_thermometers() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x48:tmp102", "--device", "1:0x48:max30205"].map(String::from);
+    let options = parse(&args, "esp32s3");
+    let machine = setup_s3(&options);
+    assert!(machine.bus.periph.i2c[0].has_device(0x48));
+    assert!(machine.bus.periph.i2c[1].has_device(0x48));
+}
+
+#[test]
+fn custom_board_wires_bmp3_variants_on_both_buses() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x76:bmp388", "--device", "1:0x77:bmp390"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x76));
+    assert!(machine.bus.periph.i2c[1].has_device(0x77));
+}
+
+#[test]
+fn custom_board_wires_aht20_and_lsm6ds3_on_their_buses() {
+    let args = [
+        "esp32sim", "--board", "custom",
+        "--device", "0:0x38:aht20",
+        "--device", "1:0x6a:lsm6ds3",
+    ].map(String::from);
+    let options = parse(&args, "esp32s3");
+    let machine = setup_s3(&options);
+    assert_eq!(machine.bus.board.name(), "custom");
+    assert!(machine.bus.periph.i2c[0].has_device(0x38), "AHT20 not attached on I2C0");
+    assert!(machine.bus.periph.i2c[1].has_device(0x6a), "LSM6DS3 not attached on I2C1");
+    assert!(!machine.bus.periph.i2c[0].has_device(0x6a), "LSM6DS3 belongs on I2C1");
+}
+
+#[test]
+fn custom_board_wires_cardkb2() {
+    let args = ["esp32sim", "--board", "custom", "--device", "0:0x5f:cardkb2"].map(String::from);
+    let machine = setup_s3(&parse(&args, "esp32s3"));
+    assert!(machine.bus.periph.i2c[0].has_device(0x5f));
+}
+
+#[test]
+fn custom_board_wires_sht2x_variants() {
+    for model in ["htu21d", "sht21", "si7021"] {
+        let device = format!("0:0x40:{model}");
+        let args = ["esp32sim", "--board", "custom", "--device", &device].map(String::from);
+        let machine = setup_s3(&parse(&args, "esp32s3"));
+        assert!(machine.bus.periph.i2c[0].has_device(0x40), "{model} not attached");
+    }
+}
+
+#[test]
+fn custom_board_wires_aht_variants() {
+    for (model, address) in [("aht10", "0x38"), ("aht10", "0x39"), ("aht21", "0x38")] {
+        let spec = format!("0:{address}:{model}");
+        let args = ["esp32sim", "--board", "custom", "--device", &spec].map(String::from);
+        let machine = setup_s3(&parse(&args, "esp32s3"));
+        assert!(machine.bus.periph.i2c[0].has_device(u8::from_str_radix(&address[2..], 16).unwrap()));
+    }
+}
+
+#[test]
+fn custom_board_accepts_scripted_sensor_motion() {
+    let args = [
+        "esp32sim", "--board", "custom",
+        "--device", "0:0x38:aht20",
+        "--device", "1:0x6a:lsm6ds3",
+        "--imu-motion", "1",
+    ].map(String::from);
+    let options = parse(&args, "esp32s3");
+    let mut machine = setup_s3(&options);
+    assert_eq!(machine.bus.board.imu_motion(), 1, "--imu-motion 1 must reach a custom board");
+    assert!(machine.bus.board.set_imu_motion(0));
+    assert_eq!(machine.bus.board.imu_motion(), 0);
+    assert!(!machine.bus.board.set_imu_motion(9), "only modes 0 and 1 exist");
+}
+
+#[test]
+fn custom_board_wires_the_two_mono_panels() {
+    let args = [
+        "esp32sim", "--board", "custom",
+        "--device", "0:0x3c:sh1106",
+        "--device", "2:1:41:40:nt7534",
+    ].map(String::from);
+    let options = parse(&args, "esp32s3");
+    let machine = setup_s3(&options);
+    assert!(machine.bus.periph.i2c[0].has_device(0x3c), "SH1106 not attached on I2C0");
+    assert_eq!(machine.bus.board.display().map(|d| (d.0, d.1)), Some((128, 64)));
+}
+
+#[test]
 fn ble_is_opt_in_and_requires_a_supported_adapter_and_symbols() {
     assert!(!parse(&["esp32sim".into()], "esp32s3").ble);
     assert!(parse(&["esp32sim".into(), "--ble".into()], "esp32s3").ble);
@@ -57,7 +359,7 @@ fn reset_loop_spends_one_run_budget() {
     m.bus.load_bytes(0x4000_0000, &program).unwrap();
     // A watchdog for the regression itself: the old per-boot budget reaches this cap.
     m.max_cycles = 10_000;
-    assert!(matches!(run_with_reboots(&mut m, 10, true, false), Stop::MaxInsns));
+    assert!(matches!(run_with_reboots(&mut m, 10, true, false, false), Stop::MaxInsns));
     assert!(m.reboots > 0 && m.reboots < 10, "reboots: {}", m.reboots);
     assert!(m.insns() < 100, "instructions: {}", m.insns());
 }
@@ -86,7 +388,7 @@ fn the_pages_restart_brings_an_app_mode_run_back_up() {
     let mut m = app_mode_machine();
     m.web_restart = true;
     m.web.as_ref().unwrap().push_incoming(r#"{"t":"reset"}"#.into());
-    let stop = run_with_reboots(&mut m, 2000, false, true);
+    let stop = run_with_reboots(&mut m, 2000, false, true, false);
     assert!(!matches!(stop, Stop::SwReset), "the run ended at the reset: {stop:?}");
     assert_eq!(m.reboots, 1, "one chip reset, then the app again");
     assert_eq!(m.cores[0].pc(), 0x4080_0000, "back in the app");
@@ -99,13 +401,13 @@ fn the_pages_restart_brings_an_app_mode_run_back_up() {
 fn a_run_that_cannot_restart_ignores_the_pages_restart() {
     let mut m = app_mode_machine();
     m.web.as_ref().unwrap().push_incoming(r#"{"t":"reset"}"#.into());
-    assert!(matches!(run_with_reboots(&mut m, 2000, false, true), Stop::MaxInsns));
+    assert!(matches!(run_with_reboots(&mut m, 2000, false, true, false), Stop::MaxInsns));
     assert_eq!(m.reboots, 0);
 
     let mut m = app_mode_machine();
     m.web_restart = true;
     esp_soc::SocBus::request_reset(&mut m.bus, esp_periph::RST_SW_CPU);   // not the button: the firmware
-    assert!(matches!(run_with_reboots(&mut m, 2000, false, true), Stop::SwReset));
+    assert!(matches!(run_with_reboots(&mut m, 2000, false, true, false), Stop::SwReset));
 }
 
 #[test]

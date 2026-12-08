@@ -1293,3 +1293,50 @@ the tiny C6 ELF the guest crashed after the first H4 exchange. No fake H4 bytes:
 bootloader at 0x1000 and booted to `invalid header: 0xffffffff`; they were
 rebuilt with the bootloader at **0x0**, matching `Soc::BOOTLOADER_OFFSET`, and
 the NOTICE hashes were updated.
+
+## 26. Upstream sync: `origin/main` `48565dc7` merged into `md` (2026-12-08)
+
+This clone's `md` branch (26 local commits on base `62d99b74`) merged upstream
+`origin/main` at `48565dc7` — 314 upstream commits it had not seen, including
+the Web Bluetooth / raw-ATT BLE bridge (#455/#457), the AP+STA socket board
+(#453), GPIO trace (#387), WPA2 MIC check (#450), `--flash-file` (#470), new
+board devices (PN532, VL6180X, ADXL345, LM75, CardKB2, ILI948x and others) and
+the C3 GP-SPI/AES-INT_RAW fixes. Nothing was pushed.
+
+Only three files conflicted; every resolution keeps both sides:
+
+- `esp-soc/src/ble/peer.rs`: `Session` keeps this clone's `link`/`forward`/
+  `forward_mode` fields and the forwarding reinstall in `reset()`, with
+  upstream's raw-ATT reset semantics (`link_ended`, preserved `att_rx`/host).
+- `esp-soc/src/wifi.rs`: the ESP-NOW Action-frame interception stays first in
+  `station_tx`/`next_rx`/`nothing_due`, ahead of upstream's `for_station`
+  (guest-AP-to-virtual-station) routing and `aps.is_empty()` station gating;
+  `nat_line` takes upstream's `(label, t)` signature; `is_espnow_action` kept.
+- `wasm/src/machine.rs`: both this clone's `attach_devices()` (bridge device
+  refresh) and upstream's `xtensa_jit_instructions()` are kept.
+
+One non-conflicting divergence was synced by hand: `wasm/worker.js` is this
+clone's frontend-facing mirror of `web/wasm/worker.js` (identical at the
+pre-merge head); upstream changed only the web copy (Web Bluetooth
+`ble-virtual`/`ble` ops), so the mirror was re-synced from it — the diff is
+purely those additive ops. `wasm/worker-fast.js`, `worker-ble.js` and
+`worker-baseline.js` are this clone's variants and were not touched.
+
+Checks on the merged tree (newest stable rustc 1.100.1):
+`cargo clippy --workspace --all-targets -- -D warnings` and the wasm32
+`jit-tests` Clippy both pass, and
+`ESP32SIM_ROM_DIR=<roms> cargo test --release --workspace --no-fail-fast --
+--include-ignored --skip external_` is green (2377 passed, 0 failed).
+`node tools/wasm-test.mjs hello c3-hello c6-hello p4-hello panel
+s31-mosaico` passes on the rebuilt module, `bridge-proof.mjs` is all-green on
+S3/C3/C6 against the rebuilt bridge module, and
+`node tools/check-evidence-privacy.mjs` passes. The P4 hosted images the new
+goldens boot were fetched with `tools/fetch-p4-firmware.sh` (pinned SHA-256).
+
+The committed bridge artifact was rebuilt from the merged source
+(`wasm-opt -O3 -g`): `wasm/esp32sim-bridge.wasm`, 4,669,458 bytes, SHA-256
+`2194ede8e97caef36c4048cc3ad6d45dac876185b45c160af801d8629724a911`; its 115
+exports include every bridge, ESP-NOW (`esp32sim_set_mac` included), BLE
+forwarding and virtual-peer symbol. `wasm/esp32sim.wasm` (the untouched
+published snapshot, see `wasm/PREBUILT.md`) is unchanged. The pre-merge `md`
+head is preserved on branch `md-pre-upstream-sync-48565dc7`.

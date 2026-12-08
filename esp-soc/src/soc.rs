@@ -125,6 +125,12 @@ pub trait SocBus: Bus {
     fn ble_keep_log(&mut self) {}
     /// The oldest kept `[ble]` line, without the prefix.
     fn ble_log_take(&mut self) -> Option<String> { None }
+    /// Make the caller the host of the virtual peer's raw ATT events (`ble::peer::Session::claim_att`),
+    /// before its first `att`: they wait for it instead of appearing as `[ble] att-rx` lines.
+    fn ble_att_claim(&mut self) {}
+    /// Hand the raw ATT events to their host in order while `deliver` accepts them
+    /// (`ble::peer::Session::deliver_att`); one it refuses waits, and the guest's credits with it.
+    fn ble_att_deliver(&mut self, _deliver: &mut dyn FnMut(&crate::ble::peer::AttEvent) -> bool) {}
     /// The Bluetooth devices around the station (`--ble-nearby`) the virtual controller's scans report.
     fn ble_nearby(&mut self, _list: Vec<crate::ble::peer::Nearby>) -> Result<(), String> { Err("BLE is not enabled".into()) }
     /// Opt in / out of external (page-side) HCI: the guest's H4 packets go to `ble_hci_take`
@@ -204,6 +210,15 @@ pub trait SocBus: Bus {
     fn misc(&mut self) -> &mut Misc;
     fn load_bytes(&mut self, addr: u32, data: &[u8]) -> Result<(), String>;
     fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String>;
+    /// `len` bytes of flash from `offset`, or `None` when that range is not inside the array.
+    /// Reads what the guest's erases and programs left there, not the image the run started with.
+    fn read_flash(&self, offset: usize, len: usize) -> Option<&[u8]>;
+    /// The flash array's size in bytes (the `--flash-mb` capacity).
+    fn flash_len(&self) -> usize;
+    /// Bytes the emulator itself wrote over the guest's flash, as the guest had them: (offset,
+    /// original). `--ble` puts its VHCI trampoline over the controller init in a flash-mapped app;
+    /// a saved image ([`crate::flash::guest_image`]) puts the guest's bytes back.
+    fn flash_patch(&self) -> Option<(usize, &[u8])> { None }
     /// Map and copy the app image at flash `app_off` as the bootloader would; returns the entry point.
     fn boot_app(&mut self, app_off: usize) -> Result<u32, String>;
     /// Where each core was when a chip reset took effect, just before `reboot` (a chip that records
@@ -223,6 +238,9 @@ pub trait SocBus: Bus {
     fn serial_input(&mut self, data: &[u8]);
     /// Bytes from the host into UART `n`'s receive FIFO (a terminal on the chip's UART0 pins).
     fn uart_input(&mut self, n: usize, data: &[u8]);
+    /// How many bytes `uart_input` takes for UART `n` now without dropping any (`Uart::input_room`). A host that can
+    /// wait, such as `--uart-tcp`'s socket, sends no more and keeps the rest. Unbounded where the chip doesn't queue.
+    fn uart_input_room(&self, _n: usize) -> usize { usize::MAX }
     /// Release a host drive so the chip can resolve its pad pulls again.
     fn gpio_release_input(&mut self, _pin: u8) {}
     fn gpio_set_input(&mut self, pin: u8, level: bool);
@@ -260,8 +278,15 @@ pub trait SocBus: Bus {
     /// Attach the pin-routed source bank on first use and synchronize its clock to the bus.
     /// Call before each push or slot edit. None when the chip has no I2S receiver.
     fn attach_pcm_sources(&mut self) -> Option<&mut esp_periph::i2s::PcmSources> { None }
-    /// Captured audio so far (left channel) and its sample rate.
+    /// Captured audio (left channel) and its sample rate: all of it after `keep_audio`, otherwise
+    /// the most recent samples (`esp_periph::i2s::PCM_TAIL` or more).
     fn audio(&self) -> (&[i16], u32);
+    /// Samples the stream `audio` shows has produced in all, the dropped ones included.
+    /// The default is what `audio` holds, right for a chip that keeps all of it; a chip whose
+    /// capture drops its oldest samples counts the dropped ones too.
+    fn audio_frames(&self) -> u64 { self.audio().0.len() as u64 }
+    /// Keep every captured sample from now on (`--wav`).
+    fn keep_audio(&mut self) {}
     fn camera_frames(&self) -> u64 { 0 }
     /// Peripheral source numbers routed to CPU interrupt `line` of `core` (for the end-of-run report).
     fn irq_sources_of(&self, core: usize, line: u32) -> Vec<usize>;
