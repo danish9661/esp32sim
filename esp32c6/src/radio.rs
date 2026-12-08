@@ -31,21 +31,43 @@
 //!   driver in `TX_ACK` for good: every later transmit was refused before touching hardware
 //!   (`TX_ERR_ABORT`) and RX never re-armed — the stage-1 failure in an RPL network.
 //!   Before a TX the driver reads `RX_STATUS.rx_state`: `> 1` means "a frame is coming in".
+//!   For a version-2 AR frame the driver does *not* use that hardware acknowledgement: with
+//!   `CONF.auto_enhack` set (the PIB default, `esp_ieee802154_pib_init`) its `RX_DONE` ISR
+//!   calls the registered enh-ack generator, a weak `ESP_FAIL` stub unless the upper layer
+//!   supplies one (OpenThread's `esp_ieee802154_enh_ack_generator` builds the frame with
+//!   `otMacFrameGenerateEnhAck`), then points `DMA_TX_ADDR` at the generated frame, writes
+//!   `ENHACK_GENERATE_DONE_NOTIFY` (0x7c) and hardware sends it in its `TX_ENH_ACK` state.
+//!   This model has no guest generator to run at the device tick, so it synthesizes the
+//!   enhanced ACK in the same `TxAck` step as the plain ACK (below) and merely round-trips
+//!   the notify write, so a real guest's own generated ACK is not sent twice.
 //! - **stop** during a frame raises `RX_ABORT` (reason `RX_STOP`); during a TX, `TX_ABORT`
 //!   (reason `TX_STOP`) — abort events fire only for the reasons the driver enabled in
 //!   `RX_ABORT_EVENT_EN` / `TX_ABORT_EVENT_EN` (it enables `TX_ACK_TIMEOUT`, `TX_ACK_COEX_BREAK`
 //!   and `RX_ACK_TIMEOUT`, `TX_COEX_BREAK`, `TX_SECURITY_ERROR`, `CCA_FAILED`, `CCA_BUSY`).
-//! - **CCA**: `CCA_TX_START` transmits unless the channel is busy, which here means a frame
-//!   is being received; busy is `TX_ABORT` reason `CCA_BUSY`, and the driver reports
-//!   `TX_ERR_CCA_BUSY`.
+//! - **CCA**: `CCA_TX_START` transmits unless the channel is busy; busy is `TX_ABORT` reason
+//!   `CCA_BUSY`, and the driver reports `TX_ERR_CCA_BUSY`. `ED_CFG` (0x54) carries the mode
+//!   (`cca_mode`, bits 14-15) and `cca_threshold` (an int8 dBm in bits 0-7): carrier only, ED
+//!   only, carrier-or-ED or carrier-and-ED (`ieee802154_ll_cca_mode_t`,
+//!   `hal/ieee802154_common_ll.h`, IDF 5.5; the driver's Kconfig defaults are ED at -75 dBm).
+//!   Carrier means a frame is being received here; ED means the synthetic scene's level on
+//!   the current channel exceeds the threshold. With the register at its reset value (mode
+//!   carrier) the behaviour is exactly the carrier-only model this file started with.
 //!
 //! Timing: the acknowledgement starts 192 µs (12 symbols) after the end of the acknowledged
 //! frame and occupies 11 bytes of air (6 of PHY overhead, 3 of MAC, 2 of FCS), 352 µs. It goes
 //! out through the same host path as a data frame — `tx_started` at its first cycle — so a
 //! lock-stepped medium sees it in time for the sender's ACK wait.
 //!
-//! Not modelled: enhanced ACKs (frame version 2), security, the frame-pending table (the ACK's
-//! pending bit is 0), CCA against energy that is not a frame.
+//! Modelled beyond the plain ACK: enhanced ACKs for AR version-2 frames (FCF version 2,
+//! sequence number echoed, frame-pending bit from the shadow pending table, IE-present bit
+//! mirroring the received frame with a header-termination IE appended; the CSL/link-metric
+//! IEs and destination addressing a real OpenThread generator adds are not reproduced, and
+//! received header IEs, a timestamp IE included, are not echoed), energy-based CCA against
+//! the synthetic scene, and the security registers the TX-security path programs
+//! (round-tripped, frames pass through unencrypted: RX decryption is the upper layer's
+//! software job, see the note at the register dispatch). Not modelled: the crypto itself and
+//! secured enhanced ACKs. The timing lines above are the plain ACK's; an enhanced ACK with
+//! header IEs is longer by the termination IE and takes that much longer on the air.
 //!
 //! The DMA side is the bus's: the device cannot see SRAM, so it leaves a `tx_request` (fetch
 //! the frame at this address) and an `rx_write` (store this buffer there) for `SocBus` to
@@ -88,11 +110,44 @@ pub const TX_ABORT_BY_RX_ACK_TIMEOUT: u32 = 16;
 pub const TX_ABORT_BY_TX_STOP: u32 = 17;
 pub const TX_ABORT_BY_CCA_BUSY: u32 = 25;
 
-/// `CONF` (0x04) bits the model reads.
+/// `CONF` (0x04) bits the model reads (`soc/ieee802154_struct.h`, IDF 5.5.4: `auto_ack_tx`
+/// bit 0, `auto_enhack` bit 1, `auto_ack_rx` bit 3, `coordinator` bit 6, `promiscuous` bit 7,
+/// `pending_enhance` bit 12).
 pub const CONF_AUTO_ACK_TX: u32 = 1 << 0;
+pub const CONF_AUTO_ENHACK: u32 = 1 << 1;
 pub const CONF_AUTO_ACK_RX: u32 = 1 << 3;
 pub const CONF_COORDINATOR: u32 = 1 << 6;
 pub const CONF_PROMISCUOUS: u32 = 1 << 7;
+pub const CONF_PENDING_ENHANCE: u32 = 1 << 12;
+
+/// `ED_CFG.cca_mode` (0x54 bits 14-15): carrier only, ED only, carrier-or-ED, carrier-and-ED
+/// (`ieee802154_ll_cca_mode_t` in `hal/ieee802154_common_ll.h`, IDF 5.5; the same numbering
+/// as `esp_ieee802154_cca_mode_t` in `esp_ieee802154_types.h`).
+pub const CCA_MODE_CARRIER: u32 = 0;
+pub const CCA_MODE_ED: u32 = 1;
+pub const CCA_MODE_CARRIER_OR_ED: u32 = 2;
+pub const CCA_MODE_CARRIER_AND_ED: u32 = 3;
+
+/// The TX-security register block (`soc/ieee802154_struct.h`, IDF 5.5.4): `SECURITY_CTRL`
+/// (0x128, `tx_security_en` bit 0 and `security_offset` bits 8-14), `SECURITY_ADDR0/1`
+/// (0x12c/0x130) and `SECURITY_KEY0..3` (0x134..0x140). The driver's setters are in
+/// `ieee802154_common_ll.h` (`ieee802154_ll_set_transmit_security` and friends); see the
+/// security note at the register dispatch for what is and is not done with them here.
+pub const SECURITY_CTRL: u32 = 0x128;
+pub const SECURITY_ADDR0: u32 = 0x12c;
+pub const SECURITY_ADDR1: u32 = 0x130;
+pub const SECURITY_KEY0: u32 = 0x134;
+pub const SECURITY_KEY1: u32 = 0x138;
+pub const SECURITY_KEY2: u32 = 0x13c;
+pub const SECURITY_KEY3: u32 = 0x140;
+/// `TX_SEC_SCHEDULE_STATE` (0x8c): read-only hardware schedule state, 0 here (no crypto).
+pub const TX_SEC_SCHEDULE_STATE: u32 = 0x8c;
+
+/// Header Termination 2 IE on the air: element id 0x7f in bits 7-14 of the little-endian
+/// header-IE word (`IEEE802154_IE_TYPE_HT2` = 0x3f80, `esp_ieee802154_frame.h`, IDF 5.5),
+/// zero-length content. An ACK with the IE-present bit set and an empty payload needs the
+/// termination (or a real IE) for a parser such as OpenThread's to accept the frame.
+pub const HEADER_TERMINATION_2: [u8; 2] = [0x80, 0x3f];
 
 /// `ACK_TIMEOUT` out of reset, in units of 16 µs: 1728 µs, the default that IDF v5.5.4 documents
 /// for `esp_ieee802154_set_ack_timeout` (`components/ieee802154/include/esp_ieee802154.h:204`).
@@ -189,27 +244,68 @@ impl RadioTimer {
 /// The addressing fields of a MAC header, as far as the filter needs them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MacHeader {
-    pub frame_type: u8, pub ack_request: bool, pub version: u8, pub seq: u8,
+    pub frame_type: u8, pub ack_request: bool, pub security_enabled: bool, pub ie_present: bool,
+    pub version: u8, pub seq: u8,
     pub dst_pan: Option<u16>, pub dst_short: Option<u16>, pub dst_ext: Option<[u8; 8]>,
-    pub src_pan: Option<u16>,
+    pub src_pan: Option<u16>, pub src_short: Option<u16>, pub src_ext: Option<[u8; 8]>,
 }
 
 /// Parse the frame control field and the addresses (on-air byte order, least significant
-/// first). `None` if the frame is shorter than its header says.
+/// first). `None` if the frame is shorter than its header says. Version 0/1 keeps the exact
+/// layout this model has always used; version 2 takes the 2015 rules from the IDF 5.5
+/// driver (`esp_ieee802154_frame.c`): the DSN may be suppressed (FCF bit 8, so no sequence
+/// byte), and which PAN ids are on the air depends on the address modes and the PAN-id
+/// compression bit (bits 6) exactly as in `is_dst_panid_present`/`is_src_panid_present`
+/// there. Header IEs sit after the addresses (and any security auxiliary header) and are
+/// reported only through `ie_present` (FCF bit 9); their contents are not walked.
 pub fn parse_header(f: &[u8]) -> Option<MacHeader> {
     if f.len() < 3 { return None; }
     let fcf = u16::from_le_bytes([f[0], f[1]]);
-    let mut h = MacHeader { frame_type: (fcf & 7) as u8, ack_request: fcf & 0x20 != 0, version: ((fcf >> 12) & 3) as u8, seq: f[2], ..Default::default() };
+    let version = ((fcf >> 12) & 3) as u8;
+    let dsn_present = version != 2 || fcf & 0x100 == 0;
+    let mut h = MacHeader {
+        frame_type: (fcf & 7) as u8, ack_request: fcf & 0x20 != 0, security_enabled: fcf & 0x08 != 0,
+        ie_present: fcf & 0x200 != 0, version, seq: if dsn_present { f[2] } else { 0 }, ..Default::default()
+    };
     let pan_comp = fcf & 0x40 != 0;
     let (dst_mode, src_mode) = ((fcf >> 10) & 3, (fcf >> 14) & 3);
-    let mut i = 3;
+    let mut i = if dsn_present { 3 } else { 2 };
     let take = |i: &mut usize, n: usize| -> Option<&[u8]> { let s = f.get(*i..*i + n)?; *i += n; Some(s) };
+    if version == 2 {
+        // `is_dst_panid_present` / `is_src_panid_present` in IDF 5.5's esp_ieee802154_frame.c.
+        let dst_pan = if dst_mode != 0 {
+            !(src_mode == 0 && pan_comp || dst_mode == 3 && src_mode == 3 && pan_comp)
+        } else { src_mode == 0 && pan_comp };
+        let src_pan = src_mode != 0 && !(dst_mode == 3 && src_mode == 3 && !pan_comp) && !pan_comp;
+        if dst_pan { let p = take(&mut i, 2)?; h.dst_pan = Some(u16::from_le_bytes([p[0], p[1]])); }
+        match dst_mode {
+            0 => {},
+            2 => { let a = take(&mut i, 2)?; h.dst_short = Some(u16::from_le_bytes([a[0], a[1]])); }
+            3 => { let a = take(&mut i, 8)?; h.dst_ext = Some(a.try_into().unwrap()); }
+            _ => return None,
+        }
+        if src_mode != 0 {
+            if src_pan { let p = take(&mut i, 2)?; h.src_pan = Some(u16::from_le_bytes([p[0], p[1]])); }
+            match src_mode {
+                2 => { let a = take(&mut i, 2)?; h.src_short = Some(u16::from_le_bytes([a[0], a[1]])); }
+                3 => { let a = take(&mut i, 8)?; h.src_ext = Some(a.try_into().unwrap()); }
+                _ => {}
+            }
+        }
+        if h.src_pan.is_none() { h.src_pan = h.dst_pan; }
+        return Some(h);
+    }
     if dst_mode != 0 {
         let p = take(&mut i, 2)?; h.dst_pan = Some(u16::from_le_bytes([p[0], p[1]]));
         match dst_mode { 2 => { let a = take(&mut i, 2)?; h.dst_short = Some(u16::from_le_bytes([a[0], a[1]])); } 3 => { let a = take(&mut i, 8)?; h.dst_ext = Some(a.try_into().unwrap()); } _ => return None }
     }
     if src_mode != 0 {
         if !pan_comp { let p = take(&mut i, 2)?; h.src_pan = Some(u16::from_le_bytes([p[0], p[1]])); } else { h.src_pan = h.dst_pan; }
+        match src_mode {
+            2 => { let a = take(&mut i, 2)?; h.src_short = Some(u16::from_le_bytes([a[0], a[1]])); }
+            3 => { let a = take(&mut i, 8)?; h.src_ext = Some(a.try_into().unwrap()); }
+            _ => {}
+        }
     }
     Some(h)
 }
@@ -239,8 +335,19 @@ pub struct Ieee802154 {
     pub ack_rx_count: u64,
     // ---- the ACK we send
     ack_turnaround: Countdown, ack_done: Countdown,
-    ack_frame: [u8; 3],
+    /// the frame being acknowledged with: 3 bytes plain, plus a termination IE when an
+    /// enhanced ACK carries the IE-present bit
+    ack_frame: Vec<u8>,
     pub ack_tx_count: u64,
+    // ---- the frame-pending (source-match) table, shadowed in the device
+    /// short source addresses with data pending. In a real guest this table is driver
+    /// memory, not a hardware register (IDF's `esp_ieee802154_ack.c`, sized by
+    /// `CONFIG_IEEE802154_PENDING_TABLE_SIZE`, default 20); here the host drives it through
+    /// `set_frame_pending` and the enhanced-ACK generation consumes it. Empty at reset, so
+    /// the pending bit stays 0 exactly as before this table existed.
+    pending_short: HashSet<u16>,
+    /// extended source addresses (on-air order) with data pending; see `pending_short`
+    pending_ext: HashSet<[u8; 8]>,
     // ---- RX
     rx_in_flight: Option<RxFrame>,
     rx_sfd: Countdown, rx_done: Countdown,
@@ -282,7 +389,8 @@ impl Ieee802154 {
             dma_tx_addr: 0, dma_rx_addr: 0, rx_length: 0, rx_abort_reason: 0, tx_abort_reason: 0,
             tx_request: None, tx_frame: Vec::new(), tx_sfd: Countdown::default(), tx_done: Countdown::default(), tx_started: false, tx_count: 0,
             ack_wait_seq: 0, ack_timeout: Countdown::default(), ack_rx_count: 0,
-            ack_turnaround: Countdown::default(), ack_done: Countdown::default(), ack_frame: [0; 3], ack_tx_count: 0,
+            ack_turnaround: Countdown::default(), ack_done: Countdown::default(), ack_frame: Vec::new(), ack_tx_count: 0,
+            pending_short: HashSet::new(), pending_ext: HashSet::new(),
             rx_in_flight: None, rx_sfd: Countdown::default(), rx_done: Countdown::default(), rx_write: None, rx_count: 0, rx_dropped: 0, rx_filtered: 0,
             timer: [RadioTimer::default(); 2],
             ed_rss: -92, ed_left: None, scans: 0, level_dbm, target_dbm: level_dbm, noise: 0x9e37_79b9, scene_acc: 0, scene_ticks: 0, live: false,
@@ -336,6 +444,77 @@ impl Ieee802154 {
         }
     }
 
+    // ------------------------------------------------------------------ frame-pending table
+    /// Record that a short-addressed source has (or no longer has) data pending for it: the
+    /// pending bit of the enhanced ACK answering its frame. This mirrors the driver's own
+    /// pending table (`esp_ieee802154_add_pending_addr`/`clear_pending_addr`,
+    /// `esp_ieee802154_ack.c`, IDF 5.5) and OpenThread's source-match entries
+    /// (`otPlatRadioAddSrcMatchShortEntry`); here it is host-side because the model, not a
+    /// guest ISR, generates the ACK. Default: no pending anywhere.
+    pub fn set_frame_pending(&mut self, short_addr: u16, pending: bool) {
+        if pending { self.pending_short.insert(short_addr); } else { self.pending_short.remove(&short_addr); }
+    }
+    /// Extended-address form of `set_frame_pending` (on-air byte order).
+    pub fn set_frame_pending_ext(&mut self, ext_addr: [u8; 8], pending: bool) {
+        if pending { self.pending_ext.insert(ext_addr); } else { self.pending_ext.remove(&ext_addr); }
+    }
+    /// Remove a short address from the pending table.
+    pub fn clear_frame_pending(&mut self, short_addr: u16) { self.pending_short.remove(&short_addr); }
+    /// Remove an extended address from the pending table.
+    pub fn clear_frame_pending_ext(&mut self, ext_addr: [u8; 8]) { self.pending_ext.remove(&ext_addr); }
+    /// Empty both pending tables (`esp_ieee802154_reset_pending_table` in the driver).
+    pub fn reset_frame_pending(&mut self) { self.pending_short.clear(); self.pending_ext.clear(); }
+    /// Whether a short address currently has data pending.
+    pub fn has_frame_pending(&self, short_addr: u16) -> bool { self.pending_short.contains(&short_addr) }
+    /// Whether an extended address (on-air order) currently has data pending.
+    pub fn has_frame_pending_ext(&self, ext_addr: [u8; 8]) -> bool { self.pending_ext.contains(&ext_addr) }
+    /// The pending bit for an acknowledgement of `h`: its *source* address is in the table.
+    /// This is the `IEEE802154_AUTO_PENDING_ENHANCED` behaviour (pending bit in all ACKs when
+    /// the source matches, `esp_ieee802154_types.h`, IDF 5.5), which is what OpenThread
+    /// selects with `otPlatRadioEnableSrcMatch` on Thread 1.2+; the `CONF.pending_enhance`
+    /// bit the driver programs for that mode is round-tripped but the lookup here is
+    /// unconditional, matching the model's plain-ACK behaviour of not gating on it either.
+    fn pending_for(&self, h: &MacHeader) -> bool {
+        if let Some(short) = h.src_short { self.pending_short.contains(&short) }
+        else if let Some(ext) = h.src_ext { self.pending_ext.contains(&ext) }
+        else { false }
+    }
+
+    /// The acknowledgement frame for a received AR frame `h` (no FCS, hardware appends it).
+    /// Version 0/1: the plain ACK this model has always sent, pending bit 0. Version 2: an
+    /// enhanced ACK — FCF type ACK with the pending bit (bit 4) from the pending table and
+    /// version 2 (bits 12-13), the IE-present bit (bit 9) mirroring the received frame, the
+    /// received sequence number, and a header-termination IE when that bit is set so the
+    /// frame parses. Received header IEs are not echoed: IDF's generator callback builds
+    /// fresh IEs (OpenThread's CSL and link-metric probing IEs) rather than copying the
+    /// request's, timestamp IE included, and a guest's own generated frame is not sent by
+    /// this model at all (see the module docs), so there is no content to echo here.
+    fn ack_for(&self, h: &MacHeader) -> Vec<u8> {
+        if h.version == 2 {
+            let mut ack = vec![0x02 | ((self.pending_for(h) as u8) << 4), 0x20 | ((h.ie_present as u8) << 1), h.seq];
+            if h.ie_present { ack.extend_from_slice(&HEADER_TERMINATION_2); }
+            ack
+        } else {
+            vec![0x02, (h.version << 4), h.seq]
+        }
+    }
+
+    /// Whether `CCA_TX_START` must refuse: the `ED_CFG` (0x54) mode selects carrier sense
+    /// (a frame is being received), energy detect (the synthetic level on the current
+    /// channel exceeds the int8 `cca_threshold`), either, or both; see the module docs.
+    /// At the reset value (carrier mode) this is exactly the original carrier-only check.
+    pub fn cca_busy(&self) -> bool {
+        let cfg = self.ram.read(0x54);
+        let carrier = self.state == RadioState::RxFrame;
+        let ed = self.level_dbm[(self.channel() - 11) as usize] > (cfg as u8 as i8);
+        match (cfg >> 14) & 3 {
+            CCA_MODE_ED => ed,
+            CCA_MODE_CARRIER_OR_ED => carrier || ed,
+            CCA_MODE_CARRIER_AND_ED => carrier && ed,
+            _ => carrier,
+        }
+    }
+
     // ------------------------------------------------------------------ energy scan scene
     pub fn set_channel_dbm(&mut self, channel: u8, dbm: i8) { if (11..=26).contains(&channel) { let i = (channel - 11) as usize; self.level_dbm[i] = dbm; self.target_dbm[i] = dbm; } }
     fn rand(&mut self) -> u32 { self.noise ^= self.noise << 13; self.noise ^= self.noise >> 17; self.noise ^= self.noise << 5; self.noise }
@@ -386,7 +565,9 @@ impl Ieee802154 {
                     return false;
                 }
             }
-            (RadioState::RxAck, Some(h)) => h.frame_type == 2 && frame.len() == 3 && h.seq == self.ack_wait_seq,
+            // a plain ACK is 3 bytes; an enhanced ACK (version 2) carries addressing and
+            // possibly header IEs after the sequence number, so length alone must not refuse it
+            (RadioState::RxAck, Some(h)) => h.frame_type == 2 && h.seq == self.ack_wait_seq && (frame.len() == 3 || h.version == 2),
             _ => false,
         };
         if !taken {
@@ -448,9 +629,18 @@ impl Ieee802154 {
         self.events |= EVENT_RX_DONE;
         if self.dbg { eprintln!("[802.15.4] RX_DONE: {} bytes to {:#010x}", rx.frame.len(), self.dma_rx_addr); }
         let h = parse_header(&rx.frame).unwrap_or_default();
-        if h.ack_request && h.version <= 1 && self.conf(CONF_AUTO_ACK_TX) {
+        // version 0/1: the hardware plain ACK, gated on `CONF.auto_ack_tx` as always.
+        // version 2: the enhanced ACK. In the driver that path needs `CONF.auto_enhack`
+        // (and not `auto_ack_tx`), but the PIB defaults turn both on together and a guest
+        // that never programs either gets no ACK either way, so either bit enables it here.
+        let want_ack = h.ack_request && match h.version {
+            0 | 1 => self.conf(CONF_AUTO_ACK_TX),
+            2 => self.conf(CONF_AUTO_ACK_TX) || self.conf(CONF_AUTO_ENHACK),
+            _ => false,
+        };
+        if want_ack {
             self.state = RadioState::TxAck;
-            self.ack_frame = [0x02, (h.version << 4), h.seq];
+            self.ack_frame = self.ack_for(&h);
             match overshoot { Some(o) => self.ack_turnaround.chain(ns_cycles(ACK_TURNAROUND_NS), o), None => self.ack_turnaround.arm(ns_cycles(ACK_TURNAROUND_NS), false) }
             if self.dbg { eprintln!("[802.15.4] acknowledging seq {} in {} cycles", h.seq, self.ack_turnaround.remaining()); }
         } else {
@@ -479,10 +669,12 @@ impl Ieee802154 {
     fn command(&mut self, cmd: u32) {
         if self.dbg { eprintln!("[802.15.4] cmd {:#04x} in state {:?}", cmd, self.state); }
         match cmd {
-            CMD_CCA_TX_START if self.state == RadioState::RxFrame => {
-                // the channel carries a frame: busy, and the receive goes on
+            CMD_CCA_TX_START if self.cca_busy() => {
+                // busy under the ED_CFG mode (a frame coming in, synthetic energy over the
+                // threshold, or both): refuse, and whatever was going on goes on
                 self.tx_abort(TX_ABORT_BY_CCA_BUSY);
-                if self.dbg { eprintln!("[802.15.4] CCA busy: a frame is being received"); }
+                if self.dbg { eprintln!("[802.15.4] CCA busy: carrier {} energy {} dBm (threshold {})",
+                    self.state == RadioState::RxFrame, self.level_dbm[(self.channel() - 11) as usize], self.ram.read(0x54) as u8 as i8); }
             }
             CMD_TX_START | CMD_CCA_TX_START => {
                 self.abort_rx_silently();
@@ -552,7 +744,7 @@ impl Device for Ieee802154 {
         match off {
             0x00 => 0,
             0x48 => self.freq, 0x4c => self.txpower, 0x50 => self.duration,
-            0x54 => (self.ram.read(off) & !0x00ff_0000) | ((self.ed_rss as u8 as u32) << 16),   // ED_SCAN_CFG.ED_RSS; CCA_BUSY stays clear
+            0x54 => (self.ram.read(off) & !0x00ff_0000 & !(1 << 24)) | ((self.ed_rss as u8 as u32) << 16) | ((self.cca_busy() as u32) << 24),   // ED_CFG: ED_RSS and CCA_BUSY are read-only
             0x60 => self.event_en, 0x64 => self.events,
             0x80 => self.rx_status(), 0x84 => self.tx_status(), 0x88 => self.txrx_status(),
             0xa4 => self.rx_length,
@@ -560,8 +752,24 @@ impl Device for Ieee802154 {
             0xb0 => self.timer[1].threshold, 0xb4 => self.timer[1].value(),
             0xd0 => self.dma_tx_addr, 0xe0 => self.dma_rx_addr,
             0x184 => MAC_DATE,
+            // Security (IDF 5.5.4, `esp_ieee802154_sec.c` + `ieee802154_common_ll.h`): the
+            // driver *does* program hardware TX security — `ieee802154_transmit_security_config`
+            // writes the nonce address (0x12c/0x130), the 16-byte key (0x134..0x140), the
+            // payload offset and `tx_security_en` (all in `SECURITY_CTRL` 0x128), and clears
+            // `tx_security_en` on TX done/abort (`ieee802154_sec_clear`). There is no matching
+            // RX register programming: decryption is done in software above the MAC
+            // (OpenThread's frame processing, Contiki's software AES-CCM*), and OpenThread's
+            // port advertises `OT_RADIO_CAPS_TRANSMIT_SEC` only, for this TX offload. So the
+            // block round-trips through the register RAM below exactly as the driver writes
+            // it, `TX_SEC_SCHEDULE_STATE` (0x8c) reads 0 (nothing is ever scheduled), and
+            // frames pass through unencrypted: a guest that relies on the hardware cipher
+            // sends its plaintext payload here and its peer's software decryption will fail
+            // the MIC. Modelling AES-CCM* in the device is deliberately not done.
+            0x8c => 0,                                                                          // TX_SEC_SCHEDULE_STATE
             // configuration the driver writes and reads back: CONF, the multipan addresses, IFS,
-            // ACK timeout, abort enables, pending, PTI, DMA config, the delay table, security
+            // ACK timeout, abort enables, pending (0x6c: `pending` bit 0, written by the driver
+            // for plain ACKs via `ieee802154_ll_set_pending_bit`), PTI, DMA config, the delay
+            // table, the security block above (0x128..=0x140)
             0x04 | 0x08..=0x44 | 0x58 | 0x5c | 0x68 | 0x6c | 0x70 | 0x78 | 0x7c | 0x90 | 0xb8 | 0xbc | 0xc0..=0xcc | 0xd4 | 0xd8 | 0xe4 | 0xe8 | 0xf0 | 0xf4 | 0x100..=0x120 | 0x128..=0x140 => self.ram.read(off),
             0x144..=0x180 => 0,                                                                  // debug counters
             _ => { self.note_unknown(off, false, 0); self.ram.read(off) }
@@ -576,7 +784,7 @@ impl Device for Ieee802154 {
             0x60 => self.event_en = v & 0x1fff, 0x64 => self.events &= !v,                          // EVENT_STATUS: write 1 to clear
             0xa8 => self.timer[0].threshold = v, 0xb0 => self.timer[1].threshold = v,
             0xd0 => self.dma_tx_addr = v, 0xe0 => self.dma_rx_addr = v,
-            0x04 | 0x08..=0x44 | 0x58 | 0x5c | 0x68 | 0x6c | 0x70 | 0x78 | 0x7c | 0x90 | 0xb8 | 0xbc | 0xc0..=0xcc | 0xd4 | 0xd8 | 0xe4 | 0xe8 | 0xf0 | 0xf4 | 0x100..=0x120 | 0x128..=0x140 | 0x180 => self.ram.write(off, v),
+            0x04 | 0x08..=0x44 | 0x58 | 0x5c | 0x68 | 0x6c | 0x70 | 0x78 | 0x7c | 0x8c | 0x90 | 0xb8 | 0xbc | 0xc0..=0xcc | 0xd4 | 0xd8 | 0xe4 | 0xe8 | 0xf0 | 0xf4 | 0x100..=0x120 | 0x128..=0x140 | 0x180 => self.ram.write(off, v),
             _ => { self.note_unknown(off, true, v); self.ram.write(off, v) }
         }
         WriteEffect::NONE
@@ -628,7 +836,7 @@ impl Device for Ieee802154 {
             self.tx_frame = self.ack_frame.to_vec();
             self.tx_started = true;
             self.ack_tx_count += 1;
-            self.ack_done.chain(air_cycles(PHY_OVERHEAD_BYTES + ACK_MAC_BYTES + 2), over);
+            self.ack_done.chain(air_cycles(PHY_OVERHEAD_BYTES + self.ack_frame.len() as u64 + 2), over);
             if self.dbg { eprintln!("[802.15.4] ACK seq {} on the air, ACK_TX_DONE in {} cycles", self.ack_frame[2], self.ack_done.remaining()); }
         }
         if self.ack_done.tick(cycles).is_some() && self.state == RadioState::TxAck {

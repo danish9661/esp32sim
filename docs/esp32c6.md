@@ -201,7 +201,8 @@ radio driver on this model:
   (or `CCA_TX_START`). The ISR expects `TX_SFD_DONE` and `TX_DONE`; for an AR frame with
   `CONF.auto_ack_rx` it then enters `RX_ACK`, arms TIMER0 for 200 ms with a NO_ACK callback and
   waits for `ACK_RX_DONE`, on which it reads the ACK from the RX buffer — the usual
-  `[len incl. FCS][frame][RSSI][LQI]`, so `[5][02 xx seq][RSSI][LQI]` — and reports
+  `[len incl. FCS][frame][RSSI][LQI]`, so `[5][02 xx seq][RSSI][LQI]` for a plain ACK (an
+  enhanced ACK at its own, longer, length) — and reports
   `transmit_done(frame, ack, ack_info)`. Hardware has its own `ACK_TIMEOUT` register (0x5c,
   units of 16 µs, `TX_ABORT` reason `RX_ACK_TIMEOUT`); the driver never programs it, so the
   200 ms timer is what fires without an ACK. When it is programmed and fires, an acknowledgement
@@ -214,11 +215,19 @@ radio driver on this model:
   frame with the AR bit (frame version 0/1, `CONF.auto_ack_tx`) is acknowledged by hardware: the
   driver moves to `TX_ACK` on `RX_DONE` and only hands the frame up and re-arms RX on
   `ACK_TX_DONE`. Before a TX the driver reads `RX_STATUS.rx_state`; `> 1` means a frame is
-  coming in and the TX is refused.
+  coming in and the TX is refused. A version-2 frame with the AR bit takes a different path
+  in the driver: with `CONF.auto_enhack` set (the PIB default) there is no hardware ACK —
+  the `RX_DONE` interrupt runs a registered generator callback (a weak `ESP_FAIL` stub
+  unless the upper layer provides one; OpenThread's builds the ACK with
+  `otMacFrameGenerateEnhAck` and sets the pending bit from its source-match table through
+  `esp_ieee802154_ack.c`), points `DMA_TX_ADDR` at the generated frame and writes
+  `ENHACK_GENERATE_DONE_NOTIFY` (0x7c), and hardware sends it in `TX_ENH_ACK`.
 - **stop** mid-frame raises `RX_ABORT` (reason `RX_STOP`); abort events fire only for the
   reasons the driver enabled in `RX_ABORT_EVENT_EN` / `TX_ABORT_EVENT_EN`.
-- **CCA**: `CCA_TX_START` transmits unless the channel is busy, which here means a frame is
-  being received: `TX_ABORT` reason `CCA_BUSY`, `TX_ERR_CCA_BUSY` to the caller.
+- **CCA**: `CCA_TX_START` transmits unless the channel is busy: `TX_ABORT` reason
+  `CCA_BUSY`, `TX_ERR_CCA_BUSY` to the caller. `ED_CFG` (0x54) carries `cca_mode` (bits
+  14–15: carrier, ED, carrier-or-ED, carrier-and-ED) and `cca_threshold` (bits 0–7, int8
+  dBm; the Kconfig defaults are ED at −75 dBm, `components/ieee802154/Kconfig`).
 
 The model: `TX_START` asks the bus for the frame (the device cannot see SRAM), stamps the start
 for the host, and raises `TX_SFD_DONE` after 5 bytes and `TX_DONE` after `6 + len + 2` bytes of
@@ -229,12 +238,36 @@ entry the driver enabled; no destination only for a coordinator on its PAN or a 
 promiscuous` takes everything — raises `RX_SFD_DONE` after 5 bytes and `RX_DONE` after
 `6 + len + 2` bytes, counted from the frame's first preamble byte, exactly as the transmitter
 counts them; the buffer is written by the bus as the driver reads it; an AR frame is acknowledged from
-there: the ACK (`02 <version> seq`, pending bit 0) starts 192 µs (12 symbols) after the frame's
-end and takes 11 bytes of air, 352 µs, then `ACK_TX_DONE`. The ACK leaves through the same host
+there: the ACK starts 192 µs (12 symbols) after the frame's end, takes its own bytes of air
+(352 µs for the 3-byte plain ACK), then `ACK_TX_DONE`. For frame version 0/1 it is the plain
+ACK (`02 <version> seq`, pending bit 0) as before. For version 2 the model synthesizes the
+enhanced ACK the driver's generator would have built — it cannot run the guest callback at
+the device tick, and merely round-tripping the `ENHACK_GENERATE_DONE_NOTIFY` write keeps a
+real guest's own ACK from being sent twice: FCF type ACK at version 2, the received sequence
+number, the IE-present bit mirroring the received frame (with a header-termination IE
+appended when set, so the frame parses), and the frame-pending bit from the model's shadow
+pending table (`Ieee802154::set_frame_pending` / `set_frame_pending_ext`, empty at reset, so
+nothing changes until a host sets an entry — in a guest that table is driver memory, filled
+through `esp_ieee802154_add_pending_addr` / OpenThread's source-match entries). What the
+synthesized ACK does *not* reproduce from a real OpenThread generator: the destination
+addressing, the CSL and link-metric header IEs it generates, and secured ACKs. Received
+header IEs are not echoed either — the generator builds fresh IEs rather than copying the
+request's, a timestamp IE included. The ACK leaves through the same host
 path as a data frame — the round is cut at its first cycle — so a lock-stepped medium sees it
 in time for the sender's ACK wait. The two radio timers count microseconds to their thresholds.
-ED keeps the synthetic scene from before. **Not modelled**: enhanced ACKs (frame version 2),
-security, the frame-pending table, CCA against energy that is not a frame. `--debug ieee802154`
+ED keeps the synthetic scene from before. CCA follows `ED_CFG`: carrier means a frame is
+being received, ED means the scene's level on the current channel exceeds `cca_threshold`
+(the read-only `cca_busy` bit in the same register reports the result), combined per
+`cca_mode` — with the register at its reset value (carrier mode) it is exactly the old
+carrier-only check. **Security**: the driver does program hardware TX security —
+`ieee802154_transmit_security_config` (`esp_ieee802154_sec.c`, IDF 5.5) writes the nonce
+address (`SECURITY_ADDR0/1`, 0x12c/0x130), the 16-byte key (`SECURITY_KEY0..3`,
+0x134–0x140), the payload offset and `tx_security_en` (`SECURITY_CTRL`, 0x128) and clears
+the enable after the transmit — so that block round-trips here. No RX-side registers are
+programmed: decryption is software above the MAC (OpenThread's frame security processing;
+OpenThread's ESP32 port advertises `OT_RADIO_CAPS_TRANSMIT_SEC` only, Contiki does its
+AES-CCM* in software too), so the model passes secured frames through unencrypted and the
+crypto itself is **not modelled**. `--debug ieee802154`
 narrates commands, events and DMA; `--log-periph` reports the first touch of an offset the
 model does not interpret.
 

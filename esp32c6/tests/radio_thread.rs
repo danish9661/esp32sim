@@ -1,0 +1,309 @@
+//! Thread-critical 802.15.4 MAC behaviour at the device level: enhanced ACKs for
+//! version-2 AR frames, the frame-pending (source-match) table they consult, energy-based
+//! CCA, and the TX-security register block round-tripping. The plain-ACK, filter and
+//! carrier-CCA behaviour these must not disturb is pinned in `radio.rs`'s own tests and
+//! re-checked here where the new paths touch it.
+
+use esp32c6::radio::*;
+use esp_periph::Device;
+
+/// 160 MHz CPU: 160 cycles per microsecond, as `air_cycles` counts.
+const TURNAROUND: u64 = 192 * 160;
+
+/// PAN 0xabcd, short 0x0002, auto-ACK both ways plus auto-enhack, every event and every
+/// abort reason enabled (the `configured()` helper of the in-crate tests).
+fn configured() -> Ieee802154 {
+    let mut r = Ieee802154::new();
+    r.write(0x04, CONF_AUTO_ACK_TX | CONF_AUTO_ACK_RX | CONF_AUTO_ENHACK | 1 << 28);
+    r.write(0x08, 0x0002);
+    r.write(0x0c, 0xabcd);
+    r.write(0x10, u32::from_le_bytes([0x02, 0x00, 0x00, 0xfe]));
+    r.write(0x14, u32::from_le_bytes([0xff, 0x00, 0x00, 0x02]));
+    r.write(0x60, 0x1fff);
+    r.write(0x68, 0x7fff_ffff);
+    r.write(0x78, 0x7fff_ffff);
+    r.write(0xe0, 0x4081_0000);
+    r
+}
+fn armed_rx() -> Ieee802154 {
+    let mut r = configured();
+    r.write(0x00, CMD_RX_START);
+    r
+}
+
+/// A version-2 data frame with the AR bit, PAN compression, to short 0x0002 on PAN
+/// 0xabcd from short `src`; with `ie`, the IE-present bit is set and a header-termination
+/// IE sits where the header IEs end, before the payload.
+fn v2_short(seq: u8, ie: bool, src: u16) -> Vec<u8> {
+    let mut f = vec![0x61, if ie { 0xaa } else { 0xa8 }, seq, 0xcd, 0xab, 0x02, 0x00];
+    f.extend_from_slice(&src.to_le_bytes());
+    if ie {
+        f.extend_from_slice(&HEADER_TERMINATION_2);
+    }
+    f.push(0xaa);
+    f
+}
+
+/// The same, from an extended source address.
+fn v2_ext(seq: u8, src: [u8; 8]) -> Vec<u8> {
+    let mut f = vec![0x61, 0xe8, seq, 0xcd, 0xab, 0x02, 0x00];
+    f.extend_from_slice(&src);
+    f.push(0xaa);
+    f
+}
+
+/// The frame `UNICAST_AR` of the in-crate tests: version 1, AR, to short 0x0002 from an
+/// extended source.
+const V1_UNICAST_AR: [u8; 17] =
+    [0x61, 0xd8, 0x2d, 0xcd, 0xab, 0x02, 0x00, 0x01, 0x01, 0x01, 0x00, 0x01, 0x74, 0x12, 0x00, 0xaa, 0xbb];
+const V1_SRC_EXT: [u8; 8] = [0x01, 0x01, 0x01, 0x00, 0x01, 0x74, 0x12, 0x00];
+
+/// Drive a received AR frame's acknowledgement onto the air and return its bytes.
+fn ack_on_air(r: &mut Ieee802154) -> Vec<u8> {
+    assert_eq!(r.state, RadioState::TxAck);
+    r.tick(TURNAROUND - 1);
+    assert!(!r.take_tx_started(), "nothing before the 192 us turnaround");
+    r.tick(1);
+    assert!(r.take_tx_started(), "the ACK starts 12 symbols after the frame ended");
+    let ack = r.tx_frame.clone();
+    r.tick(air_cycles(PHY_OVERHEAD_BYTES + ack.len() as u64 + 2));
+    assert_eq!(r.events & EVENT_ACK_TX_DONE, EVENT_ACK_TX_DONE);
+    assert_eq!(r.state, RadioState::Idle);
+    ack
+}
+
+#[test]
+fn radio_thread_v2_ar_frame_gets_an_enhanced_ack() {
+    let mut r = armed_rx();
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    assert_eq!(r.events & EVENT_RX_DONE, EVENT_RX_DONE);
+    // FCF: type ACK, no pending, no IE; byte 1: frame version 2
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x20, 0x42]);
+    assert_eq!(r.ack_tx_count, 1);
+}
+
+#[test]
+fn radio_thread_enhanced_ack_pending_bit_comes_from_the_table() {
+    // nothing pending anywhere: bit clear (the pre-existing default)
+    let mut r = armed_rx();
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x20, 0x42]);
+
+    // the source is in the table: FCF frame-pending bit (bit 4) set
+    let mut r = armed_rx();
+    r.set_frame_pending(0x0007, true);
+    assert!(r.has_frame_pending(0x0007));
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    assert_eq!(ack_on_air(&mut r), vec![0x12, 0x20, 0x42]);
+
+    // a *different* source in the table does not light this frame's bit
+    let mut r = armed_rx();
+    r.set_frame_pending(0x0009, true);
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x20, 0x42]);
+
+    // clearing the entry (and the table reset) take the bit away again
+    let mut r = armed_rx();
+    r.set_frame_pending(0x0007, true);
+    r.set_frame_pending(0x0007, false);
+    assert!(!r.has_frame_pending(0x0007));
+    r.set_frame_pending(0x0007, true);
+    r.reset_frame_pending();
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x20, 0x42]);
+
+    // extended sources work the same way, by their on-air address
+    let ext = [0x11; 8];
+    let mut r = armed_rx();
+    r.set_frame_pending_ext(ext, true);
+    assert!(r.receive(&v2_ext(0x43, ext), -60, 200, None));
+    assert_eq!(ack_on_air(&mut r), vec![0x12, 0x20, 0x43]);
+    let mut r = armed_rx();
+    assert!(r.receive(&v2_ext(0x43, ext), -60, 200, None));
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x20, 0x43]);
+}
+
+#[test]
+fn radio_thread_enhanced_ack_ie_present_mirrors_the_received_frame() {
+    // received frame carries header IEs: IE-present bit (FCF bit 9, byte 1 bit 1) set in
+    // the ACK, terminated by a header-termination IE so the frame parses
+    let mut r = armed_rx();
+    r.set_frame_pending(0x0007, true);
+    assert!(r.receive(&v2_short(0x44, true, 0x0007), -60, 200, None));
+    assert_eq!(ack_on_air(&mut r), vec![0x12, 0x22, 0x44, 0x80, 0x3f]);
+}
+
+#[test]
+fn radio_thread_v1_ar_frame_keeps_the_plain_ack() {
+    // even with the source in the pending table, a version-1 frame gets the exact plain
+    // ACK it has always got: 3 bytes, version 1, pending bit 0
+    let mut r = armed_rx();
+    r.set_frame_pending_ext(V1_SRC_EXT, true);
+    assert!(r.receive(&V1_UNICAST_AR, -60, 200, None));
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x10, 0x2d]);
+}
+
+#[test]
+fn radio_thread_enhanced_ack_needs_an_auto_ack_bit() {
+    // neither auto_ack_tx nor auto_enhack: the frame is delivered without any ACK
+    let mut r = configured();
+    r.write(0x04, (CONF_AUTO_ACK_RX | 1 << 28) & !CONF_AUTO_ACK_TX & !CONF_AUTO_ENHACK);
+    r.write(0x00, CMD_RX_START);
+    assert!(r.receive(&v2_short(0x45, false, 0x0007), -60, 200, None));
+    assert_eq!((r.state, r.ack_tx_count), (RadioState::Idle, 0));
+    // auto_enhack alone (the driver's version-2 gate) is enough
+    let mut r = configured();
+    let c = r.read(0x04);
+    r.write(0x04, (c & !CONF_AUTO_ACK_TX) | CONF_AUTO_ENHACK);
+    r.write(0x00, CMD_RX_START);
+    assert!(r.receive(&v2_short(0x45, false, 0x0007), -60, 200, None));
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x20, 0x45]);
+}
+
+#[test]
+fn radio_thread_filter_and_promiscuous_behaviour_is_unchanged_for_v2() {
+    // addressed elsewhere: filtered exactly as a version-1 frame is, and not acknowledged
+    let mut other_short = v2_short(0x46, false, 0x0007);
+    other_short[5] = 0x03;
+    let mut r = armed_rx();
+    assert!(!r.receive(&other_short, -60, 200, None));
+    assert_eq!((r.rx_filtered, r.ack_tx_count), (1, 0));
+    // promiscuous: taken, and acknowledged like any other AR frame
+    let mut r = configured();
+    let c = r.read(0x04);
+    r.write(0x04, c | CONF_PROMISCUOUS);
+    r.write(0x00, CMD_RX_START);
+    let mut other_pan = v2_short(0x46, false, 0x0007);
+    other_pan[3] = 0x34;
+    other_pan[4] = 0x12;
+    assert!(r.receive(&other_pan, -60, 200, None));
+    assert_eq!(r.rx_filtered, 0);
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x20, 0x46]);
+}
+
+#[test]
+fn radio_thread_an_enhanced_ack_is_accepted_as_our_ack() {
+    // we transmit a version-2 AR frame; the peer's enhanced ACK (with its termination IE)
+    // is the ACK we wait for, not a received frame
+    let mut r = configured();
+    let frame = v2_short(0x47, false, 0x0002);
+    r.write(0xd0, 0x4081_6150);
+    r.write(0x00, CMD_TX_START);
+    assert_eq!(r.tx_request.take(), Some(0x4081_6150));
+    r.tx_loaded(frame.clone());
+    assert!(r.take_tx_started());
+    r.tick(64); // the round the load sat in
+    r.tick(air_cycles(PHY_OVERHEAD_BYTES + frame.len() as u64 + 2));
+    assert_eq!(r.state, RadioState::RxAck);
+    assert!(r.receive(&[0x02, 0x22, 0x47, 0x80, 0x3f], -70, 180, None));
+    assert_eq!(r.events & EVENT_ACK_RX_DONE, EVENT_ACK_RX_DONE);
+    assert_eq!(r.events & EVENT_RX_DONE, 0, "an ACK is not a received frame");
+    assert_eq!(r.ack_rx_count, 1);
+}
+
+fn cca_radio(mode: u32, threshold: i8, level: i8) -> Ieee802154 {
+    let mut r = configured();
+    r.set_channel_dbm(11, level);
+    r.write(0x54, (mode << 14) | (threshold as u8 as u32));
+    r
+}
+
+#[test]
+fn radio_thread_energy_cca_aborts_above_and_passes_below_the_threshold() {
+    // ED only, level over the threshold: CCA_TX_START refuses with TX_ABORT/CCA_BUSY and
+    // the ED_CFG.cca_busy bit (bit 24) reads set; nothing was requested from the bus
+    let mut r = cca_radio(CCA_MODE_ED, -75, -60);
+    assert!(r.cca_busy());
+    assert_eq!(r.read(0x54) >> 24 & 1, 1);
+    r.write(0x00, CMD_CCA_TX_START);
+    assert_eq!(r.events & EVENT_TX_ABORT, EVENT_TX_ABORT);
+    assert_eq!(r.read(0x84) >> 4 & 0x1f, TX_ABORT_BY_CCA_BUSY);
+    assert_eq!((r.tx_request, r.state), (None, RadioState::Idle));
+
+    // ED only, level under the threshold: it transmits
+    let mut r = cca_radio(CCA_MODE_ED, -75, -90);
+    assert!(!r.cca_busy());
+    assert_eq!(r.read(0x54) >> 24 & 1, 0);
+    r.write(0x00, CMD_CCA_TX_START);
+    assert_eq!((r.tx_request, r.state), (Some(0), RadioState::Tx));
+
+    // exactly at the threshold does not exceed it
+    let mut r = cca_radio(CCA_MODE_ED, -75, -75);
+    r.write(0x00, CMD_CCA_TX_START);
+    assert_eq!(r.state, RadioState::Tx);
+}
+
+#[test]
+fn radio_thread_cca_modes_combine_carrier_and_energy_as_configured() {
+    // a frame is coming in (carrier) in every case below; only the energy differs
+    let incoming = |r: &mut Ieee802154| {
+        r.write(0x00, CMD_RX_START);
+        assert!(r.receive(&v2_short(0x48, false, 0x0007), -60, 200, Some(0)));
+        assert_eq!(r.state, RadioState::RxFrame);
+    };
+    // carrier-or-ED: carrier alone is busy, and the receive goes on
+    let mut r = cca_radio(CCA_MODE_CARRIER_OR_ED, -75, -90);
+    incoming(&mut r);
+    r.write(0x00, CMD_CCA_TX_START);
+    assert_eq!((r.read(0x84) >> 4 & 0x1f, r.tx_request, r.state), (TX_ABORT_BY_CCA_BUSY, None, RadioState::RxFrame));
+    // carrier-and-ED: carrier alone is not busy; the transmit goes ahead (the in-flight
+    // receive is abandoned, as a non-CCA TX_START abandons it)
+    let mut r = cca_radio(CCA_MODE_CARRIER_AND_ED, -75, -90);
+    incoming(&mut r);
+    r.write(0x00, CMD_CCA_TX_START);
+    assert_eq!((r.tx_request, r.state), (Some(0), RadioState::Tx));
+    // carrier-and-ED with energy over the threshold too: busy
+    let mut r = cca_radio(CCA_MODE_CARRIER_AND_ED, -75, -60);
+    incoming(&mut r);
+    r.write(0x00, CMD_CCA_TX_START);
+    assert_eq!((r.read(0x84) >> 4 & 0x1f, r.tx_request, r.state), (TX_ABORT_BY_CCA_BUSY, None, RadioState::RxFrame));
+    // ED-only ignores the carrier: a quiet-energy channel transmits through the frame
+    let mut r = cca_radio(CCA_MODE_ED, -75, -90);
+    incoming(&mut r);
+    r.write(0x00, CMD_CCA_TX_START);
+    assert_eq!(r.state, RadioState::Tx);
+}
+
+#[test]
+fn radio_thread_cca_default_is_carrier_only_as_before() {
+    // ED_CFG untouched (reset carrier mode): loud synthetic energy alone never refuses a
+    // CCA transmit, and a frame coming in still does
+    let mut r = configured();
+    r.set_channel_dbm(11, -40);
+    r.write(0x00, CMD_RX_START);
+    r.write(0x00, CMD_CCA_TX_START);
+    assert_eq!((r.tx_request, r.state), (Some(0), RadioState::Tx));
+    let mut r = armed_rx();
+    assert!(r.receive(&v2_short(0x49, false, 0x0007), -60, 200, Some(0)));
+    r.write(0x00, CMD_CCA_TX_START);
+    assert_eq!((r.read(0x84) >> 4 & 0x1f, r.state), (TX_ABORT_BY_CCA_BUSY, RadioState::RxFrame));
+}
+
+#[test]
+fn radio_thread_security_registers_round_trip() {
+    // the block the IDF 5.5 driver programs for hardware TX security
+    // (`ieee802154_transmit_security_config`): control with tx_security_en + offset,
+    // the nonce address and the 16-byte key, all read back as written
+    let mut r = Ieee802154::new();
+    let ctrl = 1 | (0x55 << 8);
+    r.write(SECURITY_CTRL, ctrl);
+    r.write(SECURITY_ADDR0, 0x1122_3344);
+    r.write(SECURITY_ADDR1, 0x5566_7788);
+    for (i, key) in [0x99aa_bbccu32, 0xddee_ff00, 0x0123_4567, 0x89ab_cdef].iter().enumerate() {
+        r.write(SECURITY_KEY0 + 4 * i as u32, *key);
+    }
+    assert_eq!(r.read(SECURITY_CTRL), ctrl);
+    assert_eq!(r.read(SECURITY_ADDR0), 0x1122_3344);
+    assert_eq!(r.read(SECURITY_ADDR1), 0x5566_7788);
+    for (i, key) in [0x99aa_bbccu32, 0xddee_ff00, 0x0123_4567, 0x89ab_cdef].iter().enumerate() {
+        assert_eq!(r.read(SECURITY_KEY0 + 4 * i as u32), *key, "key word {i}");
+    }
+    // the schedule state reads 0: no crypto is scheduled in this model
+    r.write(TX_SEC_SCHEDULE_STATE, 0xffff);
+    assert_eq!(r.read(TX_SEC_SCHEDULE_STATE), 0);
+    // and PENDING_CFG (0x6c), whose `pending` bit the driver writes for plain ACKs
+    r.write(0x6c, 1);
+    assert_eq!(r.read(0x6c), 1);
+    r.write(0x6c, 0);
+    assert_eq!(r.read(0x6c), 0);
+}
