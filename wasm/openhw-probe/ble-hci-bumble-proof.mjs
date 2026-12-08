@@ -1,6 +1,13 @@
 // Gap 4/5 proof: a real Bumble stack consumes the worker's forwarded H4 stream and
 // completes a GATT read + write against the emulated firmware.
 //   node wasm/openhw-probe/ble-hci-bumble-proof.mjs [s3|c3|c6|esp32]
+//
+// Forwarding mode is pinned to PLAIN external here: WASM ABI mode 1
+// (esp32sim_ble_forward_mode 1 = esp-soc Session mode 0). The built-in virtual
+// controller must never answer a guest command in this proof — Bumble owns the
+// controller. (WASM mode 2 / session mode 1 is the Bluedroid compatibility shim
+// used only by ble-hci-classic-proof.mjs.)
+// One-command regression over all BLE chips: ble-hci-bumble-plain-proof.mjs
 // A Node WebSocket bridge connects WASM's HCI pipe to Bumble's `ws-server` H4
 // transport. No virtual controller code here: Bumble owns the controller and the
 // GATT client, exactly as a page running Bumble under Pyodide would.
@@ -13,7 +20,7 @@ import { setup, hex, rootDir } from './ble-hci-runner.mjs';
 import { opcode } from './ble-hci-controller.mjs';
 
 const chip = process.argv[2] || 'c3';
-const r = await setup(chip);
+const r = await setup(chip, { forwardMode: 'plain' });
 const t0 = performance.now();
 
 const port = await new Promise((resolve, reject) => {
@@ -101,6 +108,8 @@ const smp = { toBumble: wire.toBumble.map(smpOnCid6).filter(Boolean), fromBumble
 const pairingFailedBytes = smp.toBumble.filter((s) => s.startsWith('05'));
 const checks = {
   booted: r.bootRc === 0 && r.bleRc === 0 && r.forwardRc === 0,
+  plainForwardingInstalled: r.forwardMode === 1 && r.sessionForwardMode === 0 && r.forwarding() === 1,
+  noBuiltInControllerLines: r.bleLines.length === 0,
   hciEncryptionEnabled: encrypted,
   guestAcceptedPairing: pairingFailedBytes.length === 0,
   ltkHandshakeCompleted: events.some((e) => e.event === 'ltk-request-sent')
@@ -121,7 +130,9 @@ const checks = {
   runClean: runRc === 0 && !r.logs.some((l) => l.includes('panic')),
 };
 const ev = {
-  chip, firmware: r.firmware,
+  chip, forwardMode: { name: r.forwardModeName, wasmAbi: r.forwardMode, sessionMode: r.sessionForwardMode,
+    note: 'plain external: WASM ABI 1 = esp-soc session mode 0; built-in controller answers nothing' },
+  bleLines: r.bleLines, firmware: r.firmware,
   wasm: 'wasm/esp32sim-bridge.wasm', wasmSha256: crypto.createHash('sha256').update(r.wasmBytes).digest('hex'),
   bumbleVersion: '0.0.231 (installed locally)', transport: 'Bumble ws-server H4 transport <-> worker ble-hci-relay framing',
   port, slices, wallMs, cycles: r.cycles(), insns: r.insns(),
@@ -135,9 +146,11 @@ const ev = {
     smp, smpCid: 6, smpBytes: { toBumble: smp.toBumble.length, fromBumble: smp.fromBumble.length },
     hciEncryptionEvents: encryptionEvents.map((p) => p.hex), encryptionEnabled: encrypted,
     guestPairingFailed: pairingFailedBytes,
-    status: encrypted
-      ? 'link encryption enabled and encrypted GATT succeeded, but guest sent SMP Pairing Failed 0x08 at the end: pairing NOT fully complete'
-      : 'no HCI Encryption Change with encryption enabled observed',
+    status: !encrypted
+      ? 'no HCI Encryption Change with encryption enabled observed'
+      : pairingFailedBytes.length
+        ? 'link encryption enabled but guest sent SMP Pairing Failed: pairing NOT fully complete'
+        : 'link encryption enabled, LTK handshake completed, no guest SMP Pairing Failed, encrypted GATT succeeded',
   },
   note: 'GATT read/write and HCI encryption over forwarded HCI with a real Bumble host/controller; guest Pairing Failed 0x08 is reported honestly; no RF timing claimed',
   checks, allGreen: Object.values(checks).every(Boolean),

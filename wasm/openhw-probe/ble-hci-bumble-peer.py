@@ -257,7 +257,10 @@ async def main():
 
     phone.on('advertisement', on_advertisement)
     await phone.start_scanning()
-    for _ in range(40):
+    # Up to 60 s for the first advertisement: the S3 MicroPython guest takes
+    # tens of seconds of wall time to boot and advertise under the JIT, and a
+    # 10 s window made that proof fail before the guest emitted anything.
+    for _ in range(240):
         await asyncio.sleep(0.25)
         if found:
             break

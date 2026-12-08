@@ -50,7 +50,9 @@ const vfs = fs.readFileSync(path.join(fwDir, 'public', `mpy-${script}-vfs.bin`))
 const vfsRc = withBytes(vfs, (p, n) => wasm.esp32sim_load_at(emu, 0x200000, p, n));
 const elf = fs.readFileSync(file(cfg.elf));
 const bleRc = withBytes(elf, (p, n) => wasm.esp32sim_ble_virtual(emu, p, n));
+// Plain external mode: WASM ABI 1 = esp-soc session mode 0 (NOT compat mode 2/1).
 const forwardRc = wasm.esp32sim_ble_forward_mode(emu, 1);
+const forwardingInstalled = wasm.esp32sim_ble_forwarding(emu);
 const bootRc = wasm.esp32sim_boot(emu, 0);
 const hz = wasm.esp32sim_cpu_hz(emu);
 const loads = { rom, fw: fwRc, vfs: vfsRc, ble: bleRc, forward: forwardRc, boot: bootRc };
@@ -116,11 +118,15 @@ ws.onmessage = (e) => {
 };
 await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
 
-// Bumble's LocalLink does not deliver the LE Connection Complete event to the
-// peripheral controller (only to the initiating one), so NimBLE never raises a
-// central-connect IRQ even though ACL/GATT works. When explicitly requested,
-// the host supplies the event a real peripheral controller would emit. It is
-// recorded in the evidence and is never enabled by default.
+// Bumble's LocalLink controller DOES send HCI LE Connection Complete to the
+// peripheral host (see the `leConnectionCompleteFromBumble` check on the wire
+// capture: H4 event 0x3e subevent 1, status 0, handle 1, role peripheral).
+// The guest script's handler only listens for _IRQ_CENTRAL_CONNECT (1), which
+// is the central role; in the peripheral role this firmware surfaces the
+// connection as IRQ 29 (1, 0, <addr>) followed by encryption-change IRQ 28.
+// MPY_INJECT_CONN=1 remains only as a diagnostic: it host-injects a Connection
+// Complete already supplied by Bumble, is recorded in the evidence, and is
+// never enabled for a green run (the check below requires a non-injected one).
 const injectConn = process.env.MPY_INJECT_CONN === '1';
 const CONNECTION_COMPLETE = Uint8Array.from(Buffer.from('043e130a010001000000ffeeddccbbaa0600000000c800', 'hex'));
 let injected = false;
@@ -155,8 +161,15 @@ const write = events.find((e) => e.event === 'write' && e.uuid.toUpperCase() ===
 const readBack = events.find((e) => e.event === 'read-back' && e.uuid.toUpperCase() === CUSTOM_UUID);
 const complete = events.find((e) => e.event === 'gatt-complete');
 const failed = events.find((e) => e.event === 'failed');
+const injectedCount = wire.fromBumble.filter((p) => p.injectedByHost).length;
+// LE Connection Complete (0x3e/01, status 0, handle 0x0001, role 1=peripheral) from Bumble itself.
+const leConnectionCompleteFromBumble = wire.fromBumble.some((p) =>
+  !p.injectedByHost && p.hex.startsWith('043e13010001000101'));
 const checks = {
   loads: Object.values(loads).every((rc) => rc === 0),
+  plainForwardingInstalled: forwardRc === 0 && forwardingInstalled === 1,
+  noInjectedConnectionComplete: injectedCount === 0,
+  leConnectionCompleteFromBumble,
   boot: text.includes('MPY-BLE-BOOT'),
   active: text.includes('MPY-BLE-ACTIVE True'),
   advertising: text.includes('MPY-ADVERTISING'),
@@ -164,9 +177,8 @@ const checks = {
   hciFromBumble: wire.fromBumble.length >= 8,
   bumbleSawAdvertisement: !!adv,
   bumbleConnected: !!connected,
-  // Bumble's LocalLink never sends the LE Connection Complete event to the
-  // peripheral controller, so NimBLE does not raise _IRQ_CENTRAL_CONNECT here.
-  // Connection is proven by the guest's GATT write + encryption IRQ on handle 1.
+  // Guest-side connection proof: peripheral-connect IRQ 29 plus encryption
+  // IRQ 28 and the GATT write IRQ on handle 1 (see header note).
   guestSawConnectionTraffic: /MPY-GATTS-WRITE\s+4f4857/.test(text) && /MPY-IRQ-OTHER 28 \(1, 1,/.test(text),
   bumbleGattRead: !!read && read.value === '48656c6c6f20576f726c642073617973204e65696c',
   bumbleGattWrite: !!write && write.value === '4f4857',
@@ -188,7 +200,10 @@ const ev = {
   serialUnique: [...new Set(serial)], serialRawTail: serial.slice(-40),
   bleLines: bleLines.slice(0, 80), logsTail: logs.slice(-12),
   checks, allGreen: Object.values(checks).every(Boolean),
-  note: 'Bumble owns the controller; its LocalLink does not emit LE Connection Complete to the peripheral controller, so the guest has no _IRQ_CENTRAL_CONNECT line on this path. The built-in-controller proof micropython-ble-proof.mjs c3 advertise shows that IRQ with host truth. Guest connection traffic and the Bumble connected event are recorded here.',
+  forwardMode: { name: 'plain', wasmAbi: 1, sessionMode: 0, forwardingInstalled },
+  injectedConnectionCompletes: injectedCount,
+  leConnectionCompleteFromBumble,
+  note: 'Bumble owns the controller and sends LE Connection Complete to the peripheral host (wire check). The guest script handles _IRQ_CENTRAL_CONNECT (central role) only, so the peripheral connection surfaces as IRQ 29 + encryption IRQ 28 + GATT write, all recorded here. No host-injected packets in a green run.',
 };
 fs.writeFileSync(path.join(root, 'wasm', `openhw-mpy-${chip}-${script}-hci-evidence.json`), JSON.stringify(ev, null, 2));
 console.log(chip, script, JSON.stringify({ ok: ev.allGreen, failedChecks: Object.entries(checks).filter(([, v]) => !v).map(([k]) => k),

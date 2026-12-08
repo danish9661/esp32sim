@@ -1520,3 +1520,60 @@ hello/c3/c6 pass; evidence-privacy passes.
 `2614741cf08eeda0fd194dda864820d4a668b59b340c3783e5cde94d3d18c416`, 125 exports
 (+"esp32sim_set_console", "esp32sim_wifi_sta"); `openhw-bridge-exports.json`
 refreshed.
+
+## 30. BLE forwarded HCI plain mode vs Bluedroid compat (2026-12-08, branch `fix/ble-mode0`)
+
+Mode mapping (three enumerations — the source of repeated confusion):
+
+| layer | plain external | compat | off |
+|---|---|---|---|
+| frontend/worker attr | 1 | 2 | — |
+| WASM ABI `esp32sim_ble_forward_mode` | 1 | 2 | 0 |
+| esp-soc `Session::forward_hci_mode` | **0** | 1 | — |
+
+Each chip's `Soc::ble_hci_forward_mode` converts WASM→session with `mode - 1`
+(S3/C3/C6/classic, identical). "Plain mode 0" therefore means WASM mode 1.
+Compat (WASM 2 / session 1) lets the built-in virtual controller answer HCI
+commands while the page supplies link events/ACL — a shim for Bluedroid
+fixtures, never a claim of a fully external controller. `ble-hci-runner.mjs`
+now accepts names (`'plain'`/`'external'`/`'compat'`/`'off'`) or WASM numbers,
+rejects anything else, and asserts `esp32sim_ble_forwarding() == 1` after
+installing a non-zero mode.
+
+**Plain-mode end-to-end with a real Bumble 0.0.231 controller/host**
+(`ble-hci-bumble-peer.py`, `ws-server` H4 transport): no engine bug was found —
+plain mode already worked; the failures were harness-side (see below).
+One-command regression: `node wasm/openhw-probe/ble-hci-bumble-plain-proof.mjs`
+(c3/s3/c6 NimBLE ble-server fixtures). All green: advertisement (`BLE Server
+Example`), connected, SC pairing (`ltk-request-sent`, `ltk-reply-acked`,
+`deferred-encryption-change`, `pairing-complete`, HCI Encryption Change
+`04080400010001`, no guest SMP Pairing Failed), GATT read `424c4520…706c65`
+("BLE Server Example"), write `4f4857`, read-back; C3/S3 also `disconnected`.
+Wire bytes ≈849 guest→Bumble / 1110 back (C6 845/1095). Evidence:
+`wasm/openhw-{c3,s3,c6}-ble-hci-bumble-evidence.json` (now records
+`forwardMode {wasmAbi:1, sessionMode:0}` and `bleLines: []` — zero built-in
+controller lines, pinning that nothing was answered locally).
+
+MicroPython v1.29 guest (`micropython-ble-hci-proof.mjs … advertise`, WASM
+mode 1) also green on c3/c6/s3: Bumble saw `MPY-Peer`, connected, SC pairing
+as above, read `Hello World says Neil`, write/read-back `4f4857` on
+`BEB5483E-…-B26A9`; guest printed `MPY-GATTS-WRITE 4f4857` and encryption
+IRQ 28. Two harness fixes were needed: (1) the Bumble peer's advertisement
+wait grew 10 s → 60 s (S3 guest boots/advertises slowly under the JIT and the
+proof failed before it emitted anything); (2) the proof's claim that Bumble
+never sends LE Connection Complete to the peripheral host was wrong — the
+wire capture contains `043e13…` (status 0, handle 1, role peripheral) from
+Bumble itself, now a check (`leConnectionCompleteFromBumble`, zero
+host-injected packets). The guest script listens only for central-connect
+IRQ 1, so the peripheral connection surfaces as IRQ 29 + encryption IRQ 28.
+
+Rust pin: `plain_external_mode_zero_never_answers_locally_even_across_reset`
+in `esp-soc/src/ble/peer.rs` (session mode 0 publishes H4, answers nothing
+locally, reinstalls plain after a guest reset; compat mode 1 still answers).
+
+**Limits (unchanged):** classic ESP32 Bluedroid in plain mode still stops
+after `0x2008`/`0x2009` (§18) — use compat mode 2 for that fixture
+(`ble-hci-classic-proof.mjs`, green). `ble-hci-gatt-proof.mjs` (page peer, no
+Bumble) fails `smpJustWorksCompleted` at HEAD with and without this change.
+No RF timing/PHY is claimed anywhere here; Bumble's LocalLink is a simulated
+link layer, not radio.
