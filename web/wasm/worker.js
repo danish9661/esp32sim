@@ -32,11 +32,12 @@ function drainBle() {
   }
 }
 // The C6's 802.15.4 radio (docs/wasm.md): frames the guest starts sending (guest TX and
-// hardware ACKs, PSDU without FCS) are posted as { radio154 } after each run slice, and
-// { op: 'radio154', data, rssi, lqi } puts one PSDU on that air, answered by
-// { radio154Done: id, ok, rc }: rc 0 taken, 1 no such radio, 2 a bad frame, 3 offered
+// hardware ACKs, PSDU without FCS) are posted as { radio154, radio154Ch } after each run
+// slice, and { op: 'radio154', data, rssi, lqi, ch } puts one PSDU on that air, answered
+// by { radio154Done: id, ok, rc }: rc 0 taken, 1 no such radio, 2 a bad frame, 3 offered
 // but the radio did not take it (not listening, filtered — normal on a real medium, so
-// not logged). Draining is always on, as the guest's TX queue in the module is.
+// not logged), 4 the frame is on another channel (likewise only in the answer). `ch`
+// omitted or 0 is any channel. Draining is always on, as the guest's TX queue is.
 function drainRadio154() {
   if (!emu || !wasm.esp32sim_radio154_take) return;
   const n = wasm.esp32sim_radio154_take(emu);
@@ -44,7 +45,8 @@ function drainRadio154() {
     const p = wasm.esp32sim_radio154_ptr(emu, i), len = wasm.esp32sim_radio154_len(emu, i);
     const buf = new ArrayBuffer(len);
     new Uint8Array(buf).set(mem().subarray(p, p + len));
-    postMessage({ radio154: buf }, [buf]);
+    const ch = wasm.esp32sim_radio154_chan ? wasm.esp32sim_radio154_chan(emu, i) : 0;
+    postMessage({ radio154: buf, radio154Ch: ch }, [buf]);
   }
 }
 function drain() {
@@ -251,10 +253,13 @@ onmessage = async (ev) => {
     else if (m.op === 'radio154') {
       const rssi = m.rssi === undefined ? -65 : Math.max(-128, Math.min(127, m.rssi | 0));
       const lqi = m.lqi === undefined ? 255 : Math.max(0, Math.min(255, m.lqi | 0));
+      const ch = m.ch === undefined ? 0 : Math.max(0, m.ch | 0);
       let rc = 1;
       if (!emu || !wasm.esp32sim_radio154_receive) postMessage({ log: '[worker] radio154: no emulator with an 802.15.4 radio' });
       else {
-        rc = withBytes(new Uint8Array(m.data), (p, n) => wasm.esp32sim_radio154_receive(emu, p, n, rssi, lqi));
+        rc = wasm.esp32sim_radio154_receive_ch
+          ? withBytes(new Uint8Array(m.data), (p, n) => wasm.esp32sim_radio154_receive_ch(emu, p, n, rssi, lqi, ch))
+          : withBytes(new Uint8Array(m.data), (p, n) => wasm.esp32sim_radio154_receive(emu, p, n, rssi, lqi));
         if (rc === 1) postMessage({ log: '[worker] radio154: this emulator has no 802.15.4 radio (ESP32-C6 only)' });
         else if (rc === 2) postMessage({ log: '[worker] radio154: frame must be a 3..=125-byte PSDU without FCS' });
       }

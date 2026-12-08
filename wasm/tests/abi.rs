@@ -416,3 +416,51 @@ fn radio154_injects_into_the_c6_and_refuses_other_chips() {
     assert_eq!(receive(s3.0, &frame, -65, 255), 1, "no 802.15.4 radio on the S3");
     assert_eq!(take(s3.0), 0);
 }
+
+/// The channel and frame-pending extensions: a frame for another channel is refused
+/// with 4 (before the not-listening 3), `set_pending` records source-match entries for
+/// the synthesised enhanced ACK with its own codes, and `chan` reads 0 where there is
+/// no drained frame. Matching a *transmitted* frame's channel needs a transmitting
+/// guest (the OpenThread proof script); the bus-level capture is pinned in esp32c6's
+/// `radio_thread` tests.
+#[test]
+fn radio154_channel_and_pending_follow_the_c6_radio() {
+    let frame = [0x41u8, 0xd8, 0x01, 0xcd, 0xab, 0xff, 0xff, 0x01, 0x01, 0x01, 0x00, 0x01, 0x74, 0x12, 0x00, 0x07, 0, 0, 0];
+    // SAFETY: each emulator is live and used by this thread alone; the buffers are readable for the calls.
+    let receive_ch = |e: *mut esp32sim_wasm::Emu, d: &[u8], ch: u32| unsafe { esp32sim_radio154_receive_ch(e, d.as_ptr(), d.len(), -65, 255, ch) };
+    // SAFETY: as above.
+    let set_pending = |e: *mut esp32sim_wasm::Emu, addr: u32, pending: u32| unsafe { esp32sim_radio154_set_pending(e, addr, pending) };
+    // SAFETY: as above.
+    let chan = |e: *const esp32sim_wasm::Emu, i: usize| unsafe { esp32sim_radio154_chan(e, i) };
+    // SAFETY: as above.
+    let take = |e: *mut esp32sim_wasm::Emu| unsafe { esp32sim_radio154_take(e) };
+
+    let c6 = Emu::new("esp32c6", 4, 0);
+    // SAFETY: the nulls are the bad arguments under test; nothing may be dereferenced.
+    assert_eq!(unsafe { esp32sim_radio154_set_pending(std::ptr::null_mut(), 7, 1) }, 2);
+    assert_eq!(set_pending(c6.0, 0x1_0000, 1), 2, "past a short address");
+    assert_eq!(set_pending(c6.0, 7, 1), 0);
+    assert_eq!(set_pending(c6.0, 7, 0), 0);
+    assert_eq!(set_pending(c6.0, 7, 9), 0, "any nonzero pending is set");
+
+    // the radio sits on its reset channel 11, not listening
+    assert_eq!(receive_ch(c6.0, &frame, 15), 4, "another channel: refused before it is offered");
+    assert_eq!(receive_ch(c6.0, &frame, 11), 3, "its own channel, but not listening");
+    assert_eq!(receive_ch(c6.0, &frame, 0), 3, "0 is any channel");
+    assert_eq!(receive_ch(c6.0, &frame[..2], 15), 2, "bad arguments outrank the channel");
+    // SAFETY: the nulls are the bad arguments under test.
+    assert_eq!(unsafe { esp32sim_radio154_receive_ch(std::ptr::null_mut(), frame.as_ptr(), frame.len(), -65, 255, 15) }, 2);
+    // SAFETY: as above.
+    assert_eq!(unsafe { esp32sim_radio154_receive_ch(c6.0, std::ptr::null(), frame.len(), -65, 255, 11) }, 2);
+
+    assert_eq!(take(c6.0), 0, "the guest has sent nothing");
+    assert_eq!(chan(c6.0, 0), 0, "no drained frame, no channel");
+    assert_eq!(chan(c6.0, 99), 0);
+    // SAFETY: a null emulator reads nothing.
+    assert_eq!(unsafe { esp32sim_radio154_chan(std::ptr::null(), 0) }, 0);
+
+    let s3 = Emu::new("none", 4, 0);
+    assert_eq!(set_pending(s3.0, 7, 1), 1, "no 802.15.4 radio on the S3");
+    assert_eq!(receive_ch(s3.0, &frame, 15), 1, "no radio outranks the channel check");
+    assert_eq!(chan(s3.0, 0), 0);
+}

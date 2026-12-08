@@ -221,7 +221,11 @@ radio driver on this model:
   unless the upper layer provides one; OpenThread's builds the ACK with
   `otMacFrameGenerateEnhAck` and sets the pending bit from its source-match table through
   `esp_ieee802154_ack.c`), points `DMA_TX_ADDR` at the generated frame and writes
-  `ENHACK_GENERATE_DONE_NOTIFY` (0x7c), and hardware sends it in `TX_ENH_ACK`.
+  `ENHACK_GENERATE_DONE_NOTIFY` (0x7c), and hardware sends it in `TX_ENH_ACK`. In this
+  model that write, in `TxAck` for a version-2 frame before the turnaround expires, makes
+  the bus fetch the guest's frame at `DMA_TX_ADDR` (the `TX_START` fetch, into the ACK
+  slot) and that frame is the ACK sent at the turnaround; a notify after the ACK started
+  fetches nothing, so exactly one ACK goes on the air per AR frame.
 - **stop** mid-frame raises `RX_ABORT` (reason `RX_STOP`); abort events fire only for the
   reasons the driver enabled in `RX_ABORT_EVENT_EN` / `TX_ABORT_EVENT_EN`.
 - **CCA**: `CCA_TX_START` transmits unless the channel is busy: `TX_ABORT` reason
@@ -240,16 +244,17 @@ promiscuous` takes everything — raises `RX_SFD_DONE` after 5 bytes and `RX_DON
 counts them; the buffer is written by the bus as the driver reads it; an AR frame is acknowledged from
 there: the ACK starts 192 µs (12 symbols) after the frame's end, takes its own bytes of air
 (352 µs for the 3-byte plain ACK), then `ACK_TX_DONE`. For frame version 0/1 it is the plain
-ACK (`02 <version> seq`, pending bit 0) as before. For version 2 the model synthesizes the
-enhanced ACK the driver's generator would have built — it cannot run the guest callback at
-the device tick, and merely round-tripping the `ENHACK_GENERATE_DONE_NOTIFY` write keeps a
-real guest's own ACK from being sent twice: FCF type ACK at version 2, the received sequence
+ACK (`02 <version> seq`, pending bit 0) as before. For version 2 the guest's own generated
+ACK is fetched and sent when it writes `ENHACK_GENERATE_DONE_NOTIFY` in time (above), as
+programmed — IEs, pending bit, security. Failing that, the model synthesizes the enhanced
+ACK the driver's generator would have built (the fallback deviation: IDF sends nothing
+when no generator answers): FCF type ACK at version 2, the received sequence
 number, the IE-present bit mirroring the received frame (with a header-termination IE
 appended when set, so the frame parses), and the frame-pending bit from the model's shadow
 pending table (`Ieee802154::set_frame_pending` / `set_frame_pending_ext`, empty at reset, so
 nothing changes until a host sets an entry — in a guest that table is driver memory, filled
 through `esp_ieee802154_add_pending_addr` / OpenThread's source-match entries). What the
-synthesized ACK does *not* reproduce from a real OpenThread generator: the destination
+synthesized fallback does *not* reproduce from a real OpenThread generator: the destination
 addressing, the CSL and link-metric header IEs it generates, and secured ACKs. Received
 header IEs are not echoed either — the generator builds fresh IEs rather than copying the
 request's, a timestamp IE included. The ACK leaves through the same host
@@ -432,10 +437,10 @@ no display.
 - **Watchdogs.** The LP_WDT and the TIMG watchdogs are register RAM: they never fire.
 - **WiFi** beyond one station: legacy rates only, no power save, no TSF.
 - **BLE, the LP core** — nothing of that radio or the second core is modelled. The
-  802.15.4 MAC sends, receives, acknowledges and filters (above), synthesises version-2
-  enhanced ACKs with the frame-pending bit, and does energy-based CCA; a guest's own
-  generated enhanced ACK (CSL/link-metric IEs) is not fetched from its buffer, and MAC
-  security registers round-trip but frames are not encrypted or decrypted by the model.
+  802.15.4 MAC sends, receives, acknowledges and filters (above), sends a guest's own
+  generated version-2 enhanced ACK when it notifies (CSL/link-metric IEs included) and
+  synthesises one with the frame-pending bit when it does not, and does energy-based CCA;
+  MAC security registers round-trip but frames are not encrypted or decrypted by the model.
 - **Peripherals on demand**: GDMA, I2C, SPI2, RMT, ADC, TWAI, PARL_IO. Each shows up as an
   unknown register with `--log-periph` the moment a firmware wants it. The registers hello_world
   still touches without a model are PMU, IO_MUX, HP_SYSTEM, APB_SARADC and a few LP blocks —

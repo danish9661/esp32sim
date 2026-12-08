@@ -94,11 +94,12 @@ pub struct SocBus {
     /// GPIO edges for observers, while one wants them: (cycle, pin, level)
     pub gpio_events: Option<Vec<(u64, u8, bool)>>,
     /// IEEE 802.15.4 frames the radio started sending (guest TX and hardware ACKs, PSDU
-    /// without FCS), queued at the cycle each starts for a host relay (`radio154_take`).
-    /// Always on and capped: a host that never drains loses frames past the cap, never
-    /// memory. `radio154_ack_seen` is the radio's `ack_tx_count` at the last ACK queued,
-    /// so an ACK (which starts inside the radio tick) is queued once, in `devices`.
-    radio154_tx: Vec<Vec<u8>>,
+    /// without FCS), queued at the cycle each starts for a host relay (`radio154_take`),
+    /// each with the radio's channel (11..=26) captured at that start. Always on and
+    /// capped: a host that never drains loses frames past the cap, never memory.
+    /// `radio154_ack_seen` is the radio's `ack_tx_count` at the last ACK queued, so an
+    /// ACK (which starts inside the radio tick) is queued once, in `devices`.
+    radio154_tx: Vec<(u8, Vec<u8>)>,
     radio154_ack_seen: u64,
     pub debug: esp_soc::DebugFlags,
     board_edges: bool,
@@ -287,8 +288,11 @@ impl SocBus {
         // A SPI flash command must complete before the guest reads its result (see the C3 notes:
         // running it at the quantum boundary loses the race and reads back zeros).
         if self.periph.spi_exec { self.run_spi(); }
-        // TX_START: the radio's DMA reads the frame now, at the instruction that started it
+        // TX_START / ENHACK_GENERATE_DONE_NOTIFY: the radio's DMA reads the frame now, at
+        // the instruction that asked for it (the enhack fetch flags no start: the guest
+        // ACK goes out at the turnaround, through the ACK path in `devices`)
         if self.periph.radio.tx_request.is_some() { self.radio_tx_fetch(); }
+        if self.periph.radio.enhack_request.is_some() { self.radio_enhack_fetch(); }
         // A GP-SPI transfer reaches the board now, after the GPIO edges that preceded it: the
         // display's D/C line is a GPIO the driver sets right before each transaction.
         if self.periph.spi2.dma_tx_pending.is_some() { self.spi2_dma_tx(); }
@@ -326,17 +330,37 @@ impl SocBus {
     /// bug on real silicon too; here it is reported and the transmission carries no bytes.
     fn radio_tx_fetch(&mut self) {
         let Some(addr) = self.periph.radio.tx_request.take() else { return };
+        let psdu = self.radio_fetch_at(addr);
+        if psdu.is_empty() { eprintln!("[802.15.4] TX_START with an empty or unmapped frame at {:#010x}", addr); }
+        self.radio154_push(psdu.clone());
+        self.periph.radio.tx_loaded(psdu);
+    }
+
+    /// The frame at a `DMA_TX_ADDR` (see `radio_tx_fetch` for the layout), for a normal TX
+    /// and for a guest-generated enhanced ACK alike: the guest's length byte is taken as
+    /// written, never trusted past the end of SRAM.
+    fn radio_fetch_at(&self, addr: u32) -> Vec<u8> {
         let o = addr.wrapping_sub(SRAM_LOW) as usize;
-        let psdu = match self.sram.get(o) {
+        match self.sram.get(o) {
             Some(&len) => {
                 let mac = (len & 0x7f).saturating_sub(2) as usize;
                 if o.checked_add(1 + mac).is_some_and(|end| end <= self.sram.len()) { self.sram[o + 1..o + 1 + mac].to_vec() } else { Vec::new() }
             }
             None => Vec::new(),
-        };
-        if psdu.is_empty() { eprintln!("[802.15.4] TX_START with an empty or unmapped frame at {:#010x}", addr); }
-        self.radio154_push(psdu.clone());
-        self.periph.radio.tx_loaded(psdu);
+        }
+    }
+
+    /// `ENHACK_GENERATE_DONE_NOTIFY` (0x7c) in the radio's `TxAck` for a version-2 AR
+    /// frame: fetch the guest's generated enhanced ACK at `DMA_TX_ADDR` into the ACK
+    /// slot. It is neither queued nor flagged here — the radio sends it at the
+    /// turnaround through the ACK path (`ack_tx_count`, tapped in `devices`), so exactly
+    /// one ACK starts and `tx_started` still belongs to that start. An empty fetch
+    /// keeps the synthesised ACK.
+    fn radio_enhack_fetch(&mut self) {
+        let Some(addr) = self.periph.radio.enhack_request.take() else { return };
+        let psdu = self.radio_fetch_at(addr);
+        if psdu.is_empty() { eprintln!("[802.15.4] ENHACK_GENERATE_DONE_NOTIFY with an empty or unmapped frame at {:#010x}: synthesised ACK kept", addr); return; }
+        self.periph.radio.enhack_loaded(psdu);
     }
 
     /// The 802.15.4 RX DMA: the completed frame, RSSI and LQI go where `DMA_RX_ADDR` points.
@@ -358,10 +382,14 @@ impl SocBus {
         taken
     }
 
-    /// Queue one started 802.15.4 frame for `radio154_take`: at most `RADIO154_QUEUE`
-    /// wait (a host that never drains drops the excess, as the WiFi relay queues do).
+    /// Queue one started 802.15.4 frame for `radio154_take`, with the channel it started
+    /// on (the radio's channel now): at most `RADIO154_QUEUE` wait (a host that never
+    /// drains drops the excess, as the WiFi relay queues do).
     fn radio154_push(&mut self, frame: Vec<u8>) {
-        if !frame.is_empty() && self.radio154_tx.len() < RADIO154_QUEUE { self.radio154_tx.push(frame); }
+        if !frame.is_empty() && self.radio154_tx.len() < RADIO154_QUEUE {
+            let ch = self.periph.radio.channel();
+            self.radio154_tx.push((ch, frame));
+        }
     }
 
     /// Inject one frame (MAC header + payload, no FCS) as if it started on the air now:
@@ -372,10 +400,19 @@ impl SocBus {
         self.radio_receive(frame, rssi, lqi, Some(0))
     }
 
+    /// `radio154_receive` on one channel: 0 takes any channel (the radio's current one,
+    /// as `radio154_receive` does); another channel is not delivered at all — no frame,
+    /// no ACK — as on a real medium tuned elsewhere. Returns whether the radio took it.
+    pub fn radio154_receive_ch(&mut self, frame: &[u8], rssi: i8, lqi: u8, channel: u8) -> bool {
+        if channel != 0 && channel != self.periph.radio.channel() { return false; }
+        self.radio154_receive(frame, rssi, lqi)
+    }
+
     /// Drain the 802.15.4 frames the radio started sending since the last call, in
-    /// transmit order (guest TX and hardware ACKs alike, PSDU without FCS). The queue
-    /// is also filled when nobody calls this, up to `RADIO154_QUEUE` frames.
-    pub fn radio154_take(&mut self) -> Vec<Vec<u8>> { std::mem::take(&mut self.radio154_tx) }
+    /// transmit order (guest TX and hardware ACKs alike, PSDU without FCS), each with
+    /// the channel it started on. The queue is also filled when nobody calls this, up
+    /// to `RADIO154_QUEUE` frames.
+    pub fn radio154_take(&mut self) -> Vec<(u8, Vec<u8>)> { std::mem::take(&mut self.radio154_tx) }
 
     /// GP-SPI2's MOSI data phase through the GDMA out-channel bound to it (trigger 0): walk the
     /// descriptor chain, hand the bytes to the SPI model, and complete the channel.
@@ -1368,7 +1405,7 @@ mod radio154_tests {
         bus.periph.radio.write(0xd0, SRAM_LOW + 0x100);
         bus.periph.radio.write(0x00, crate::radio::CMD_TX_START);
         bus.radio_tx_fetch();
-        assert_eq!(bus.radio154_take(), vec![mac.to_vec()]);
+        assert_eq!(bus.radio154_take(), vec![(11, mac.to_vec())]);
         assert!(bus.radio154_take().is_empty(), "drained");
 
         // A hardware ACK: promiscuous with auto-ACK, an AR frame reported complete,
@@ -1381,7 +1418,7 @@ mod radio154_tests {
         assert!(bus.radio_receive(&unicast_ar, -60, 200, None));
         assert!(bus.radio154_take().is_empty(), "the ACK is not on the air yet");
         bus.tick(30_720);
-        assert_eq!(bus.radio154_take(), vec![vec![0x02, 0x10, 0x2d]]);
+        assert_eq!(bus.radio154_take(), vec![(11, vec![0x02, 0x10, 0x2d])]);
         assert!(bus.radio154_take().is_empty(), "queued once, not per tick");
     }
 }

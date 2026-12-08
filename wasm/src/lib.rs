@@ -59,8 +59,9 @@ pub struct Emu {
     out: Vec<(u8, Vec<u8>)>,
     ethernet_out: Vec<Vec<u8>>,
     espnow_out: Vec<Vec<u8>>,
-    /// 802.15.4 PSDUs the C6 guest started sending, last taken by `esp32sim_radio154_take`.
-    radio154_out: Vec<Vec<u8>>,
+    /// 802.15.4 PSDUs the C6 guest started sending (with the channel each started on),
+    /// last taken by `esp32sim_radio154_take`.
+    radio154_out: Vec<(u8, Vec<u8>)>,
     ble_out: String,
     /// H4 packets the guest sent while BLE HCI forwarding was on, last taken by
     /// `esp32sim_ble_hci_take`. Each is kept as a separate index for the ptr/len pair.
