@@ -306,6 +306,84 @@ batch remains readable until the next `ethernet_take` or emulator deletion.
 The [Arduino relay check](evidence/ethernet-c3-2026-10-02/relay.mjs) shows the ABI
 with a host DHCP responder.
 
+## Reaching the firmware's own access point
+
+A firmware that is itself the access point (SoftAP captive portal, provisioning) has no station
+of its own for `esp32sim_wifi`'s network to serve, and the built-in access point is a different
+network beside it. `esp32sim_wifi_sta(e, ptr, len)` puts the emulator's virtual station on the
+air to join the *guest's* access point — the WASM equivalent of the CLI's `--wifi-sta` — and,
+with the host Ethernet relay on, the page is that station's host: frames the guest access point
+sends the station come out of `esp32sim_ethernet_take`, and frames the page injects with
+`esp32sim_ethernet_receive` go to the guest access point once the station has joined it. A
+browser or host gateway can then serve itself a captive portal (DHCP, then HTTP to the guest's
+server) over exactly the [host Ethernet relay](#host-ethernet-relay) contract above; no
+firmware change is needed, because association, WPA2 and the guest's own DHCP/TCP all run in
+the emulator as they would on silicon.
+
+The spec is the CLI's `--wifi-sta` text, parsed by the shared `StaConfig::parse`:
+`ssid=NAME[,psk=PASSPHRASE][,mac=xx:xx:xx:xx:xx:xx]` (`password`/`pass` alias `psk`, a
+passphrase is 8–63 ASCII characters, the MAC defaults to `02:53:54:41:00:01`). An open access
+point is named with no `psk=`, or with an empty one (`psk=`). The worker takes
+`{ op: 'wifi-sta', id, spec }` and answers `{ wifiStaDone: id, ok }`, in the `ble` style, with
+the reason on `log`. The ABI returns 0 on success, 1 for a chip with no virtual station (the
+P4 alone; with its C6 co-processor the station is the C6's, as its access point is), and 2 for
+a null emulator, a null/overlong (>1024 bytes) or non-UTF-8 spec, or a spec the parser refuses
+(no/short/overlong SSID, a short passphrase, an unknown key); a bad spec is 2 even on a chip
+that would refuse a good one.
+
+The host-side sequence, on a chip with the Ethernet relay (S3, C3, C6; the classic ESP32's bus
+implements the same `SocBus` relay):
+
+```js
+const staRc = withText('ssid=portal,psk=portal-pass', (p, n) => wasm.esp32sim_wifi_sta(emu, p, n)); // 0
+wasm.esp32sim_ethernet_relay(emu, 1);   // either order; both end with the station relayed, not a host
+wasm.esp32sim_boot(emu, appDirect);     // before boot is the usual place; loads may precede either call
+// after every esp32sim_run slice, until the guest stops (copy each frame before the next take):
+for (let i = 0, n = wasm.esp32sim_ethernet_take(emu); i < n; i++) {
+  const frame = copy(wasm.esp32sim_ethernet_ptr(emu, i), wasm.esp32sim_ethernet_len(emu, i));
+  handleGuestFrame(frame);              // DHCP OFFER/ACK, ARP, HTTP replies, ...
+}
+const rc = withBytes(frame, (p, n) => wasm.esp32sim_ethernet_receive(emu, p, n)); // 1 until joined, then 0
+```
+
+Three contract points are the gateway's, not the emulator's:
+
+- **Do not put up the built-in access point for this path.** With `esp32sim_wifi`'s access
+  points beside the station (AP+STA), the station stays a host in its own right — it takes its
+  own DHCP lease from the guest — and the Ethernet relay belongs to the built-in access points,
+  whose network the guest's *station* uses; host frames go there, not to the guest's access
+  point. A later `esp32sim_wifi` also replaces the link, station included. For reaching the
+  guest's access point, attach the station alone (no `esp32sim_wifi` call).
+- **The gateway is the DHCP client.** In relay mode the virtual station does no DHCP or ARP of
+  its own (it gives up any lease when the relay switches on) — it only carries the joined
+  station's frames, source MAC its own (`mac=` in the spec). The gateway sends DHCP
+  DISCOVER/REQUEST as that MAC, learns its address, the guest access point's address (its DHCP
+  server, typically `192.168.4.1` for a SoftAP — take it from the OFFER/ACK options 54/3, not
+  from assumption) and answers ARP for its lease, exactly as a phone joining the SoftAP would.
+  Only once the station has joined (beacon, authentication, association, and WPA2 when a
+  passphrase is given — empty `psk=` needs none) does `esp32sim_ethernet_receive` accept
+  frames; before that it returns 1 and queues nothing, so the gateway retries its DISCOVER
+  after a run slice until the emulator accepts it. There is no joined-status export; acceptance
+  of the first frame is the signal. A station that leaves the access point drops queued relay
+  frames (counted as `relay_lost` in the end-of-run report); re-DHCP after a rejoin.
+- **Frames are Ethernet without FCS, station-MAC sourced** (14–1518 bytes, at most 64 queued
+  each way, drained and copied per slice as in the relay table above). The guest access point's
+  replies arrive addressed to the station MAC; TCP/UDP to the guest's server is the gateway's
+  stack over those frames, over whatever transport the page has (a WebSocket to a host helper,
+  say). `esp32sim_nat_relay` is the socket-level alternative for a guest *station* on the
+  built-in network; it does not reach a guest access point over this path — in relay mode the
+  station's NAT does not step.
+
+Firmware end-to-end proof (a page curling its guest AP server) is the gateway's test to run
+over this contract; the ABI codes, the station spec and the not-yet-joined refusal are pinned
+in `wasm/tests/abi.rs`, and the shared link's relay carry is pinned in esp-soc's
+`station_link_carries_the_relay_once_joined`.
+Two limits are pre-existing and unchanged here: the Ethernet relay exports address the bus
+directly, so on the P4+C6 the station attaches to its C6 but `esp32sim_ethernet_relay` still
+refuses on the P4's bus (use a bare S3/C3/C6 for the relayed path); and the S31 attaches a
+station but has no Ethernet relay transport, so only its native-host mode (the station's own
+DHCP, no host frames) is reachable there.
+
 ## 802.15.4 frames (ESP32-C6 Thread/Contiki)
 
 A bare ESP32-C6 (`esp32c6` and its boards; not the P4's co-processor) can exchange raw

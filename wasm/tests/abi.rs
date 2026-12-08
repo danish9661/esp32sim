@@ -363,6 +363,58 @@ fn wifi_takes_several_access_points_and_the_network_panel_needs_a_radio() {
     assert_eq!(hello, 1, "the panel is announced once");
 }
 
+/// The virtual station on the guest's own access point: a spec the CLI's `--wifi-sta` takes
+/// attaches (open, with a passphrase, with an empty passphrase, with a MAC), a spec it refuses
+/// is 2, a chip with no WiFi is 1, and a bad spec outranks the chip. With the Ethernet relay on
+/// the station is the page's, so no frame is taken before it has joined the guest's access
+/// point — which, unbooted here, it has not.
+#[test]
+fn wifi_sta_takes_the_clis_spec_and_reports_its_codes() {
+    // SAFETY: each emulator is live and used by this thread alone; the buffers are readable for the calls.
+    let sta = |e: &Emu, spec: &[u8]| unsafe { esp32sim_wifi_sta(e.0, spec.as_ptr(), spec.len()) };
+    for board in ["esp32c6", "none"] {
+        let e = Emu::new(board, 4, 0);
+        assert_eq!(sta(&e, b"ssid=portal,psk=portal-pass"), 0, "{board}: WPA2-PSK");
+        assert_eq!(sta(&e, b"ssid=portal"), 0, "{board}: open, no psk=");
+        assert_eq!(sta(&e, b"ssid=portal,psk="), 0, "{board}: open, empty psk=");
+        assert_eq!(sta(&e, b"ssid=portal,password=portal-pass,mac=02:00:00:00:00:09 "), 0, "{board}: the alias and a MAC");
+        for (spec, why) in [
+            (&b""[..], "no ssid"),
+            (&b"psk=portal-pass"[..], "no ssid"),
+            (&b"psk="[..], "no ssid: the empty passphrase is dropped, leaving none"),
+            (&b"ssid=portal,psk=short"[..], "a passphrase under 8"),
+            (&b"ssid=portal,chan=6"[..], "an unknown key"),
+            (&b"ssid=portal,mac=02:00"[..], "a short MAC"),
+        ] {
+            assert_eq!(sta(&e, spec), 2, "{board}: {why}");
+        }
+        // SAFETY: as above; the non-UTF-8 text is readable for its length.
+        assert_eq!(sta(&e, b"ssid=portal\n\xff"), 2, "{board}: not UTF-8");
+        // SAFETY: the nulls are the bad arguments under test; nothing may be dereferenced.
+        assert_eq!(unsafe { esp32sim_wifi_sta(std::ptr::null_mut(), b"ssid=portal".as_ptr(), 11) }, 2, "{board}: null emulator");
+        assert_eq!(unsafe { esp32sim_wifi_sta(e.0, std::ptr::null(), 11) }, 2, "{board}: null spec");
+        assert_eq!(unsafe { esp32sim_wifi_sta(e.0, std::ptr::null(), 0) }, 2, "{board}: an empty spec needs an SSID");
+        // SAFETY: the length is refused before the buffer is read, so its size need not match.
+        assert_eq!(unsafe { esp32sim_wifi_sta(e.0, b"ssid=portal".as_ptr(), 1025) }, 2, "{board}: past the spec bound");
+    }
+    // the relay is the station's once it is attached alone: frames wait for the join
+    let c6 = Emu::new("esp32c6", 4, 0);
+    assert_eq!(sta(&c6, b"ssid=portal,psk=portal-pass"), 0);
+    // SAFETY: the emulator is live and used by this thread alone.
+    assert_eq!(unsafe { esp32sim_ethernet_relay(c6.0, 1) }, 0);
+    // SAFETY: as above; the frame is readable for its length.
+    assert_eq!(unsafe { esp32sim_ethernet_receive(c6.0, [0; 14].as_ptr(), 14) }, 1, "not joined yet: unbooted, no guest access point");
+    // SAFETY: as above.
+    assert_eq!(unsafe { esp32sim_ethernet_take(c6.0) }, 0);
+    // the P4 alone has no radio to put a station on; a bad spec is still 2 there first
+    let p4 = Emu::new("esp32p4", 2, 0);
+    assert_eq!(sta(&p4, b"ssid=portal,psk=portal-pass"), 1, "no WiFi on the P4 alone");
+    assert_eq!(sta(&p4, b"psk=portal-pass"), 2, "a bad spec outranks the chip");
+    // with its co-processor the station is the C6's, as the access point is
+    let p4c6 = Emu::new("esp32p4+c6", 2, 0);
+    assert_eq!(sta(&p4c6, b"ssid=portal"), 0, "the C6 co-processor takes the station");
+}
+
 /// The page's WiFi demo (`web/wasm/fw/c6-wifi-station.json`): the committed station firmware of
 /// `examples/c6-wifi-station` on a bare C6, two access points and two networks around it. The
 /// scan lists all four, the station joins the first, takes its lease and pings the gateway, and

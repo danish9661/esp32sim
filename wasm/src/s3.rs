@@ -102,6 +102,62 @@ pub unsafe extern "C" fn esp32sim_wifi_nearby(e: *mut Emu, specs: *const u8, len
     }
 }
 
+/// The longest station spec taken: a well-formed one is well under this (`ssid=` 32 bytes,
+/// a passphrase 63, a MAC 17, with their keys), so a longer text is refused before it is read.
+const WIFI_STA_SPEC_MAX: usize = 1024;
+
+/// Attach the virtual station that joins the guest's own access point (the CLI's `--wifi-sta`):
+/// `ssid=NAME[,psk=PASS][,mac=xx:xx:xx:xx:xx:xx]`, parsed by the same
+/// `esp_soc::wifi::sta::StaConfig::parse` the CLI uses (`password`/`pass` alias `psk`, a
+/// passphrase is 8 to 63 ASCII characters, the MAC defaults to 02:53:54:41:00:01). An empty
+/// `psk=` (or its aliases) is an open access point, as no `psk=` is. The station follows the
+/// guest's beacons, authenticates, associates and takes the supplicant's side of WPA2; with
+/// the host Ethernet relay on (`esp32sim_ethernet_relay`) and no access point from
+/// `esp32sim_wifi` beside it, the page is the host on the guest's network instead: the
+/// station does no DHCP of its own and the page's frames go through
+/// `esp32sim_ethernet_receive` / `esp32sim_ethernet_take` (docs/wasm.md, "Reaching the
+/// firmware's own access point"). Returns 0 on success, 1 for a chip with no virtual station
+/// (the P4 alone), 2 for a null emulator, a null or overlong spec, text that is not UTF-8 or
+/// a spec `StaConfig::parse` refuses; the reason goes to `host_log`. A bad spec outranks an
+/// unsupported chip: the text is parsed before the bus is asked.
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive access, or be null
+/// (refused with 2). For nonzero `len` (at most `WIFI_STA_SPEC_MAX`), `spec` must be non-null
+/// and readable for `len` bytes throughout this call; a null `spec` or a longer `len` is
+/// refused with 2 without being read.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_wifi_sta(e: *mut Emu, spec: *const u8, len: usize) -> u32 {
+    if e.is_null() || (len != 0 && spec.is_null()) || len > WIFI_STA_SPEC_MAX {
+        log("[emu] wifi-sta: null emulator or spec, or a spec past 1024 bytes");
+        return 2;
+    }
+    // SAFETY: The caller provides exclusive access to a live emulator (checked above).
+    let e = unsafe { &mut *e };
+    // SAFETY: The caller provides a readable setup string of at most the bound checked above.
+    let spec = match std::str::from_utf8(unsafe { bytes(spec, len) }) {
+        Ok(spec) => spec.trim(),
+        Err(_) => { log("[emu] wifi-sta: configuration is not UTF-8"); return 2; }
+    };
+    // an empty passphrase names an open access point, as none does; every other entry goes to
+    // the shared parser unchanged, so its refusals (lengths, unknown keys) are the CLI's
+    let spec: Vec<&str> = spec.split(',').filter(|entry| {
+        match entry.trim().split_once('=') {
+            Some((key, value)) => !(matches!(key.trim(), "psk" | "password" | "pass") && value.trim().is_empty()),
+            None => true,
+        }
+    }).collect();
+    let cfg = match esp_soc::wifi::sta::StaConfig::parse(&spec.join(",")) {
+        Ok(cfg) => cfg,
+        Err(reason) => { log(&format!("[emu] wifi-sta: {reason}")); return 2; }
+    };
+    log(&format!("[emu] virtual station {} for '{}' ({}): it joins the guest's own access point", esp_soc::wifi::mac_str(&cfg.mac), cfg.ssid, if cfg.psk.is_some() { "WPA2-PSK" } else { "open" }));
+    match e.m.attach_wifi_station(cfg) {
+        Ok(()) => 0,
+        Err(reason) => { log(&format!("[emu] wifi-sta: {reason}")); 1 }
+    }
+}
+
 /// Enable provisional per-instruction timing before ROM boot. Returns 1 on rejection.
 /// This selects the modeled interpreter, not the production browser JIT.
 /// # Safety

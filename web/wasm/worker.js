@@ -198,6 +198,15 @@ onmessage = async (ev) => {
       postMessage({ bleDone: m.id, ok });
     }
     else if (m.op === 'wifi-nearby') { if (withBytes(enc.encode(m.spec), (p, n) => wasm.esp32sim_wifi_nearby(emu, p, n)) !== 0) setupError ||= 'invalid networks around the station (see console)'; }
+    // The virtual station on the guest's own access point (docs/wasm.md, "Reaching the
+    // firmware's own access point"): answered { wifiStaDone: id, ok } in the ble style, the
+    // reason on `log` (from the ABI's host_log, or here for a module with no such export).
+    else if (m.op === 'wifi-sta') {
+      let ok = false;
+      if (!emu || !wasm.esp32sim_wifi_sta) postMessage({ log: '[worker] wifi-sta: no emulator with a virtual station' });
+      else ok = withBytes(enc.encode(String(m.spec ?? '')), (p, n) => wasm.esp32sim_wifi_sta(emu, p, n)) === 0;
+      postMessage({ wifiStaDone: m.id, ok });
+    }
     else if (m.op === 'start') {
       // Optional timing-model exports (`?timing=hw`), applied after the loads and before the first instruction.
       running = false;
