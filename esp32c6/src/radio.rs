@@ -37,9 +37,15 @@
 //!   supplies one (OpenThread's `esp_ieee802154_enh_ack_generator` builds the frame with
 //!   `otMacFrameGenerateEnhAck`), then points `DMA_TX_ADDR` at the generated frame, writes
 //!   `ENHACK_GENERATE_DONE_NOTIFY` (0x7c) and hardware sends it in its `TX_ENH_ACK` state.
-//!   This model has no guest generator to run at the device tick, so it synthesizes the
-//!   enhanced ACK in the same `TxAck` step as the plain ACK (below) and merely round-trips
-//!   the notify write, so a real guest's own generated ACK is not sent twice.
+//!   Here that notify write — in `TxAck` for a version-2 frame, before the turnaround has
+//!   run out — asks the bus to fetch the guest's frame at `DMA_TX_ADDR` exactly as
+//!   `TX_START` does, and that frame is the ACK sent when the turnaround expires: IEs,
+//!   pending bit and security as the guest programmed them. If no notify arrives by then
+//!   the synthesised enhanced ACK (below) goes out instead — a deviation from IDF, where a
+//!   failed or absent generator sends nothing and the received frame is handed up without
+//!   an ACK — so a guest that never generates one keeps the behaviour this model has
+//!   always had. A notify after the ACK has started fetches nothing: exactly one ACK goes
+//!   on the air per received AR frame.
 //! - **stop** during a frame raises `RX_ABORT` (reason `RX_STOP`); during a TX, `TX_ABORT`
 //!   (reason `TX_STOP`) — abort events fire only for the reasons the driver enabled in
 //!   `RX_ABORT_EVENT_EN` / `TX_ABORT_EVENT_EN` (it enables `TX_ACK_TIMEOUT`, `TX_ACK_COEX_BREAK`
@@ -60,14 +66,19 @@
 //!
 //! Modelled beyond the plain ACK: enhanced ACKs for AR version-2 frames (FCF version 2,
 //! sequence number echoed, frame-pending bit from the shadow pending table, IE-present bit
-//! mirroring the received frame with a header-termination IE appended; the CSL/link-metric
-//! IEs and destination addressing a real OpenThread generator adds are not reproduced, and
-//! received header IEs, a timestamp IE included, are not echoed), energy-based CCA against
+//! mirroring the received frame with a header-termination IE appended), energy-based CCA against
 //! the synthetic scene, and the security registers the TX-security path programs
 //! (round-tripped, frames pass through unencrypted: RX decryption is the upper layer's
-//! software job, see the note at the register dispatch). Not modelled: the crypto itself and
-//! secured enhanced ACKs. The timing lines above are the plain ACK's; an enhanced ACK with
-//! header IEs is longer by the termination IE and takes that much longer on the air.
+//! software job, see the note at the register dispatch). When the guest generates its own
+//! enhanced ACK and writes `ENHACK_GENERATE_DONE_NOTIFY`, its frame replaces the synthesised
+//! one (above); the synthesised ACK is only the fallback, and what it does not reproduce
+//! from a real OpenThread generator is the destination addressing and the CSL/link-metric
+//! header IEs. Received header IEs are not echoed in the synthesised ACK: IDF's generator
+//! callback builds fresh IEs rather than copying the request's, timestamp IE included. Not
+//! modelled: the crypto itself and secured enhanced ACKs (a guest-generated secured enhack
+//! passes through as programmed, unencrypted). The timing lines above are the plain ACK's;
+//! an enhanced ACK with header IEs is longer by the termination IE and takes that much
+//! longer on the air — a guest frame by its own length.
 //!
 //! The DMA side is the bus's: the device cannot see SRAM, so it leaves a `tx_request` (fetch
 //! the frame at this address) and an `rx_write` (store this buffer there) for `SocBus` to
@@ -119,6 +130,13 @@ pub const CONF_AUTO_ACK_RX: u32 = 1 << 3;
 pub const CONF_COORDINATOR: u32 = 1 << 6;
 pub const CONF_PROMISCUOUS: u32 = 1 << 7;
 pub const CONF_PENDING_ENHANCE: u32 = 1 << 12;
+
+/// `ENHACK_GENERATE_DONE_NOTIFY` (0x7c, `soc/ieee802154_struct.h`, IDF 5.5.4): the RX_DONE
+/// ISR writes it after pointing `DMA_TX_ADDR` at the generated enhanced ACK
+/// (`ieee802154_ll_enhack_generate_done_notify`, `hal/ieee802154_common_ll.h`, IDF 5.5.4;
+/// written in `esp_ieee802154_dev.c`'s `isr_handle_rx_done`), and hardware sends that
+/// frame in `TX_ENH_ACK`.
+pub const ENHACK_GENERATE_DONE_NOTIFY: u32 = 0x7c;
 
 /// `ED_CFG.cca_mode` (0x54 bits 14-15): carrier only, ED only, carrier-or-ED, carrier-and-ED
 /// (`ieee802154_ll_cca_mode_t` in `hal/ieee802154_common_ll.h`, IDF 5.5; the same numbering
@@ -336,9 +354,20 @@ pub struct Ieee802154 {
     // ---- the ACK we send
     ack_turnaround: Countdown, ack_done: Countdown,
     /// the frame being acknowledged with: 3 bytes plain, plus a termination IE when an
-    /// enhanced ACK carries the IE-present bit
+    /// enhanced ACK carries the IE-present bit — or the guest's own generated frame, fetched
+    /// on `ENHACK_GENERATE_DONE_NOTIFY`, when it arrived in time
     ack_frame: Vec<u8>,
     pub ack_tx_count: u64,
+    /// a guest enhanced-ACK fetch is owed to the bus: `ENHACK_GENERATE_DONE_NOTIFY` was
+    /// written in `TxAck` for a version-2 frame, so the bus fetches the frame at
+    /// `dma_tx_addr` and calls `enhack_loaded` with it (the `tx_request` shape, for the ACK)
+    pub enhack_request: Option<u32>,
+    /// `TxAck` for a version-2 AR frame whose ACK has not started yet: a guest notify in
+    /// this window replaces the synthesised `ack_frame`; after the start, or for a
+    /// version 0/1 frame, a notify is only round-tripped
+    enhack_pending: bool,
+    /// `ack_frame` holds the guest's generated frame, not the synthesised ACK
+    enhack_guest: bool,
     // ---- the frame-pending (source-match) table, shadowed in the device
     /// short source addresses with data pending. In a real guest this table is driver
     /// memory, not a hardware register (IDF's `esp_ieee802154_ack.c`, sized by
@@ -390,6 +419,7 @@ impl Ieee802154 {
             tx_request: None, tx_frame: Vec::new(), tx_sfd: Countdown::default(), tx_done: Countdown::default(), tx_started: false, tx_count: 0,
             ack_wait_seq: 0, ack_timeout: Countdown::default(), ack_rx_count: 0,
             ack_turnaround: Countdown::default(), ack_done: Countdown::default(), ack_frame: Vec::new(), ack_tx_count: 0,
+            enhack_request: None, enhack_pending: false, enhack_guest: false,
             pending_short: HashSet::new(), pending_ext: HashSet::new(),
             rx_in_flight: None, rx_sfd: Countdown::default(), rx_done: Countdown::default(), rx_write: None, rx_count: 0, rx_dropped: 0, rx_filtered: 0,
             timer: [RadioTimer::default(); 2],
@@ -449,8 +479,9 @@ impl Ieee802154 {
     /// pending bit of the enhanced ACK answering its frame. This mirrors the driver's own
     /// pending table (`esp_ieee802154_add_pending_addr`/`clear_pending_addr`,
     /// `esp_ieee802154_ack.c`, IDF 5.5) and OpenThread's source-match entries
-    /// (`otPlatRadioAddSrcMatchShortEntry`); here it is host-side because the model, not a
-    /// guest ISR, generates the ACK. Default: no pending anywhere.
+    /// (`otPlatRadioAddSrcMatchShortEntry`); here it is host-side, consulted by the
+    /// synthesised fallback ACK (a guest-generated ACK carries the bit the guest set).
+    /// Default: no pending anywhere.
     pub fn set_frame_pending(&mut self, short_addr: u16, pending: bool) {
         if pending { self.pending_short.insert(short_addr); } else { self.pending_short.remove(&short_addr); }
     }
@@ -487,8 +518,9 @@ impl Ieee802154 {
     /// received sequence number, and a header-termination IE when that bit is set so the
     /// frame parses. Received header IEs are not echoed: IDF's generator callback builds
     /// fresh IEs (OpenThread's CSL and link-metric probing IEs) rather than copying the
-    /// request's, timestamp IE included, and a guest's own generated frame is not sent by
-    /// this model at all (see the module docs), so there is no content to echo here.
+    /// request's, timestamp IE included, so there is no content to echo here. This is the
+    /// fallback ACK: a guest frame fetched on `ENHACK_GENERATE_DONE_NOTIFY` before the
+    /// turnaround expires replaces it wholesale (`enhack_loaded`).
     fn ack_for(&self, h: &MacHeader) -> Vec<u8> {
         if h.version == 2 {
             let mut ack = vec![0x02 | ((self.pending_for(h) as u8) << 4), 0x20 | ((h.ie_present as u8) << 1), h.seq];
@@ -619,6 +651,7 @@ impl Ieee802154 {
         self.rx_write = Some((self.dma_rx_addr, buf));
         if self.state == RadioState::RxAck {
             self.ack_timeout.clear();
+            self.enhack_pending = false; self.enhack_guest = false; self.enhack_request = None;
             self.ack_rx_count += 1;
             self.events |= EVENT_ACK_RX_DONE;
             self.state = RadioState::Idle;
@@ -641,9 +674,15 @@ impl Ieee802154 {
         if want_ack {
             self.state = RadioState::TxAck;
             self.ack_frame = self.ack_for(&h);
+            // a version-2 frame may still be replaced by the guest's own generated ACK,
+            // fetched on ENHACK_GENERATE_DONE_NOTIFY before the turnaround expires
+            self.enhack_pending = h.version == 2;
+            self.enhack_guest = false;
+            self.enhack_request = None;
             match overshoot { Some(o) => self.ack_turnaround.chain(ns_cycles(ACK_TURNAROUND_NS), o), None => self.ack_turnaround.arm(ns_cycles(ACK_TURNAROUND_NS), false) }
             if self.dbg { eprintln!("[802.15.4] acknowledging seq {} in {} cycles", h.seq, self.ack_turnaround.remaining()); }
         } else {
+            self.enhack_pending = false; self.enhack_guest = false; self.enhack_request = None;
             self.state = RadioState::Idle;
         }
     }
@@ -659,6 +698,34 @@ impl Ieee802154 {
         self.tx_frame = psdu;
         self.tx_started = true;
         self.tx_count += 1;
+    }
+
+    /// The bus fetched the frame the guest's generator pointed `DMA_TX_ADDR` at when it
+    /// wrote `ENHACK_GENERATE_DONE_NOTIFY`: it replaces the synthesised ACK, to go out
+    /// when the turnaround expires. Unlike `tx_loaded` this arms nothing and flags no
+    /// start — an enhanced ACK is not a `TX_START` (IDF raises `ACK_TX_DONE` for it,
+    /// never `TX_DONE`) — and its air start is still the turnaround's, through the same
+    /// `tx_started`/`ack_tx_count` path as the synthesised ACK, so exactly one ACK starts
+    /// per AR frame. Outside that window, or empty (an unmapped buffer), it changes
+    /// nothing and the synthesised ACK stands.
+    pub fn enhack_loaded(&mut self, psdu: Vec<u8>) {
+        self.live = true;
+        if self.state != RadioState::TxAck || !self.enhack_pending || psdu.is_empty() { return; }
+        if self.dbg { eprintln!("[802.15.4] guest enhanced ACK of {} bytes replaces the synthesised one", psdu.len()); }
+        self.ack_frame = psdu;
+        self.enhack_guest = true;
+    }
+
+    /// `ENHACK_GENERATE_DONE_NOTIFY` in `TxAck` for a version-2 AR frame, before the ACK
+    /// started: owe the bus a fetch of the frame at `DMA_TX_ADDR` (the guest filled the
+    /// buffer and pointed the register at it first, as IDF's RX_DONE ISR does). Anywhere
+    /// else — version 0/1, outside `TxAck`, after the ACK started — the write is only
+    /// round-tripped, as it always was, and fetches nothing.
+    fn enhack_notify(&mut self) {
+        if self.state == RadioState::TxAck && self.enhack_pending {
+            self.enhack_request = Some(self.dma_tx_addr);
+            if self.dbg { eprintln!("[802.15.4] ENHACK_GENERATE_DONE_NOTIFY: guest frame at {:#010x} to fetch", self.dma_tx_addr); }
+        }
     }
 
     /// The host's yield flag: a transmission began at the instruction (or the device tick)
@@ -705,6 +772,8 @@ impl Ieee802154 {
     fn abort_rx_silently(&mut self) {
         if self.rx_in_flight.take().is_some() { self.rx_dropped += 1; }
         self.rx_sfd.clear(); self.rx_done.clear(); self.ack_timeout.clear(); self.ack_turnaround.clear(); self.ack_done.clear();
+        // a pending guest enhack dies with the operation (STOP, a new TX/RX): no ACK after it
+        self.enhack_pending = false; self.enhack_guest = false; self.enhack_request = None;
     }
     /// `RX_ABORT` with a reason, if the driver enabled that reason (`RX_ABORT_EVENT_EN`, bit reason-1).
     fn rx_abort(&mut self, reason: u32) {
@@ -784,7 +853,10 @@ impl Device for Ieee802154 {
             0x60 => self.event_en = v & 0x1fff, 0x64 => self.events &= !v,                          // EVENT_STATUS: write 1 to clear
             0xa8 => self.timer[0].threshold = v, 0xb0 => self.timer[1].threshold = v,
             0xd0 => self.dma_tx_addr = v, 0xe0 => self.dma_rx_addr = v,
-            0x04 | 0x08..=0x44 | 0x58 | 0x5c | 0x68 | 0x6c | 0x70 | 0x78 | 0x7c | 0x8c | 0x90 | 0xb8 | 0xbc | 0xc0..=0xcc | 0xd4 | 0xd8 | 0xe4 | 0xe8 | 0xf0 | 0xf4 | 0x100..=0x120 | 0x128..=0x140 | 0x180 => self.ram.write(off, v),
+            // ENHACK_GENERATE_DONE_NOTIFY: round-tripped, and in TxAck for a version-2 frame
+            // it owes the bus the guest's generated ACK at DMA_TX_ADDR (see `enhack_notify`)
+            0x7c => { self.ram.write(off, v); self.enhack_notify(); }
+            0x04 | 0x08..=0x44 | 0x58 | 0x5c | 0x68 | 0x6c | 0x70 | 0x78 | 0x8c | 0x90 | 0xb8 | 0xbc | 0xc0..=0xcc | 0xd4 | 0xd8 | 0xe4 | 0xe8 | 0xf0 | 0xf4 | 0x100..=0x120 | 0x128..=0x140 | 0x180 => self.ram.write(off, v),
             _ => { self.note_unknown(off, true, v); self.ram.write(off, v) }
         }
         WriteEffect::NONE
@@ -832,15 +904,20 @@ impl Device for Ieee802154 {
         }
         if let Some(over) = self.rx_done.tick(cycles) { self.finish_rx(Some(over)); }
         if let Some(over) = self.ack_turnaround.tick(cycles).filter(|_| self.state == RadioState::TxAck) {
-            // the acknowledgement goes on the air now: the host sees it as a transmission
+            // the acknowledgement goes on the air now: the host sees it as a transmission.
+            // A guest frame fetched on ENHACK_GENERATE_DONE_NOTIFY is in `ack_frame` by
+            // now; from here a late notify fetches nothing — exactly one ACK per AR frame.
+            self.enhack_pending = false;
+            self.enhack_request = None;
             self.tx_frame = self.ack_frame.to_vec();
             self.tx_started = true;
             self.ack_tx_count += 1;
             self.ack_done.chain(air_cycles(PHY_OVERHEAD_BYTES + self.ack_frame.len() as u64 + 2), over);
-            if self.dbg { eprintln!("[802.15.4] ACK seq {} on the air, ACK_TX_DONE in {} cycles", self.ack_frame[2], self.ack_done.remaining()); }
+            if self.dbg { eprintln!("[802.15.4] {} ACK seq {} on the air, ACK_TX_DONE in {} cycles", if self.enhack_guest { "guest enhanced" } else { "synthesised" }, self.ack_frame.get(2).copied().unwrap_or_default(), self.ack_done.remaining()); }
         }
         if self.ack_done.tick(cycles).is_some() && self.state == RadioState::TxAck {
             self.events |= EVENT_ACK_TX_DONE;
+            self.enhack_guest = false;
             self.state = RadioState::Idle;
             if self.dbg { eprintln!("[802.15.4] ACK_TX_DONE"); }
         }

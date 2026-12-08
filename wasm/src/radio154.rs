@@ -2,7 +2,10 @@
 //! guest starts sending out. The single-emulator counterpart of the `esp32c6::net` medium
 //! (and of `--cooja`'s socket): a page can act as a virtual Thread/Contiki peer, or pump
 //! frames between two C6 emulators in one page. Frames are PSDUs without FCS, as the
-//! radio's `receive` takes them (see `esp32c6/src/radio.rs`).
+//! radio's `receive` takes them (see `esp32c6/src/radio.rs`), and each travels with the
+//! channel it was heard or started on, so nodes on different channels stay deaf to each
+//! other. A virtual peer that never lets the guest generate its own enhanced ACK may
+//! instead seed the synthesised ACK's frame-pending bit with `esp32sim_radio154_set_pending`.
 use super::{bytes, Emu, MachineKind};
 
 /// Inject one PSDU (MAC header + payload, no FCS; 3..=125 bytes) as if it started on the
@@ -11,19 +14,56 @@ use super::{bytes, Emu, MachineKind};
 /// Returns 0 when the radio took it, 1 on a machine without the C6 radio, 2 on bad
 /// arguments (null emulator/pointer, length outside 3..=125), and 3 when the radio did
 /// not take it: not listening for a frame (or for its ACK), mid-frame, or filtered out —
-/// the drops a real medium would also show.
+/// the drops a real medium would also show. This is `esp32sim_radio154_receive_ch` with
+/// channel 0 (any channel: the radio's current one).
 /// # Safety
 /// `e` must be live and exclusively accessible; `ptr` must be readable for `len` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn esp32sim_radio154_receive(e: *mut Emu, ptr: *const u8, len: usize, rssi: i32, lqi: u32) -> u32 {
+    // SAFETY: the caller supplies the same guarantees this function advertises.
+    unsafe { esp32sim_radio154_receive_ch(e, ptr, len, rssi, lqi, 0) }
+}
+
+/// As `esp32sim_radio154_receive`, on one channel (11..=26; 0 = any, the radio's current
+/// channel). A frame for another channel is refused with 4 — not delivered, no ACK
+/// generated — before the radio is offered it at all, so 4 outranks 3 (not listening):
+/// a page pumping several channels of one medium hears 4 for every node tuned elsewhere,
+/// which on a real medium is simply a frame that never reached that radio. Bad arguments
+/// (2) still outrank the channel check, and a machine without the radio answers 1 first.
+/// # Safety
+/// `e` must be live and exclusively accessible; `ptr` must be readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_radio154_receive_ch(e: *mut Emu, ptr: *const u8, len: usize, rssi: i32, lqi: u32, channel: u32) -> u32 {
     if e.is_null() || ptr.is_null() || !(3..=125).contains(&len) {
         return 2;
     }
     let e = unsafe { &mut *e };
     let MachineKind::C6(m) = &mut e.m else { return 1 };
+    if channel != 0 && channel != u32::from(m.bus.periph.radio.channel()) {
+        return 4;
+    }
     let taken = m.bus.radio154_receive(unsafe { bytes(ptr, len) }, rssi.clamp(-128, 127) as i8, lqi.min(255) as u8);
     m.sync_irq();
     if taken { 0 } else { 3 }
+}
+
+/// Record that a short-addressed peer has (`pending` nonzero) or no longer has data
+/// pending for it: the frame-pending bit of the synthesised enhanced ACK answering that
+/// peer's version-2 AR frame (the shadow of the driver's pending table, `esp32c6`'s
+/// `set_frame_pending`). A guest that generates its own enhanced ACK sets the bit itself
+/// and ignores this. Returns 0 when recorded, 1 on a machine without the C6 radio, and
+/// 2 on bad arguments (a null emulator, a short address past 0xffff).
+/// # Safety
+/// `e` must be live and exclusively accessible.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_radio154_set_pending(e: *mut Emu, short_addr: u32, pending: u32) -> u32 {
+    if e.is_null() || short_addr > 0xffff {
+        return 2;
+    }
+    let e = unsafe { &mut *e };
+    let MachineKind::C6(m) = &mut e.m else { return 1 };
+    m.bus.periph.radio.set_frame_pending(short_addr as u16, pending != 0);
+    0
 }
 
 /// Drain the frames the guest's radio started sending since the last call (guest TX and
@@ -51,7 +91,7 @@ pub unsafe extern "C" fn esp32sim_radio154_ptr(e: *const Emu, index: usize) -> *
     unsafe { &*e }
         .radio154_out
         .get(index)
-        .map_or(std::ptr::null(), |f| f.as_ptr())
+        .map_or(std::ptr::null(), |f| f.1.as_ptr())
 }
 
 /// Length of a drained frame, or zero for a bad index.
@@ -60,5 +100,16 @@ pub unsafe extern "C" fn esp32sim_radio154_ptr(e: *const Emu, index: usize) -> *
 #[no_mangle]
 pub unsafe extern "C" fn esp32sim_radio154_len(e: *const Emu, index: usize) -> usize {
     if e.is_null() { return 0; }
-    unsafe { &*e }.radio154_out.get(index).map_or(0, Vec::len)
+    unsafe { &*e }.radio154_out.get(index).map_or(0, |f| f.1.len())
+}
+
+/// The channel (11..=26) a drained frame started on, captured when it started sending;
+/// pair it with `esp32sim_radio154_receive_ch` on the far side. Zero for a bad index or
+/// a null emulator (no real channel is 0). Accepts a null emulator as bad arguments.
+/// # Safety
+/// `e` must be live and readable for this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_radio154_chan(e: *const Emu, index: usize) -> u32 {
+    if e.is_null() { return 0; }
+    unsafe { &*e }.radio154_out.get(index).map_or(0, |f| u32::from(f.0))
 }

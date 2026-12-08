@@ -317,9 +317,12 @@ checks the CRC) — the shape `Ieee802154::receive` takes and a TX leaves in `tx
 | Export | Contract |
 | --- | --- |
 | `esp32sim_radio154_receive(e, ptr, len, rssi, lqi)` | Put one PSDU on the air. `rssi` is an `i32` in dBm (clamped to i8), `lqi` a `u32` (clamped to u8). Returns 0 offered and taken; 1 no 802.15.4 radio (not a bare C6); 2 bad arguments (null emulator/pointer, length outside 3..=125); 3 offered but the radio did not take it — not listening (or not waiting for its ACK), mid-frame, or address-filtered, the drops a real medium shows. |
+| `esp32sim_radio154_receive_ch(e, ptr, len, rssi, lqi, channel)` | As `receive`, on one channel (11..=26; 0 = any, the radio's current channel — what `receive` does). A frame for another channel returns 4, not delivered and no ACK generated, before the radio is offered it (4 outranks 3; 2 still outranks the channel, and 1 a non-C6 machine). |
+| `esp32sim_radio154_set_pending(e, short_addr, pending)` | Record that a short-addressed peer has (`pending` nonzero) or no longer has data pending for it: the frame-pending bit of the synthesised enhanced ACK answering its version-2 frames. A guest generating its own enhanced ACK sets the bit itself and ignores this. Returns 0 recorded; 1 no 802.15.4 radio; 2 bad arguments (null emulator, `short_addr` past 0xffff). |
 | `esp32sim_radio154_take(e)` | Drain the frames the guest's radio started sending since the last call, oldest first (guest TX and hardware ACKs alike); returns their count. |
 | `esp32sim_radio154_ptr(e, index)` | Pointer to a drained frame; null for a bad index or a null emulator. |
 | `esp32sim_radio154_len(e, index)` | Frame length; zero for a bad index. |
+| `esp32sim_radio154_chan(e, index)` | The channel (11..=26) a drained frame started on, captured at its start; zero for a bad index or a null emulator. |
 
 An injected frame starts on the air at the cycle it is injected (`started_ago = Some(0)`,
 as `esp32c6::net` delivers at a transmission's first preamble byte): `RX_SFD_DONE` follows
@@ -328,21 +331,28 @@ the PSDU and its FCS, 32 µs per byte), so a hardware ACK is timed off the frame
 The TX queue is always on — filled at each transmission's start, including hardware ACKs —
 and holds at most 1024 frames; a host that never drains drops the excess. Drain after each
 run slice and copy the bytes before the next take, which replaces the whole batch (the
-batch stays readable until then or emulator deletion). Frames carry no channel: the page
-assumes both emulators (or the virtual peer) are configured for the same channel, as the
-in-module `esp32c6::net` medium does. The `net-*` network mode is unchanged and still
-pumps its motes inside the module.
+batch stays readable until then or emulator deletion). Every drained frame carries its
+channel (`radio154_chan`, captured when it started): pump it to the far side with
+`receive_ch` and nodes on different channels stay deaf to each other, while the plain
+`receive` (channel 0) keeps the old same-channel assumption. A version-2 guest's own
+generated enhanced ACK — fetched from its buffer when it writes
+`ENHACK_GENERATE_DONE_NOTIFY`, IEs and pending bit as programmed — is what leaves on the
+air; the model's synthesised ACK (pending bit from `set_pending`'s table) is only the
+fallback when no notify arrives before the ACK turnaround. The `net-*` network mode is
+unchanged and still pumps its motes inside the module.
 
-The worker mirrors the BLE ops: `{ op: 'radio154', id, data, rssi, lqi }` injects one
-frame (`rssi`/`lqi` optional, defaulting to -65 dBm / 255, the `esp32c6::net` values) and
-answers `{ radio154Done: id, ok, rc }` with the ABI's return code; 1 and 2 also post the
-reason as `{ log }`, while 3 is only in the answer (a sleeping peer is normal). Every
-frame the guest starts sending is posted after the run slice that started it as
-`{ radio154: <ArrayBuffer> }`. To pump two C6s, forward each worker's `radio154` buffer
-to the other worker as a `radio154` op (ACKs included — each side's hardware ACKs must
-reach the sender waiting for them); to be a virtual Thread node instead, synthesise the
-peer's frames in the page and inject them the same way. Deterministic hosts may skip the
-worker and call the ABI directly around `esp32sim_run`.
+The worker mirrors the BLE ops: `{ op: 'radio154', id, data, rssi, lqi, ch }` injects one
+frame (`rssi`/`lqi` optional, defaulting to -65 dBm / 255, the `esp32c6::net` values;
+`ch` optional, 0/absent = any channel) and answers `{ radio154Done: id, ok, rc }` with
+the ABI's return code; 1 and 2 also post the reason as `{ log }`, while 3 and 4 are only
+in the answer (a sleeping peer, or a frame on another channel, is normal). Every frame
+the guest starts sending is posted after the run slice that started it as
+`{ radio154: <ArrayBuffer>, radio154Ch: <channel> }`. To pump two C6s, forward each
+worker's `radio154` buffer to the other worker as a `radio154` op with `ch` set from its
+`radio154Ch` (ACKs included — each side's hardware ACKs must reach the sender waiting
+for them); to be a virtual Thread node instead, synthesise the peer's frames in the page
+and inject them the same way. Deterministic hosts may skip the worker and call the ABI
+directly around `esp32sim_run`.
 
 ## NAT through the page
 

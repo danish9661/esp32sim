@@ -1,8 +1,10 @@
 //! Thread-critical 802.15.4 MAC behaviour at the device level: enhanced ACKs for
-//! version-2 AR frames, the frame-pending (source-match) table they consult, energy-based
-//! CCA, and the TX-security register block round-tripping. The plain-ACK, filter and
-//! carrier-CCA behaviour these must not disturb is pinned in `radio.rs`'s own tests and
-//! re-checked here where the new paths touch it.
+//! version-2 AR frames — the guest's own generated frame, fetched on
+//! `ENHACK_GENERATE_DONE_NOTIFY`, winning over the synthesised fallback — the
+//! frame-pending (source-match) table the fallback consults, energy-based CCA, and the
+//! TX-security register block round-tripping. The plain-ACK, filter and carrier-CCA
+//! behaviour these must not disturb is pinned in `radio.rs`'s own tests and re-checked
+//! here where the new paths touch it.
 
 use esp32c6::radio::*;
 use esp_periph::Device;
@@ -131,6 +133,147 @@ fn radio_thread_enhanced_ack_ie_present_mirrors_the_received_frame() {
     r.set_frame_pending(0x0007, true);
     assert!(r.receive(&v2_short(0x44, true, 0x0007), -60, 200, None));
     assert_eq!(ack_on_air(&mut r), vec![0x12, 0x22, 0x44, 0x80, 0x3f]);
+}
+
+#[test]
+fn radio_thread_guest_enhack_notify_frame_replaces_the_synthesised_ack() {
+    let mut r = armed_rx();
+    r.set_frame_pending(0x0007, true); // the synthesised ACK would be [0x12, 0x20, 0x42]
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    assert_eq!(r.state, RadioState::TxAck);
+    assert_eq!(r.enhack_request, None, "nothing is fetched until the guest notifies");
+    // the guest generator's frame: pending + IE-present, a termination IE and a marker
+    // byte no synthesised ACK carries
+    let guest = vec![0x12, 0x22, 0x42, 0x80, 0x3f, 0xde];
+    r.write(0xd0, 0x4081_2000);
+    r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+    assert_eq!(r.enhack_request.take(), Some(0x4081_2000), "the notify owes the bus the frame at DMA_TX_ADDR");
+    r.enhack_loaded(guest.clone()); // the bus fetch (`radio_enhack_fetch`) lands it here
+    assert_eq!(ack_on_air(&mut r), guest, "the guest frame, not the synthesised ACK");
+    assert_eq!(r.ack_tx_count, 1, "exactly one ACK on the air");
+    assert_eq!(r.read(ENHACK_GENERATE_DONE_NOTIFY), 1, "the notify register still round-trips");
+}
+
+#[test]
+fn radio_thread_enhack_notify_after_the_ack_started_sends_no_second_ack() {
+    let mut r = armed_rx();
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    r.tick(TURNAROUND); // the turnaround expires: the synthesised ACK is on the air
+    assert!(r.take_tx_started());
+    assert_eq!(r.tx_frame, vec![0x02, 0x20, 0x42]);
+    // the guest notifies too late (its generator was slower than the turnaround)
+    r.write(0xd0, 0x4081_2000);
+    r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+    assert_eq!(r.enhack_request, None, "the ACK already started: nothing to fetch");
+    r.enhack_loaded(vec![0x12, 0x22, 0x42, 0xde]); // even a direct load changes nothing
+    assert_eq!(r.tx_frame, vec![0x02, 0x20, 0x42], "the frame on air is untouched");
+    r.tick(air_cycles(PHY_OVERHEAD_BYTES + 3 + 2));
+    assert_eq!((r.events & EVENT_ACK_TX_DONE, r.ack_tx_count, r.state), (EVENT_ACK_TX_DONE, 1, RadioState::Idle));
+}
+
+#[test]
+fn radio_thread_enhack_notify_outside_a_v2_txack_fetches_nothing() {
+    // not in TxAck at all: listening, the write is only round-tripped
+    let mut r = armed_rx();
+    r.write(0xd0, 0x4081_2000);
+    r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+    assert_eq!(r.enhack_request, None);
+    // a version-1 AR frame: the hardware ACK path, no guest generator window
+    let mut r = armed_rx();
+    assert!(r.receive(&V1_UNICAST_AR, -60, 200, None));
+    assert_eq!(r.state, RadioState::TxAck);
+    r.write(0xd0, 0x4081_2000);
+    r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+    assert_eq!(r.enhack_request, None, "v1 keeps the plain ACK path");
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x10, 0x2d]);
+}
+
+#[test]
+fn radio_thread_empty_guest_enhack_fetch_keeps_the_synthesised_ack() {
+    let mut r = armed_rx();
+    r.set_frame_pending(0x0007, true);
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    r.write(0xd0, 0x4081_2000);
+    r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+    assert_eq!(r.enhack_request.take(), Some(0x4081_2000));
+    r.enhack_loaded(Vec::new()); // an unmapped guest buffer fetches nothing
+    assert_eq!(ack_on_air(&mut r), vec![0x12, 0x20, 0x42], "the synthesised ACK stands");
+}
+
+#[test]
+fn radio_thread_stop_cancels_a_pending_guest_enhack() {
+    let mut r = armed_rx();
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    r.write(0xd0, 0x4081_2000);
+    r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+    assert_eq!(r.enhack_request.take(), Some(0x4081_2000));
+    r.enhack_loaded(vec![0x12, 0x22, 0x42, 0xde]);
+    r.write(0x00, CMD_STOP);
+    assert_eq!((r.state, r.enhack_request), (RadioState::Idle, None));
+    r.tick(TURNAROUND + air_cycles(100));
+    assert!(!r.take_tx_started(), "no ACK after STOP, guest or synthesised");
+    assert_eq!(r.ack_tx_count, 0);
+}
+
+/// Tick the bus in the machine's 64-cycle rounds until `done` holds (bounded).
+fn bus_rounds_until(bus: &mut esp32c6::bus::SocBus, done: impl Fn(&esp32c6::bus::SocBus) -> bool) {
+    use emu_core::Bus;
+    for _ in 0..20_000 {
+        if done(bus) { return; }
+        bus.tick(64);
+    }
+    panic!("condition not reached within 20000 rounds");
+}
+
+#[test]
+fn radio_thread_bus_fetches_the_guest_enhack_and_queues_it_with_its_channel() {
+    use emu_core::Bus;
+    const RADIO: u32 = 0x600a_3000;
+    const SRAM: u32 = 0x4080_0000;
+    let mut bus = esp32c6::bus::SocBus::new(4 << 20, [0; 6]);
+    bus.write32(RADIO + 0x04, CONF_AUTO_ACK_TX | CONF_AUTO_ACK_RX | CONF_AUTO_ENHACK | 1 << 28).unwrap();
+    bus.write32(RADIO + 0x08, 0x0002).unwrap();
+    bus.write32(RADIO + 0x0c, 0xabcd).unwrap();
+    bus.write32(RADIO + 0xe0, SRAM + 0x1_0000).unwrap();
+    bus.write32(RADIO + 0x48, 3 + 5 * (15 - 11)).unwrap(); // channel 15
+    // the guest's generated enhanced ACK in SRAM: [length incl. FCS][MAC frame]
+    let guest = vec![0x12, 0x22, 0x42, 0xcd, 0xab, 0x07, 0x00, 0x80, 0x3f];
+    bus.write8(SRAM + 0x2000, (guest.len() + 2) as u8).unwrap();
+    for (i, b) in guest.iter().enumerate() { bus.write8(SRAM + 0x2000 + 1 + i as u32, *b).unwrap(); }
+    bus.write32(RADIO, CMD_RX_START).unwrap();
+    let frame = v2_short(0x42, false, 0x0007);
+    assert!(bus.radio154_receive(&frame, -60, 200));
+    bus_rounds_until(&mut bus, |b| b.periph.radio.state == RadioState::TxAck);
+    assert!(bus.radio154_take().is_empty(), "the ACK is not on the air yet");
+    // the guest ISR: DMA_TX_ADDR at its buffer, then the notify write — the bus fetches now
+    bus.write32(RADIO + 0xd0, SRAM + 0x2000).unwrap();
+    bus.write32(RADIO + ENHACK_GENERATE_DONE_NOTIFY, 1).unwrap();
+    assert_eq!(bus.periph.radio.enhack_request, None, "fetched at the notify write");
+    assert!(bus.radio154_take().is_empty(), "still not on the air: it starts at the turnaround");
+    bus_rounds_until(&mut bus, |b| b.periph.radio.events & EVENT_ACK_TX_DONE != 0);
+    assert_eq!(bus.radio154_take(), vec![(15, guest)], "the guest frame on channel 15, once");
+    assert_eq!(bus.periph.radio.ack_tx_count, 1);
+}
+
+#[test]
+fn radio_thread_bus_receive_ch_refuses_another_channel() {
+    let mut bus = esp32c6::bus::SocBus::new(4 << 20, [0; 6]);
+    bus.periph.radio.write(0x04, CONF_AUTO_ACK_TX | CONF_AUTO_ACK_RX | CONF_AUTO_ENHACK | 1 << 28);
+    bus.periph.radio.write(0x08, 0x0002);
+    bus.periph.radio.write(0x0c, 0xabcd);
+    bus.periph.radio.write(0x00, CMD_RX_START);
+    assert_eq!(bus.periph.radio.channel(), 11);
+    let frame = v2_short(0x42, false, 0x0007);
+    assert!(!bus.radio154_receive_ch(&frame, -60, 200, 15), "another channel: undelivered");
+    assert_eq!((bus.periph.radio.rx_dropped, bus.periph.radio.events), (0, 0), "not taken, not dropped on air");
+    assert!(bus.radio154_receive_ch(&frame, -60, 200, 11), "its own channel: taken");
+    // channel 0 is any channel
+    let mut bus = esp32c6::bus::SocBus::new(4 << 20, [0; 6]);
+    bus.periph.radio.write(0x04, CONF_AUTO_ACK_TX | CONF_AUTO_ACK_RX | CONF_AUTO_ENHACK | 1 << 28);
+    bus.periph.radio.write(0x08, 0x0002);
+    bus.periph.radio.write(0x0c, 0xabcd);
+    bus.periph.radio.write(0x00, CMD_RX_START);
+    assert!(bus.radio154_receive_ch(&frame, -60, 200, 0));
 }
 
 #[test]
