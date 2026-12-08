@@ -576,6 +576,24 @@ pub unsafe extern "C" fn esp32sim_set_jit(e: *mut Emu, enabled: u32) {
     unsafe { &mut *e }.m.set_jit(enabled != 0);
 }
 
+/// Choose which tagged serial sources reach the page, de-duplicating firmware that logs to
+/// both UART0 and USB-Serial/JTAG: `mode` 0 = both (every source — `usb`, `uart0`, `uart1`,
+/// `uart2`, and `c6` on a P4+C6 — exactly as before this call existed; the default), 1 = `uart0` only,
+/// 2 = `usb` only. Serial input to the guest is unchanged, and stdout-oriented console masks
+/// are untouched: filtering happens where serial text is pushed to the page. The choice may
+/// be changed at any time, including mid-run, and takes effect on the next output; text
+/// already handed over is not recalled. Returns 0 on success, 1 for a null `e` or a `mode`
+/// outside 0..=2 (the previous choice is then kept).
+///
+/// # Safety
+/// A non-null `e` must be a live exclusively borrowed emulator.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_set_console(e: *mut Emu, mode: u32) -> u32 {
+    if e.is_null() { return 1; }
+    // SAFETY: The caller provides exclusive access to a live emulator.
+    unsafe { &mut *e }.m.set_console_mode(mode)
+}
+
 /// Configure provisional uniform CPU cost and deadline-bounded batches before execution.
 /// CPI and quantum must be nonzero; this API cannot detach the scheduler once configured.
 /// # Safety

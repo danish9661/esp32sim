@@ -33,6 +33,10 @@ pub struct Console {
     pub uart0: Vec<u8>,
     /// which consoles to mirror to stdout: bit0 = USB-CDC, bit1 = UART0, bit2 = UART1/2
     pub mask: u32,
+    /// which consoles to push to web clients as `serial` messages, same bits as `mask` and
+    /// independent of it (the WASM build's `mask` is about a stdout it does not have): 7, every
+    /// source, is the default and the behaviour before console selection existed
+    pub web_mask: u32,
     pub prefix: bool,
     /// keep the text instead of printing it (the WebAssembly build has no stdout worth writing to)
     pub capture: bool,
@@ -220,7 +224,7 @@ impl<S: Soc> Machine<S> {
             observers: Vec::new(), probes: Wants::NONE, prev_irq: vec![0; S::CORES],
             exceptions: 0, interrupts: 0, irq_hist: vec![[0; 32]; S::CORES],
             script: Script { events: Vec::new(), pos: 0, log: true, knob_next: 0, uart0_seen: Vec::new(), wait_mark: None }, max_cycles: u64::MAX,
-            console: Console { all: Vec::new(), usb: Vec::new(), uart0: Vec::new(), mask: 3, prefix: false, capture: false },
+            console: Console { all: Vec::new(), usb: Vec::new(), uart0: Vec::new(), mask: 3, web_mask: 7, prefix: false, capture: false },
             camera_input: None, net_tap: None, web: None, host: HostIo::default(), ws: WebState { last_push_cycles: 0, push_interval: 0, audio_sent: 0, ring_updates: 0, grid_updates: Vec::new(), px_pending: 0, px_sent: 0, px_deferred: false, px_sent_extra: Vec::new(), panels_announced: 0, cam_pushed: u64::MAX, cam_sent: false, gpio_trace: None, trace_gen: 0, trace_sent: 0, trace_state: false },
             rt: Realtime { enabled: false, wall_start: None, last_check: 0, behind: 0.0, resyncs: 0, speed: None, speed_mark: None, log: false, log_last: None, log_insns: (0, 0) },
             debug_rom: false, cost: None, model_accesses: Vec::new(), approximate_jit_timing: None, approximate_jit_frontiers: false, model_ready_at: vec![0; S::CORES], model_stop: None, model_attach_error: None,
@@ -594,7 +598,7 @@ impl<S: Soc> Machine<S> {
         use std::io::Write;
         let streams = self.bus.console_take();
         let mut o = std::io::stdout();
-        let (mask, prefix, capture) = (self.console.mask, self.console.prefix, self.console.capture);
+        let (mask, prefix, capture, web_mask) = (self.console.mask, self.console.prefix, self.console.capture, self.console.web_mask);
         let mut emit = |bit: u32, tag: &str, d: Vec<u8>, all: &mut Vec<u8>| {
             if d.is_empty() { return; }
             if all.len() + d.len() > CONSOLE_ALL_MAX { let cut = (all.len() + d.len() - CONSOLE_ALL_MAX / 2).min(all.len()); all.drain(..cut); }
@@ -627,7 +631,7 @@ impl<S: Soc> Machine<S> {
                 }
             } }
             if i > 0 && !d.is_empty() && !self.host.uart_tcp.is_empty() { for b in &mut self.host.uart_tcp { if b.uart + 1 == i { b.send(&d); } } }
-            if let Some(w) = &self.web { if !d.is_empty() { {
+            if let Some(w) = &self.web { if !d.is_empty() && web_mask & [1, 2, 4, 4][i] != 0 { {
                 // `data` is text; when the bytes are not valid UTF-8 (a binary protocol, or a character split across
                 // two drains) `hex` carries them exactly, so a client can tell and use the raw bytes.
                 let hex = if std::str::from_utf8(&d).is_err() { format!(",\"hex\":\"{}\"", crate::web::hex_encode(&d)) } else { String::new() };
