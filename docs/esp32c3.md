@@ -156,7 +156,7 @@ air that joins it, completes WPA2 and takes a lease from the guest's DHCP server
 
 ## Not there yet
 
-- **Watchdogs.** The [timer-group watchdogs](../esp-periph/src/timg.rs) are register RAM and never fire. The [RTC watchdog](../esp-periph/src/rtc_cntl.rs) supports reset stages, feed and write protection at the C3 register offsets; its interrupt stage sets raw status but does not interrupt the CPU.
+- **Watchdogs.** The [timer-group watchdogs](../esp-periph/src/timg.rs) run their stage ladder on the delivered APB ticks and raise the stage interrupt (INT bit 1 here); reset stages set a flag the SoC does not poll yet, and WPROTECT/CONF_UPDATE_EN/USE_XTAL are not enforced. The [RTC watchdog](../esp-periph/src/rtc_cntl.rs) supports reset stages, feed and write protection at the C3 register offsets; its interrupt stage sets raw status but does not interrupt the CPU.
 - **`--boot app`** (skipping the ROM and bootloader). The C3 has one 128-entry MMU table shared by
   the data and instruction buses, and software keeps their page ranges disjoint; a direct app boot
   needs the bootloader's split, which is not modelled. The flag fails with that message.

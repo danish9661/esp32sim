@@ -217,8 +217,8 @@ device_set! { Peripherals; inline always; clock: (clock) CPU_HZ, [(ClockDomain::
     // the efuse controller shares the RTC block on the C3, at +0x800
     0x08 "EFUSE" (efuse) delta -0x800 @ 0x800..=0xfff => [];
     0x08 "RTCCNTL" (rtc) => [];
-    0x1f "TIMG0" (timg[0]) => [src::TG0_T0];
-    0x20 "TIMG1" (timg[1]) => [src::TG1_T0];
+    0x1f "TIMG0" (timg[0]) => [src::TG0_T0, src::TG0_WDT];
+    0x20 "TIMG1" (timg[1]) => [src::TG1_T0, src::TG1_WDT];
     0x23 "SYSTIMER" (systimer) => [src::SYSTIMER_T0, src::SYSTIMER_T1, src::SYSTIMER_T2];
     0x26 "APB_CTRL" (rng) @ 0xb0..=0xb3 => [];
     0x3a "AES" (aes) => [src::AES];
@@ -279,7 +279,7 @@ impl Peripherals {
             adc: esp_periph::sar_adc::SarAdc::new(false, CPU_HZ),
             wifi: Box::new(crate::wifi::WifiMac::new(CPU_HZ)), fe_iq: Default::default(), i2c_mst: Default::default(),
             uart: [Uart::new(UartLayout::C3), Uart::new(UartLayout::C3)], usb: UsbSerialJtag::new(CPU_HZ), systimer: Systimer::new(),
-            timg: [TimerGroup::new(), TimerGroup::new()], gpio: { let mut g = Gpio::new(); g.func_out_sel.fill(128); g.input_select = esp_soc::pins::ChipPins::C3.input_select; g }, rtc: RtcCntl::new_c3(), ledc: Ledc::new(LedcLayout::C3),
+            timg: [TimerGroup::with_wdt_int_bit(1), TimerGroup::with_wdt_int_bit(1)], gpio: { let mut g = Gpio::new(); g.func_out_sel.fill(128); g.input_select = esp_soc::pins::ChipPins::C3.input_select; g }, rtc: RtcCntl::new_c3(), ledc: Ledc::new(LedcLayout::C3),
             efuse: efuse_c3(mac, 0, 4, 3), system: {
                 let mut s = SystemRegs::new(0x28);
                 // IDF v5.5.5 soc/esp32c3/register/soc/system_reg.h:
@@ -515,6 +515,33 @@ mod tests {
         p.write32(0x600c_0028, 0);
         assert_eq!(status1(&mut p), 0, "cleared");
         assert_eq!(p.read32(0x600c_20f8), 0);
+    }
+
+    /// The TIMG0 watchdog is INT bit 1 and source 33 on the C3: stage 0 (interrupt) at a
+    /// 3-step hold shows there, and INT_CLR + feed re-arms it.
+    #[test]
+    fn timg0_watchdog_interrupt_is_source_33() {
+        let mut p = Peripherals::new([0; 6]);
+        let t = 0x6001_f000;
+        p.write32(t + 0x4c, 1 << 16);
+        p.write32(t + 0x50, 3);
+        p.write32(t + 0x48, (1 << 31) | (1 << 29));
+        p.write32(t + 0x60, 1);
+        p.write32(t + 0x70, 2);
+        p.tick(4);                                           // 2 APB ticks at CPU/2
+        p.refresh_lines();
+        assert_eq!(p.read32(0x600c_20fc), 0, "hold not spent");
+        p.tick(2);
+        p.refresh_lines();
+        assert_eq!(p.read32(t + 0x74), 2, "INT_RAW bit 1");
+        assert_eq!(p.read32(0x600c_20fc), 1 << (src::TG0_WDT - 32));
+        p.write32(t + 0x7c, 2);
+        p.refresh_lines();
+        assert_eq!(p.read32(0x600c_20fc), 0);
+        p.write32(t + 0x60, 1);
+        p.tick(6);
+        p.refresh_lines();
+        assert_eq!(p.read32(0x600c_20fc), 1 << (src::TG0_WDT - 32), "clear + feed re-arms");
     }
 
     #[test]
