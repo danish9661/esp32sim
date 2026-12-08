@@ -432,7 +432,10 @@ no display.
 - **Watchdogs.** The LP_WDT and the TIMG watchdogs are register RAM: they never fire.
 - **WiFi** beyond one station: legacy rates only, no power save, no TSF.
 - **BLE, the LP core** — nothing of that radio or the second core is modelled. The
-  802.15.4 MAC sends, receives, acknowledges and filters (above); enhanced ACKs and security are not there.
+  802.15.4 MAC sends, receives, acknowledges and filters (above), synthesises version-2
+  enhanced ACKs with the frame-pending bit, and does energy-based CCA; a guest's own
+  generated enhanced ACK (CSL/link-metric IEs) is not fetched from its buffer, and MAC
+  security registers round-trip but frames are not encrypted or decrypted by the model.
 - **Peripherals on demand**: GDMA, I2C, SPI2, RMT, ADC, TWAI, PARL_IO. Each shows up as an
   unknown register with `--log-periph` the moment a firmware wants it. The registers hello_world
   still touches without a model are PMU, IO_MUX, HP_SYSTEM, APB_SARADC and a few LP blocks —

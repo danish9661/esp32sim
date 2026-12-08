@@ -451,6 +451,11 @@ impl DeviceSet for Peripherals {
 
 impl Peripherals {
     pub fn new(mac: [u8; 6]) -> Self {
+        // Seed the hardware RNG from this node's MAC: silicon seeds it from radio noise per
+        // instance, so motes on one medium must not walk the same stream (OpenThread draws its
+        // extended address from it; identical streams made every mote a duplicate of itself and
+        // MLE never attached). The same MAC after a reboot reproduces the same stream.
+        let rng_seed = mac.iter().fold(esp_periph::rng::DEFAULT_SEED, |s, &b| (s ^ b as u32).wrapping_mul(0x0100_0193));
         Peripherals {
             adc: esp_periph::sar_adc::SarAdc::new(true, CPU_HZ),
             uart: [Uart::new(UartLayout::C6), Uart::new(UartLayout::C6)], usb: UsbSerialJtag::new(CPU_HZ), systimer: Systimer::new(),
@@ -461,7 +466,7 @@ impl Peripherals {
             sha: Sha::new(), aes: Aes::new(), rsa: Rsa::new(),
             rmt: RmtC6::new(CPU_HZ), gdma: GdmaC6::new(esp_periph::gdma::AhbLayout::C6, 0x4080_0000), spi2: GpSpi::new().diverting_dma_rx(), radio: Ieee802154::new(), modem_bb: ModemBb::new(), wifi_mac: WifiMac::new(),
             intmtx: IntMatrix::new(), intc: Intc::new(), cache: Cache::new(), lpsys: LpSys::new(), pcr: Pcr::new(), ana_mst: AnaMst::new(), assist_debug: AssistDebug::new(),
-            rng: Rng::new(), cpu_sub: RegRam::new(),
+            rng: Rng::with_seed(if rng_seed == 0 { esp_periph::rng::DEFAULT_SEED } else { rng_seed }), cpu_sub: RegRam::new(),
             misc: Misc::new(), spi_exec: false, clock: Self::new_clock(),
             optional: Box::new(OptionalPeripherals { i2s0: esp_periph::I2s::new(CPU_HZ), ecc: Default::default(), parlio: crate::parlio::Parlio::new(), sdio: Default::default() }), work_pending: false,
         }
@@ -581,6 +586,21 @@ mod parlio_layout_tests {
     fn parlio_storage_shares_the_cold_i2s_allocation() {
         assert_eq!(std::mem::offset_of!(OptionalPeripherals, i2s0), 0);
         assert!(std::mem::offset_of!(OptionalPeripherals, parlio) >= size_of::<esp_periph::I2s>());
+    }
+}
+
+#[cfg(test)]
+mod rng_seed_tests {
+    use super::*;
+
+    /// Two motes drawing the same HW-RNG stream get the same OpenThread extended address and
+    /// drop each other as duplicates of themselves; the seed comes from the node's MAC instead.
+    #[test]
+    fn rng_stream_depends_on_the_mac_and_reproduces_for_it() {
+        let stream = |mac: [u8; 6]| { let mut p = Peripherals::new(mac); (0..3).map(|_| p.rng.read(0)).collect::<Vec<_>>() };
+        let a = stream([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        assert_eq!(a, stream([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]), "same MAC, same stream after a reboot");
+        assert_ne!(a, stream([0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xfe]), "a different node diverges from the first word");
     }
 }
 

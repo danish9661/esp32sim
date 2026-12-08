@@ -8,8 +8,9 @@
 //! sequence.
 use crate::device::{Device, WriteEffect};
 
-/// The default seed. Every chip that mounts the model starts from it on every reset, so a run is
-/// reproducible from the first read onward.
+/// The default seed. A chip that mounts the model with no per-instance seed starts from it on
+/// every reset, so a run is reproducible from the first read onward; a mounting chip may seed
+/// per instance instead (the C6 seeds from its MAC, so motes on one medium diverge).
 pub const DEFAULT_SEED: u32 = 0x2545_f491;
 
 pub struct Rng {
