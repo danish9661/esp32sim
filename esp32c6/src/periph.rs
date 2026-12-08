@@ -324,6 +324,13 @@ pub fn efuse_c6(mac: [u8; 6], rev_major: u32, rev_minor: u32, pkg: u32, blk_majo
     e
 }
 
+/// The HW-RNG seed for a node with this MAC (see `Peripherals::new`): folded so distinct MACs
+/// diverge, and never zero (xorshift's fixed point).
+pub(crate) fn mac_rng_seed(mac: [u8; 6]) -> u32 {
+    let s = mac.iter().fold(esp_periph::rng::DEFAULT_SEED, |acc, &b| (acc ^ b as u32).wrapping_mul(0x0100_0193));
+    if s == 0 { esp_periph::rng::DEFAULT_SEED } else { s }
+}
+
 /// Cold devices share one allocation so unused ECC/PARLIO do not grow the hot bus.
 /// I2S stays at offset zero: its existing data path keeps the same indirection.
 #[repr(C)]
@@ -455,7 +462,6 @@ impl Peripherals {
         // instance, so motes on one medium must not walk the same stream (OpenThread draws its
         // extended address from it; identical streams made every mote a duplicate of itself and
         // MLE never attached). The same MAC after a reboot reproduces the same stream.
-        let rng_seed = mac.iter().fold(esp_periph::rng::DEFAULT_SEED, |s, &b| (s ^ b as u32).wrapping_mul(0x0100_0193));
         Peripherals {
             adc: esp_periph::sar_adc::SarAdc::new(true, CPU_HZ),
             uart: [Uart::new(UartLayout::C6), Uart::new(UartLayout::C6)], usb: UsbSerialJtag::new(CPU_HZ), systimer: Systimer::new(),
@@ -466,7 +472,7 @@ impl Peripherals {
             sha: Sha::new(), aes: Aes::new(), rsa: Rsa::new(),
             rmt: RmtC6::new(CPU_HZ), gdma: GdmaC6::new(esp_periph::gdma::AhbLayout::C6, 0x4080_0000), spi2: GpSpi::new().diverting_dma_rx(), radio: Ieee802154::new(), modem_bb: ModemBb::new(), wifi_mac: WifiMac::new(),
             intmtx: IntMatrix::new(), intc: Intc::new(), cache: Cache::new(), lpsys: LpSys::new(), pcr: Pcr::new(), ana_mst: AnaMst::new(), assist_debug: AssistDebug::new(),
-            rng: Rng::with_seed(if rng_seed == 0 { esp_periph::rng::DEFAULT_SEED } else { rng_seed }), cpu_sub: RegRam::new(),
+            rng: Rng::with_seed(mac_rng_seed(mac)), cpu_sub: RegRam::new(),
             misc: Misc::new(), spi_exec: false, clock: Self::new_clock(),
             optional: Box::new(OptionalPeripherals { i2s0: esp_periph::I2s::new(CPU_HZ), ecc: Default::default(), parlio: crate::parlio::Parlio::new(), sdio: Default::default() }), work_pending: false,
         }

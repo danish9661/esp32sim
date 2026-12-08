@@ -1340,3 +1340,65 @@ exports include every bridge, ESP-NOW (`esp32sim_set_mac` included), BLE
 forwarding and virtual-peer symbol. `wasm/esp32sim.wasm` (the untouched
 published snapshot, see `wasm/PREBUILT.md`) is unchanged. The pre-merge `md`
 head is preserved on branch `md-pre-upstream-sync-48565dc7`.
+
+## 27. Thread (802.15.4) support and BLE re-verification (2026-12-08)
+
+Three agents worked in parallel worktrees off `ce459f28`; integrated as merges
+`thread/radio` (`7b788772`), `thread/wasm-link` (`a9bd305a`) and `thread/proof`
+(`905bd3f3`), plus two integration fixes. Nothing pushed by the agents.
+
+**Radio (`esp32c6/src/radio.rs`, IDF 5.5.4 headers cited inline).** Synthesised
+version-2 enhanced ACKs (pending bit from a new frame-pending table with
+`set_frame_pending[_ext]` host API; received header IEs are not echoed, matching
+OpenThread's generator which builds fresh IEs), energy-based CCA modes from
+`ED_CFG`, and named MAC-security registers. Frames are not encrypted/decrypted by
+the model (TX security programming round-trips only), and a guest-generated
+enhanced ACK is not fetched from its buffer — the model synthesises instead.
+11 new tests in `esp32c6/tests/radio_thread.rs`.
+
+**Proof (`examples/thread-ot/`).** ESP-IDF v5.5.4 `ot_cli` built for ESP32-C6 runs
+unmodified: single node reaches Leader (mesh-local IPv6, 15 TX, no unsupported
+radio commands); two nodes on `esp32c6::net::Network` attach (leader + child).
+The one blocker found — every mote cloned the same HW-RNG stream, hence the same
+random Thread extended address — is fixed in `28972ae3`: the C6 HW RNG is seeded
+from the node MAC (`mac_rng_seed` in `esp32c6/src/periph.rs`, covered on the
+reboot path), after which the two-node harness attaches with no extaddr/RNG
+manipulation (extaddrs `e2937b8ab882fe0c` / `2256efc202801df0`).
+
+**WASM relay (`wasm/src/radio154.rs`).** `esp32sim_radio154_receive` (PSDU
+without FCS, rssi/lqi; rc 1 = no 802.15.4 radio, 2 = bad args, 3 = radio did not
+take it), `esp32sim_radio154_take/ptr/len` for guest TX + hardware ACKs, and
+worker ops `{op:'radio154'}` in / `{radio154}` out per slice in both
+`wasm/worker.js` copies (byte-identical). TX frames are queued at their start
+cycle in the C6 bus (cap 1024) so post-slice polling cannot lose them. Bare C6
+only; the P4+C6 coprocessor returns rc 1. The frame-pending setter is not yet
+exposed over the WASM ABI.
+
+**BLE re-verification and `set_mac` fix.** A fourth agent re-ran the BLE matrix
+on C3/C6/S3 (native `ble`/`ble_full` suites, `ble-api`/`ble-connection`,
+Bumble/Pyodide HCI-forwarding and MicroPython proofs): virtual peer, forwarded
+HCI incl. real-Bumble LE Secure Connections, and ACL fragmentation pass on all
+three chips (C3 built-in full BLE passes; two harness-only artefacts — a fake
+page peer with hardcoded SMP confirm/random, and a 10 s advertisement wait too
+short for Xtensa speed — are documented in its report, not engine bugs). One
+genuine gap was found and fixed: `esp32sim_set_mac` was a no-op on C3/S3/C6 (only
+classic ESP32 overrode it). Per-chip `SocBus::set_mac` overrides now rewrite the
+BLK1 eFuse MAC words `0x44`/`0x48` (preserving the rest of word `0x48`), and the
+C6 reseeds its MAC-seeded HW RNG to match; one regression test per chip
+(`tests/set_mac.rs`). TX-power API behaviour remains untested (no fixture).
+
+**Checks on the integrated tree:** both Clippy steps pass; full workspace suite
+`cargo test --release --workspace --no-fail-fast -- --include-ignored --skip
+external_` green (2381 passed in the first pass; the only failures were six
+missing pinned P4 firmware images in this checkout — fetched with
+`tools/fetch-p4-firmware.sh`'s pinned hashes, after which `goldens` 52/52 and
+`host_control` 8/8 pass); `wasm-test.mjs hello c3-hello c6-hello c6-energy-scan
+c6-contiki` pass; `ble-api`/`ble-connection` pass; MicroPython S3 BLE scan
+passes; `bridge-proof.mjs` all-green on S3/C3/C6;
+`check-evidence-privacy.mjs` passes (re-run at commit time).
+
+**Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt from the integrated source
+(`wasm-opt -O3 -g`), 4,676,414 bytes, SHA-256
+`0bfde8b98d8d45f6317f812cae93229b8b6041756267509505adf10eacd9eea4`, 119 exports
+(the 115 of §26 plus the four `radio154` exports; `esp32sim_set_mac` now honoured
+on C3/S3/C6 as well as classic ESP32).

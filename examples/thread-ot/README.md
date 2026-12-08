@@ -130,6 +130,18 @@ immediate ACKs suffice for attach), frame-pending table (child is rx-on FTD, no
 sleepy polling), energy-based CCA (CCA_TX only ever saw frame-present busy/idle),
 CSL timers (no `TIMER0/1_START` commands in the traces).
 
+**Resolved on `md` (integration, commits `7b788772` + `28972ae3`):** the HW RNG is now
+seeded from the node MAC in `Peripherals::new` (`mac_rng_seed`), so a baseline two-node
+run — no extaddr/RNG manipulation at all — attaches cleanly (one node leader, the other
+`Role detached -> child`; extaddrs `e2937b8ab882fe0c` / `2256efc202801df0` for the two
+harness MACs). The same integration modelled synthesised version-2 enhanced ACKs with
+the frame-pending bit, the frame-pending table, and energy-based CCA in
+`esp32c6/src/radio.rs` (11 new `radio_thread` tests); guest-generated enhanced ACK
+content (CSL/link-metric IEs) is not fetched from guest buffers, and MAC security
+registers round-trip without encrypting frames (see `docs/esp32c6.md`). A WASM
+802.15.4 frame relay (`esp32sim_radio154_*`) landed alongside, so a page can pump
+frames between C6 instances or act as a virtual Thread node.
+
 ## Baseline (starting state, this branch)
 
 - `cargo test -p esp32c6 --release`: **134 passed, 0 failed, 2 ignored** (incl. all

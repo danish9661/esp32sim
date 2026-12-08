@@ -3,8 +3,8 @@
   "script": "scan",
   "board": "none",
   "nearby": "name=OpenHW-Peer,addr=60:55:f9:00:11:24,type=public,rssi=-60",
-  "wasm": "wasm/esp32sim-bridge.wasm",
-  "wasmSha256": "b5cddd6466d273edde3ad1bde8be58e59d6e1de233ea1b06b95f00ac456a1115",
+  "wasm": "web/wasm/esp32sim.wasm",
+  "wasmSha256": "2dc53f496d105d4525385226546cda31b8713fc6de1c53a49716a9f092094996",
   "firmware": {
     "rom": "c0ce0f338d1de1bdc6efbef1591779a2a42c1ab7d759d3c6ae8ae63a7dd34cfd",
     "image": "1dd9dcd27ba2d6a1cb7f7b49a063f46d3d807d68b0151161233920228285e300",

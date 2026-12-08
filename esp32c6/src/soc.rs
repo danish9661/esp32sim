@@ -89,6 +89,16 @@ impl esp_soc::SocBus for SocBus {
     fn receive_ethernet_frame(&mut self, frame: &[u8]) -> Result<(), String> {
         self.periph.wifi_mac.link.receive_relay_frame(frame)
     }
+    fn set_mac(&mut self, mac: [u8; 6]) {
+        // BLK1 words 0x44/0x48 hold the factory MAC (esp_periph::Efuse::new layout); keep the
+        // rest of word 0x48 (MAC_EXT, efuse_c6). The HW RNG is seeded from the MAC at
+        // construction, so reseed it to match.
+        let e = &mut self.periph.efuse;
+        e.write(0x44, u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]));
+        let hi = e.read(0x48) & 0xffff_0000;
+        e.write(0x48, hi | (mac[0] as u32) << 8 | mac[1] as u32);
+        self.periph.rng = crate::periph::Rng::with_seed(crate::periph::mac_rng_seed(mac));
+    }
     fn cycles(&self) -> u64 { self.cycles }
     fn next_deadline(&self) -> Option<u64> {
         let timer = match self.periph.cycles_until_timer() { u32::MAX => None, cycles => Some(cycles.max(1) as u64) };

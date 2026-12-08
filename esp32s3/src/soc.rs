@@ -121,6 +121,14 @@ impl esp_soc::SocBus for SocBus {
         self.flush_ticks();
         self.periph.wifi.link.receive_relay_frame(frame)
     }
+    fn set_mac(&mut self, mac: [u8; 6]) {
+        // BLK1 words 0x44/0x48 hold the factory MAC (esp_periph::Efuse::new layout); keep the
+        // rest of word 0x48 (the wafer bits the constructor set).
+        let e = &mut self.periph.efuse;
+        e.write(0x44, u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]));
+        let hi = e.read(0x48) & 0xffff_0000;
+        e.write(0x48, hi | (mac[0] as u32) << 8 | mac[1] as u32);
+    }
     fn cycles(&self) -> u64 { self.cycles }
     fn next_deadline(&self) -> Option<u64> { Some(SocBus::next_deadline(self)) }
     fn irq_dirty(&mut self) -> &mut bool { &mut self.irq_dirty }
