@@ -102,6 +102,14 @@ struct WebState { last_push_cycles: u64, /// EX170: `CPU_HZ / display_push_hz()`
 /// the trace it drew is gone, even after the machine was replaced.
 static TRACE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// One ELF handed to `add_symbols`, kept so the symbols serving a boot can follow the app image
+/// in flash (see `reselect_symbols`). Segment/section payloads are dropped at load — the machine
+/// only serves its symbols — leaving the descriptor extracted from them.
+struct SymbolElf {
+    elf: elf::Elf,
+    desc: Option<crate::partition::AppDesc>,
+}
+
 pub struct Machine<S: Soc> {
     pub mac: [u8; 6],
     pub reboots: u64,
@@ -121,6 +129,15 @@ pub struct Machine<S: Soc> {
     pub quantum: u64,
     pub bus: S::Bus,
     pub symbols: BTreeMap<u32, String>,
+    /// Every ELF from `add_symbols`, in load order; `applied_symbol_elf` selects the one whose
+    /// symbols are in `symbols` (a descriptor-less ELF's symbols are merged in and stay).
+    symbol_elves: Vec<SymbolElf>,
+    applied_symbol_elf: Option<usize>,
+    /// The last running-vs-available mismatch already logged, so a boot logs it once.
+    symbol_mismatch_logged: Option<String>,
+    /// Flash offset of the app last booted synthetically (`boot_app`/`boot_app_auto`), so a
+    /// reboot can re-match symbols to it when no partition table says which app runs.
+    booted_app_offset: Option<usize>,
     pub dbg: Debug,
     /// analyses watching the run (`add_observer`); `probes` is the union of what they want
     pub observers: Vec<Box<dyn Observer<S>>>,
@@ -198,7 +215,7 @@ impl<S: Soc> Machine<S> {
             web_restart: false, web_ble_att: false, button_reset: false, mac, reboots: 0, stubs: HashMap::new(), stub_bloom: 0, probe_bloom: 0, stub_hits: 0, fn_probes: HashMap::new(),
             cores: (0..S::CORES).map(|i| S::new_core_with_bus(i, &bus)).collect(), core_held: (0..S::CORES).map(|i| i > 0).collect(), quantum: QUANTUM, run_steps: 0, vq_stats: [0; 4], vq_skip: 0, vq_penalty: 0, vq_max: std::env::var("ESP32SIM_VQ").ok().and_then(|v| v.parse().ok()).unwrap_or(VQ_DEFAULT),
             bb_max: std::env::var("ESP32SIM_BB").ok().and_then(|v| v.parse().ok()).unwrap_or(BB_DEFAULT).min(4096), bb_stats: [0; 8],
-            bus, symbols: BTreeMap::new(),
+            bus, symbols: BTreeMap::new(), symbol_elves: Vec::new(), applied_symbol_elf: None, symbol_mismatch_logged: None, booted_app_offset: None,
             dbg: Debug { stop_on_unimplemented: true, stop_after_exceptions: u64::MAX },
             observers: Vec::new(), probes: Wants::NONE, prev_irq: vec![0; S::CORES],
             exceptions: 0, interrupts: 0, irq_hist: vec![[0; 32]; S::CORES],
@@ -368,9 +385,104 @@ impl<S: Soc> Machine<S> {
         Ok(())
     }
 
+    /// Add an ELF's symbols. Every added ELF is kept; the one serving `symbols` is the one whose
+    /// `esp_app_desc` (project + version) matches the app about to run — re-chosen on every boot
+    /// path by [`Machine::reselect_symbols`]. Until a boot says otherwise the first app ELF is
+    /// applied (the previous behaviour for a single ELF, descriptor or not), and an ELF without a
+    /// descriptor (e.g. a ROM image passed as symbols) merges in permanently as before.
     pub fn add_symbols(&mut self, elf_bytes: &[u8]) -> Result<(), String> {
-        self.symbols.extend(elf::parse(elf_bytes)?.symbols);
+        let mut parsed = elf::parse(elf_bytes)?;
+        let desc = parsed.app_desc();
+        let has_desc = desc.is_some();
+        parsed.segments.clear();
+        parsed.sections.clear();
+        parsed.by_name.clear();
+        parsed.symbol_sizes.clear();
+        self.symbol_elves.push(SymbolElf { elf: parsed, desc });
+        if has_desc {
+            let target = self.running_app_desc();
+            self.reselect_symbols(target.as_ref());
+        } else {
+            let symbols = self.symbol_elves.last().unwrap().elf.symbols.clone();
+            self.symbols.extend(symbols);
+        }
         Ok(())
+    }
+
+    /// The descriptor of the app flash says runs next: the first boot candidate with a readable
+    /// descriptor (the bootloader's backwards/forwards fallback over slots that fail to load,
+    /// approximated by skipping erased slots), else the last synthetically booted app.
+    fn running_app_desc(&self) -> Option<crate::partition::AppDesc> {
+        if let Some(candidates) = self.flash_boot_candidates() {
+            for part in &candidates {
+                if let Some(desc) = self.app_desc_at(part.offset as usize) { return Some(desc); }
+            }
+        }
+        self.booted_app_offset.and_then(|off| self.app_desc_at(off))
+    }
+
+    fn app_desc_at(&self, app_off: usize) -> Option<crate::partition::AppDesc> {
+        let image = self.read_flash(app_off, crate::partition::APP_DESC_OFFSET_IN_IMAGE + crate::partition::APP_DESC_SIZE)?;
+        crate::partition::app_desc_from_image(image)
+    }
+
+    /// Swap the applied app ELF for the one matching `target` (the descriptor of the app about
+    /// to run): remove the previous ELF's symbols, extend with the new one's. Manual insertions
+    /// into `symbols` and merged (descriptor-less/ROM) symbols are left alone. No match keeps
+    /// the first app ELF applied and logs the mismatch once, naming the running app and the
+    /// available ELF descriptors.
+    fn reselect_symbols(&mut self, target: Option<&crate::partition::AppDesc>) {
+        let available: Vec<Option<crate::partition::AppDesc>> = self.symbol_elves.iter().map(|e| e.desc.clone()).collect();
+        let descs: Vec<usize> = available.iter().enumerate().filter(|(_, d)| d.is_some()).map(|(i, _)| i).collect();
+        let Some(&first) = descs.first() else { return };
+        let chosen = match target.filter(|t| !t.project_name.is_empty()) {
+            Some(target) => match crate::partition::select_elf_index(target, &available) {
+                Some(index) => {
+                    self.symbol_mismatch_logged = None;
+                    index
+                }
+                None => {
+                    let key = format!("{} {}|{}", target.project_name, target.version,
+                        descs.iter().map(|&i| { let d = available[i].as_ref().unwrap(); format!("{} {}", d.project_name, d.version) }).collect::<Vec<_>>().join(", "));
+                    if self.symbol_mismatch_logged.as_deref() != Some(&key) {
+                        eprintln!("[emu] symbols: no loaded ELF matches the running app ({} {}); available: {}; keeping the first", target.project_name, target.version, key.split('|').nth(1).unwrap_or_default());
+                        self.symbol_mismatch_logged = Some(key);
+                    }
+                    first
+                }
+            },
+            // Nothing readable in flash: keep the current choice (first ELF before any boot).
+            None => self.applied_symbol_elf.filter(|i| descs.contains(i)).unwrap_or(first),
+        };
+        if self.applied_symbol_elf == Some(chosen) { return; }
+        if let Some(old) = self.applied_symbol_elf {
+            let old_symbols = self.symbol_elves[old].elf.symbols.clone();
+            for (addr, name) in &old_symbols {
+                if self.symbols.get(addr) == Some(name) { self.symbols.remove(addr); }
+            }
+        }
+        let new_symbols = self.symbol_elves[chosen].elf.symbols.clone();
+        self.symbols.extend(new_symbols);
+        self.applied_symbol_elf = Some(chosen);
+    }
+
+    /// Boot candidates from the partition table in flash, in bootloader order
+    /// (`crate::partition::PartitionTable::boot_candidates_from_flash`); `None` when flash holds
+    /// no valid partition table at [`crate::partition::PARTITION_TABLE_OFFSET`].
+    pub fn flash_boot_candidates(&self) -> Option<Vec<crate::partition::Partition>> {
+        let table_bytes = self.read_flash(crate::partition::PARTITION_TABLE_OFFSET, crate::partition::PARTITION_TABLE_MAX_LEN)?;
+        let table = crate::partition::PartitionTable::parse(table_bytes).ok()?;
+        let otadata = table.ota_data().filter(|p| (p.size as usize) >= 2 * crate::partition::OTADATA_SECTOR_SIZE).and_then(|p| {
+            let off = p.offset as usize;
+            self.read_flash(off, crate::partition::OTADATA_SECTOR_SIZE + crate::partition::OtaSelectEntry::SIZE)
+                .and_then(crate::partition::parse_otadata)
+        });
+        Some(table.boot_candidates(otadata.as_ref()))
+    }
+
+    /// The partition the bootloader would boot first from the flash as loaded, if any.
+    pub fn selected_boot_partition(&self) -> Option<crate::partition::Partition> {
+        self.flash_boot_candidates().and_then(|mut c| if c.is_empty() { None } else { Some(c.remove(0)) })
     }
 
     pub fn write_flash(&mut self, offset: usize, data: &[u8]) -> Result<(), String> { self.bus.write_flash(offset, data) }
@@ -389,12 +501,52 @@ impl<S: Soc> Machine<S> {
         if self.cost.is_some() { return Err("synthetic app boot is unsupported with a cost model; boot from the reset vector".into()); }
         self.model_attach_error = Some("cost model attachment after synthetic app boot is unsupported without a configuration snapshot");
         let entry = self.bus.boot_app(app_off)?;
+        self.booted_app_offset = Some(app_off);
+        let target = self.app_desc_at(app_off);
+        self.reselect_symbols(target.as_ref());
         S::boot_core(&mut self.cores[0], entry);
         Ok(entry)
     }
 
+    /// Boot the app the IDF bootloader would pick from the flash as loaded: resolve the
+    /// partition table at `0x8000` and otadata, then try the candidates in bootloader order
+    /// (`crate::partition::PartitionTable::boot_candidates`), skipping slots that fall outside
+    /// flash or do not start with an ESP image (`0xE9`, as an erased slot does not) and slots
+    /// whose image fails to load — the counterpart of `try_load_partition` failing in
+    /// `bootloader_utility_load_boot_image`. Errors when flash holds no valid partition table
+    /// or no candidate boots; callers that booted a fixed `0x10000` before can fall back to it.
+    pub fn boot_app_auto(&mut self) -> Result<u32, String> {
+        if self.cost.is_some() { return Err("synthetic app boot is unsupported with a cost model; boot from the reset vector".into()); }
+        let candidates = self.flash_boot_candidates().ok_or_else(|| {
+            format!("no valid partition table in flash at {:#x}", crate::partition::PARTITION_TABLE_OFFSET)
+        })?;
+        if candidates.is_empty() { return Err("partition table in flash has no bootable app partition".into()); }
+        let flash_len = self.flash_len();
+        let mut last_err: Option<String> = None;
+        let mut tried = false;
+        for part in &candidates {
+            let off = part.offset as usize;
+            let fits = part.size != 0 && off.checked_add(part.size as usize).is_some_and(|end| end <= flash_len);
+            if !fits || self.read_flash(off, 1) != Some(&[0xe9]) { continue; }
+            tried = true;
+            match self.boot_app(off) {
+                Ok(entry) => return Ok(entry),
+                Err(error) => last_err = Some(format!("{} at {:#x}: {error}", part.label, off)),
+            }
+        }
+        Err(match (tried, last_err) {
+            (true, Some(error)) => format!("no bootable app partition in flash ({error})"),
+            _ => "no bootable app partition in flash (slots erased or outside flash)".into(),
+        })
+    }
+
     /// Cold boot from the mask ROM reset vector (needs ROM + flash image with bootloader).
-    pub fn boot_rom(&mut self) { S::reset_core(&mut self.cores[0], 0); }
+    /// Symbols are re-matched to the app the bootloader will pick from flash first.
+    pub fn boot_rom(&mut self) {
+        let target = self.running_app_desc();
+        self.reselect_symbols(target.as_ref());
+        S::reset_core(&mut self.cores[0], 0);
+    }
 
     /// Chip reset (software / watchdog): cores back to the reset vector, digital peripherals
     /// re-initialised; SRAM, RTC memories, efuses and the RTC-domain registers survive, as on
@@ -420,6 +572,10 @@ impl<S: Soc> Machine<S> {
                 self.model_stop = Some(Stop::CostModelLifecycle { kind: facts.kind, reason });
             }
         }
+        // The app about to run is whoever the bootloader picks from the flash as it now stands
+        // (a host may have swapped images between boots); re-match the symbols to it.
+        let target = self.running_app_desc();
+        self.reselect_symbols(target.as_ref());
         cause
     }
 

@@ -48,7 +48,22 @@ impl<S: Soc> MachineApi for Machine<S> {
         // A ROM boot can come back up through the ROM, so the page's `reset` message is honoured (run_slice reboots on
         // the reset; the flash and the strap survive). An app-mode run has no ROM to take a reset through.
         self.web_restart = !app_direct;
-        if app_direct { self.boot_app(0x10000).map(|_| ()) } else { self.boot_rom(); Ok(()) }
+        if app_direct {
+            // Boot the slot the IDF bootloader would pick from the loaded flash (otadata →
+            // factory → OTA slots → test); with no partition table in flash this falls back
+            // to the historical fixed app offset, 0x10000.
+            if let Some(part) = self.selected_boot_partition() {
+                let label = if part.label.is_empty() { "?" } else { &part.label };
+                log(&format!("[emu] boot: partition table selects '{label}' at {:#x} ({} bytes)", part.offset, part.size));
+            }
+            match self.boot_app_auto() {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    log(&format!("[emu] boot_app_auto: {error}; falling back to the app at 0x10000"));
+                    self.boot_app(0x10000).map(|_| ())
+                }
+            }
+        } else { self.boot_rom(); Ok(()) }
     }
     fn board_name(&self) -> String { self.bus.board_ref().name().to_string() }
     fn chip(&self) -> &'static str { S::NAME }

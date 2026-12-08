@@ -22,6 +22,7 @@ pub mod net;
 pub mod netcap;
 pub mod observe;
 pub mod observers;
+pub mod partition;
 pub mod picture;
 pub mod pins;
 pub mod png;
