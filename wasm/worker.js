@@ -165,6 +165,18 @@ onmessage = async (ev) => {
       if (emu !== 0) wasm.esp32sim_set_jit(emu, m.jit === false ? 0 : 1);
       setupError = null;
       experiments = m.experiments === undefined ? [] : m.experiments;
+      // Optional factory MAC and console source choice, both before load/boot: `mac` is
+      // "aa:bb:cc:dd:ee:ff" (esp32sim_set_mac), `console` is both|uart0|usb
+      // (esp32sim_set_console; default both, every tagged source as before).
+      if (emu !== 0 && m.mac !== undefined && wasm.esp32sim_set_mac) {
+        const hex = String(m.mac).replace(/[:-]/g, '');
+        if (/^[0-9a-fA-F]{12}$/.test(hex)) { const b = Uint8Array.from({ length: 6 }, (_, i) => parseInt(hex.substr(i * 2, 2), 16)); withBytes(b, (p, n) => wasm.esp32sim_set_mac(emu, p, n)); }
+        else setupError ||= 'invalid mac: ' + m.mac;
+      }
+      if (emu !== 0 && m.console !== undefined && wasm.esp32sim_set_console) {
+        const mode = { both: 0, uart0: 1, usb: 2 }[m.console];
+        if (mode === undefined || wasm.esp32sim_set_console(emu, mode) !== 0) setupError ||= 'invalid console: ' + m.console;
+      }
       smoothDisplay = m.smoothDisplay === true;
       imuMotion = m.imuMotion | 0;
       bleVirtual = bleLink = false;
@@ -206,6 +218,15 @@ onmessage = async (ev) => {
       if (!emu || !wasm.esp32sim_wifi_sta) postMessage({ log: '[worker] wifi-sta: no emulator with a virtual station' });
       else ok = withBytes(enc.encode(String(m.spec ?? '')), (p, n) => wasm.esp32sim_wifi_sta(emu, p, n)) === 0;
       postMessage({ wifiStaDone: m.id, ok });
+    }
+    // Console source shown on the page (both|uart0|usb), esp32sim_set_console; answered
+    // { consoleDone: id, ok } in the ble style. Default (never called) is both, as before.
+    else if (m.op === 'console') {
+      const mode = { both: 0, uart0: 1, usb: 2 }[m.mode];
+      let ok = false;
+      if (!emu || !wasm.esp32sim_set_console || mode === undefined) postMessage({ log: '[worker] console: no emulator or bad mode' });
+      else ok = wasm.esp32sim_set_console(emu, mode) === 0;
+      postMessage({ consoleDone: m.id, ok });
     }
     else if (m.op === 'start') {
       // Optional timing-model exports (`?timing=hw`), applied after the loads and before the first instruction.

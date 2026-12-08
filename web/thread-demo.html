@@ -87,15 +87,12 @@
   Frames are posted with their channel (<code>radio154Ch</code> &rarr; <code>ch</code>); the receiver&rsquo;s
   <code>radio154Done</code> reply tallies into the per-node <code>rc</code> counters (0 taken, 3 not
   taken/filtered, 4 wrong channel — 3 and 4 are normal on a shared medium).</p>
-  <p><strong>MAC addresses.</strong> The worker <code>create</code> operation takes board and memory
-  sizes only — there is no MAC field to set (the in-module net mode and the Node proof set one
-  directly on the WASM instance via <code>esp32sim_set_mac</code>; the worker protocol does not
-  expose it). Both nodes therefore run with the board&rsquo;s default MAC
-  (<code>dc1e.d5ff.fe6e.8cdc</code> in the boot log): frames do reach the peer&rsquo;s radio
-  (<code>rc0</code> in the counters), but Contiki&rsquo;s CSMA layer then discards them as
-  &ldquo;frame from ourselves&rdquo;, so this page demonstrates the radio transport and the pump,
-  not an application-level receive. Display frames from the LCD board are acknowledged and
-  discarded here — only the <code>usb</code> serial text is shown.</p>
+  <p><strong>MAC addresses.</strong> Each node is created with its own factory MAC via the
+  worker <code>create.mac</code> field (<code>02:00:00:00:00:01</code> / <code>:02</code>, applied
+  through <code>esp32sim_set_mac</code> before boot), so a peer&rsquo;s frames are heard as a
+  peer&rsquo;s, not discarded as &ldquo;frame from ourselves&rdquo;. The boards&rsquo; mirrored
+  UART0/USB console is de-duplicated with <code>create.console: 'usb'</code>; display frames
+  from the LCD board are acknowledged and discarded here.</p>
   <p><strong>Run locally.</strong> <code>tools/wasm-build.sh</code> then
   <code>python3 -m http.server -d web 8790</code> and open
   <code>http://127.0.0.1:8790/thread-demo.html</code>. If the module is missing the page says so and

@@ -1479,3 +1479,44 @@ S3/C3/C6; `check-evidence-privacy.mjs` passes.
 bytes, SHA-256 `6174114edebad343aad90ad1f354e367054cbe91773282deb3904c0b540d14b8`,
 123 exports; `wasm/openhw-bridge-exports.json` refreshed (16 required bridge
 exports incl. `esp32sim_bridge_i2c_regfile_set`, missing []).
+
+## 29. Wave 2: console choice, guest-AP reachability, Thread demo page (2026-12-08)
+
+Three agents off `e45c8afd`, integrated as merges `wasm/console-choice`
+(`39d84fe9`), `wasm/wifi-sta` (`78f64c4e`), `web/thread-demo` (`66e51eb9`),
+plus integrator worker wiring.
+
+**Console choice.** `esp32sim_set_console(emu, mode)` (0=both default, 1=uart0,
+2=usb) filters the tagged serial push at the Rust layer (`Console::web_mask`
+in `esp-soc/src/console.rs`, applied in `Machine::drain_console`, the late-join
+hello backlog, and P4+C6 `c6` lines). Never called = exactly today's behaviour;
+serial input, backlogs, `--exit-on` untouched. Worker: `create.console` field
+and `{op:'console'}` op in both `worker.js` copies.
+
+**Guest softAP reachability.** The only missing link was WASM wiring: new
+`MachineApi::attach_wifi_station` + `esp32sim_wifi_sta` (rc 0 ok / 1 unsupported /
+2 bad spec; spec parsed by the shared `StaConfig::parse`, null/oversized refused
+before reading) and worker op `{op:'wifi-sta'}`. The `StationLink` neighbour
+already carried relayed frames both ways once joined (pinned by an existing
+esp-soc test); no StationLink change was needed. Gateway contract (alone mode,
+no built-in AP): page enables ethernet relay, calls `wifi_sta`, then relays
+Ethernet frames; the gateway is the DHCP client (firmware AP serves DHCP —
+`VirtualSta` does no DHCP in relay mode) and retries DISCOVER until accepted
+(pre-join receives refuse with rc 1). AP+STA demux is deliberately not done.
+
+**Thread demo page.** `web/thread-demo.html`+`.js`: two C6s in separate Web
+Workers (Contiki images) pumping `radio154` frames. First merge shared one MAC
+(worker `create` could not set it) so peers were dropped as "frame from
+ourselves"; integrator added `create.mac` (`esp32sim_set_mac`, distinct per
+node) to both worker copies. Re-verified headlessly (Playwright/Chromium):
+distinct addresses `0200.00ff.fe00.0001/2`, bidirectional pump, app-level
+`rx len 4 count N from <peer>` on both consoles.
+
+**Checks:** both Clippy steps pass; full workspace suite 2434 passed / 0 failed;
+`bridge-proof.mjs` all-green S3/C3/C6 on the rebuilt module; `wasm-test.mjs`
+hello/c3/c6 pass; evidence-privacy passes.
+
+**Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 4,826,515 bytes, SHA-256
+`2614741cf08eeda0fd194dda864820d4a668b59b340c3783e5cde94d3d18c416`, 125 exports
+(+"esp32sim_set_console", "esp32sim_wifi_sta"); `openhw-bridge-exports.json`
+refreshed.

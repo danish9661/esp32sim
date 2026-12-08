@@ -38,8 +38,9 @@ function showError(msg) {
 const CONSOLE_CAP = 160_000;
 
 class NodeLink {
-  constructor(label, suffix) {
+  constructor(label, suffix, mac) {
     this.label = label;
+    this.mac = mac;
     this.consoleEl = $(`console-${suffix}`);
     this.statusEl = $(`status-${suffix}`);
     this.worker = new Worker(url('wasm/worker.js'), { type: 'module' });
@@ -118,7 +119,10 @@ class NodeLink {
     await this.init(wasmBuf);
     this.setPhase('creating emulator…');
     const created = await this.ask('created', {
-      op: 'create', board: BOARD, flash_mb: 4, psram_mb: 0, jit: true,
+      // Distinct factory MACs per node (create.mac -> esp32sim_set_mac) so each radio
+      // hears a peer, not itself; console 'usb' keeps the board's mirrored UART0/USB
+      // console from printing every line twice.
+      op: 'create', board: BOARD, flash_mb: 4, psram_mb: 0, jit: true, mac: this.mac, console: 'usb',
     });
     if (!created) throw new Error(`${this.label}: could not create emulator (board ${BOARD})`);
     for (const [kind, data] of files) {
@@ -210,7 +214,7 @@ class NodeLink {
   }
 }
 
-const nodes = [new NodeLink('A', 'a'), new NodeLink('B', 'b')];
+const nodes = [new NodeLink('A', 'a', '02:00:00:00:00:01'), new NodeLink('B', 'b', '02:00:00:00:00:02')];
 nodes[0].peer = nodes[1];
 nodes[1].peer = nodes[0];
 nodes.forEach((n) => n.render());
