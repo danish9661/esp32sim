@@ -1021,6 +1021,35 @@ mod tests {
     }
 
     #[test]
+    fn plain_external_mode_zero_never_answers_locally_even_across_reset() {
+        // Session mode 0 is the plain external controller (WASM ABI mode 1):
+        // the guest's H4 is published to the page, nothing is answered locally,
+        // and only page-pushed packets reach the guest. This is the mode a real
+        // external controller (Bumble) must see — unlike compat mode 1 above,
+        // where the built-in controller also answers commands.
+        let mut c = Session::default();
+        c.forward_hci_mode(0);
+        cmd(&mut c, 0x0c03, &[]);
+        assert_eq!(c.take_hci(), vec![vec![1, 3, 12, 0]], "guest H4 published to the page");
+        assert!(c.pop_packet().is_none(), "plain mode: no built-in command answer");
+        let event = vec![4, 14, 4, 1, 3, 12, 0];
+        c.push_hci(&event).unwrap();
+        assert_eq!(c.pop_packet(), Some(event), "page packet reaches the guest");
+        // A guest reset reinstalls forwarding in plain mode, not compat.
+        c.reset();
+        assert!(c.is_forwarding());
+        cmd(&mut c, 0x0c03, &[]);
+        assert_eq!(c.take_hci(), vec![vec![1, 3, 12, 0]]);
+        assert!(c.pop_packet().is_none(), "still plain after reset: no local answer");
+        // And compat mode 1 keeps its local answers across a reset.
+        c.forward_hci_mode(1);
+        c.reset();
+        cmd(&mut c, 0x0c03, &[]);
+        assert_eq!(c.take_hci(), vec![vec![1, 3, 12, 0]]);
+        assert_eq!(c.pop_packet(), Some(vec![4, 14, 4, 1, 3, 12, 0]), "compat still answers after reset");
+    }
+
+    #[test]
     fn a_long_acl_packet_from_the_host_is_fragmented_for_nimble_reassembly() {
         let mut c = Session::default();
         c.forward_hci();
