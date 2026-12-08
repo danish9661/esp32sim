@@ -38,6 +38,128 @@ pub struct Abi {
     /// takes more than BLE; `None` on a BLE-only chip, whose init takes BLE alone (IDF v5.3.6
     /// `components/bt/controller/esp32c3/bt.c:1823`, which the S3 builds too).
     pub config_mode: Option<u32>,
+    /// The chip's `esp_power_level_t` range and TX-power defaults (see `TxPower`).
+    pub tx_power: TxPowerParams,
+}
+
+/// Per-chip `esp_ble_tx_power_*` numbering: the valid `esp_power_level_t` range, the level an
+/// untouched power type reads back (the Kconfig default: P9 on the C3 family and C6, P3 on the
+/// classic ESP32), and the errors a bad level or type returns (ESP_FAIL/`ESP_ERR_NOT_SUPPORTED`
+/// in IDF v5.5.4's `esp32c3`/`esp32c6` bt.c, `ESP_ERR_INVALID_ARG` in its classic `esp32` bt.c).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TxPowerParams {
+    pub min_level: u8,
+    pub max_level: u8,
+    pub initial: u8,
+    /// IDF v5.5.4's C6 bt.c maps the enhanced INIT type onto the SCAN slot.
+    pub init_aliases_scan: bool,
+    pub bad_level_rc: u32,
+    pub bad_type_rc: u32,
+}
+
+/// The virtual controller's BLE TX-power table, as `ble_txpwr_set`/`get` keep it in the guest
+/// controller library (IDF v5.5.4 `components/bt/controller/esp32c3/bt.c:2224`, whose behaviour
+/// the C3 full-mode fixture in `examples/ble-tx-power` records): one slot each for DEFAULT, ADV,
+/// SCAN and INIT (the ADV/INIT handles do not select slots in practice: a handle the guest never
+/// set reads the shared slot), per-connection slots, and an unset non-connection type reads the
+/// DEFAULT slot, which itself reads `initial` until set. `ready` is the controller having been
+/// initialized: before that a get returns `ESP_PWR_LVL_INVALID` (255) and a set `ESP_FAIL` here
+/// (the guest library load-faults on a pre-init set instead; the emulator does not reproduce a
+/// crash). A connection slot can be set or read only while a link is up; an unset one then reads
+/// the DEFAULT fallback, as a connection's power starts from the default on the real controller
+/// (inferred: no fixture connects).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TxPower {
+    params: TxPowerParams,
+    slots: [Option<u8>; 4],
+    conn: HashMap<u16, u8>,
+}
+
+impl TxPower {
+    /// `ESP_FAIL` as the `esp_err_t` it bit-patterns to.
+    pub const FAIL: u32 = u32::MAX;
+    /// `ESP_ERR_NOT_SUPPORTED` (IDF v5.5.4 `components/esp_common/include/esp_err.h:30`).
+    pub const NOT_SUPPORTED: u32 = 0x106;
+    /// `ESP_PWR_LVL_INVALID`.
+    pub const INVALID: u32 = 255;
+    const DEFAULT: u32 = 0;
+    const ADV: u32 = 1;
+    const SCAN: u32 = 2;
+    const INIT: u32 = 3;
+    const CONN: u32 = 4;
+    pub fn new(params: TxPowerParams) -> Self {
+        Self { params, slots: [None; 4], conn: HashMap::new() }
+    }
+    pub fn reset(&mut self) {
+        self.slots = [None; 4];
+        self.conn.clear();
+    }
+    fn slot(&self, enh_type: u32) -> usize {
+        if enh_type == Self::INIT && self.params.init_aliases_scan { Self::SCAN as usize } else { enh_type as usize }
+    }
+    fn fallback(&self) -> u32 {
+        self.slots[Self::DEFAULT as usize].map_or(u32::from(self.params.initial), u32::from)
+    }
+    /// `esp_ble_tx_power_get_enhanced` (and the enhanced half of the legacy get).
+    pub fn get_enhanced(&self, enh_type: u32, handle: u16, ready: bool, connected: bool) -> u32 {
+        if enh_type > Self::CONN || !ready {
+            return Self::INVALID;
+        }
+        if enh_type == Self::CONN {
+            if !connected {
+                return Self::INVALID;
+            }
+            return self.conn.get(&handle).copied().map_or_else(|| self.fallback(), u32::from);
+        }
+        self.slots[self.slot(enh_type)].map_or_else(|| self.fallback(), u32::from)
+    }
+    /// `esp_ble_tx_power_set_enhanced` (and the enhanced half of the legacy set).
+    pub fn set_enhanced(&mut self, enh_type: u32, handle: u16, level: u32, ready: bool, connected: bool) -> u32 {
+        if enh_type > Self::CONN {
+            return self.params.bad_type_rc;
+        }
+        if !ready || level < u32::from(self.params.min_level) || level > u32::from(self.params.max_level) {
+            return if ready { self.params.bad_level_rc } else { Self::FAIL };
+        }
+        if enh_type == Self::CONN {
+            if !connected {
+                return Self::FAIL;
+            }
+            self.conn.insert(handle, level as u8);
+        } else {
+            self.slots[self.slot(enh_type)] = Some(level as u8);
+        }
+        0
+    }
+    /// Legacy type to (enhanced type, handle): CONN_HDL0-8 carry their index, ADV/SCAN/DEFAULT
+    /// their slot (IDF v5.5.4 `esp32c3/bt.c:2194` `enh_power_type_get`, `esp32c6/bt.c:1535`).
+    fn legacy(ty: u32) -> Option<(u32, u16)> {
+        match ty {
+            0..=8 => Some((Self::CONN, ty as u16)),
+            9 => Some((Self::ADV, 0)),
+            10 => Some((Self::SCAN, 0)),
+            11 => Some((Self::DEFAULT, 0)),
+            _ => None,
+        }
+    }
+    pub fn get_legacy(&self, ty: u32, ready: bool, connected: bool) -> u32 {
+        match Self::legacy(ty) {
+            Some((enh, handle)) => self.get_enhanced(enh, handle, ready, connected),
+            None => Self::INVALID,
+        }
+    }
+    pub fn set_legacy(&mut self, ty: u32, level: u32, ready: bool, connected: bool) -> u32 {
+        match Self::legacy(ty) {
+            Some((enh, handle)) => self.set_enhanced(enh, handle, level, ready, connected),
+            None => self.params.bad_type_rc,
+        }
+    }
+}
+
+impl Default for TxPower {
+    fn default() -> Self {
+        Self::new(TxPowerParams { min_level: 0, max_level: 15, initial: 11, init_aliases_scan: false, bad_level_rc: Self::FAIL, bad_type_rc: Self::NOT_SUPPORTED })
+    }
 }
 
 pub trait VhciBus: crate::SocBus {
@@ -67,6 +189,8 @@ enum Hook {
     Send,
     PowerGet,
     PowerSet,
+    PowerGetEnhanced,
+    PowerSetEnhanced,
 }
 
 #[derive(Default)]
@@ -85,6 +209,7 @@ pub struct Ble {
     pub callbacks: [u32; 2],
     pub send_ready: bool,
     yield_to_host: bool,
+    pub tx_power: TxPower,
     pub task_created: bool,
     pub original_flash: Option<(usize, Vec<u8>)>,
     /// `[ble]` lines: stderr, or kept for the browser build (`BleLog::keep`)
@@ -134,7 +259,10 @@ impl Ble {
             ("esp_bt_mem_release", Hook::Release),
             ("esp_ble_tx_power_get", Hook::PowerGet),
             ("esp_ble_tx_power_set", Hook::PowerSet),
+            ("esp_ble_tx_power_get_enhanced", Hook::PowerGetEnhanced),
+            ("esp_ble_tx_power_set_enhanced", Hook::PowerSetEnhanced),
         ] { if let Some(&address) = symbols.get(name) { next.kinds.insert(address, kind); } }
+        next.tx_power = TxPower::new(abi.tx_power);
         next.kinds.insert(init + POLL, Hook::Poll);
         next.kinds.insert(init + CREATED, Hook::Created);
         next.hooks = next.kinds.keys().copied().collect();
@@ -147,6 +275,7 @@ impl Ble {
     pub fn reset(&mut self, cycles: u64, hz: u64) {
         self.session.reset();
         self.log(cycles, hz);
+        self.tx_power.reset();
         self.status = 0;
         self.callbacks = [0; 2];
         self.send_ready = false;
@@ -288,6 +417,7 @@ pub fn intercept<C: Core, B: VhciBus>(cpu: &mut C, bus: &mut B, redirect: impl F
                 bus.ble().callbacks = [0; 2];
                 bus.ble().send_ready = false;
                 bus.ble().yield_to_host = false;
+                bus.ble().tx_power.reset();
                 // keep one task per boot; delete it when memory release is modeled.
                 bus.ble().session.reset();
                 bus.ble().log(cycles, abi.hz);
@@ -352,9 +482,93 @@ pub fn intercept<C: Core, B: VhciBus>(cpu: &mut C, bus: &mut B, redirect: impl F
                 }
             }
         }
-        Hook::PowerGet => result = 5,
-        Hook::PowerSet => {}
+        Hook::PowerGet | Hook::PowerSet | Hook::PowerGetEnhanced | Hook::PowerSetEnhanced => {
+            let ready = bus.ble().status != 0;
+            let connected = bus.ble().session.is_connected();
+            let (arg1, arg2) = (cpu.arg(bus, 1), cpu.arg(bus, 2));
+            result = match hook {
+                Hook::PowerGet => bus.ble().tx_power.get_legacy(arg, ready, connected),
+                Hook::PowerSet => bus.ble().tx_power.set_legacy(arg, arg1, ready, connected),
+                Hook::PowerGetEnhanced => bus.ble().tx_power.get_enhanced(arg, arg1 as u16, ready, connected),
+                _ => bus.ble().tx_power.set_enhanced(arg, arg1 as u16, arg2, ready, connected),
+            };
+        }
     }
     cpu.return_from_stub(bus, result);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The `examples/ble-tx-power` sequence as the C3 full-mode controller answered it.
+    #[test]
+    fn tx_power_matches_the_c3_fixture_readbacks() {
+        let mut tx = TxPower::default();
+        // pre-init: gets are invalid, sets fail instead of faulting
+        assert_eq!(tx.get_legacy(11, false, false), TxPower::INVALID);
+        assert_eq!(tx.set_legacy(9, 12, false, false), TxPower::FAIL);
+        let (ready, conn) = (true, false);
+        assert_eq!(tx.get_legacy(11, ready, conn), 11);
+        assert_eq!(tx.get_legacy(9, ready, conn), 11);
+        assert_eq!(tx.get_legacy(10, ready, conn), 11);
+        assert_eq!(tx.get_legacy(0, ready, conn), TxPower::INVALID);
+        assert_eq!(tx.set_legacy(9, 11, ready, conn), 0);
+        assert_eq!(tx.get_legacy(9, ready, conn), 11);
+        assert_eq!(tx.set_legacy(11, 8, ready, conn), 0);
+        assert_eq!(tx.get_legacy(11, ready, conn), 8);
+        assert_eq!(tx.get_legacy(10, ready, conn), 8, "unset SCAN falls back to DEFAULT");
+        assert_eq!(tx.get_legacy(0, ready, conn), TxPower::INVALID, "CONN never falls back");
+        assert_eq!(tx.set_legacy(10, 10, ready, conn), 0);
+        assert_eq!(tx.get_legacy(10, ready, conn), 10);
+        assert_eq!(tx.set_legacy(0, 12, ready, conn), TxPower::FAIL);
+        assert_eq!(tx.set_legacy(99, 11, ready, conn), TxPower::NOT_SUPPORTED);
+        assert_eq!(tx.get_legacy(99, ready, conn), TxPower::INVALID);
+        assert_eq!(tx.set_legacy(9, 16, ready, conn), TxPower::FAIL);
+        assert_eq!(tx.get_legacy(9, ready, conn), 11, "a refused set keeps the old level");
+        assert_eq!(tx.set_enhanced(1, 0, 12, ready, conn), 0);
+        assert_eq!(tx.get_enhanced(1, 0, ready, conn), 12);
+        assert_eq!(tx.get_enhanced(1, 1, ready, conn), 12, "ADV handles share the slot");
+        assert_eq!(tx.get_legacy(9, ready, conn), 12);
+        assert_eq!(tx.set_enhanced(0, 0, 7, ready, conn), 0);
+        assert_eq!(tx.get_enhanced(0, 0, ready, conn), 7);
+        assert_eq!(tx.get_legacy(11, ready, conn), 7);
+        assert_eq!(tx.set_enhanced(2, 0, 11, ready, conn), 0);
+        assert_eq!(tx.get_enhanced(2, 0, ready, conn), 11);
+        assert_eq!(tx.get_legacy(10, ready, conn), 11);
+        assert_eq!(tx.get_enhanced(3, 0, ready, conn), 7, "unset INIT falls back to DEFAULT");
+        assert_eq!(tx.set_enhanced(3, 0, 6, ready, conn), 0);
+        assert_eq!(tx.get_enhanced(3, 0, ready, conn), 6);
+        assert_eq!(tx.get_enhanced(2, 0, ready, conn), 11);
+        assert_eq!(tx.set_enhanced(4, 0, 10, ready, conn), TxPower::FAIL);
+        assert_eq!(tx.get_enhanced(4, 0, ready, conn), TxPower::INVALID);
+        assert_eq!(tx.set_enhanced(99, 0, 11, ready, conn), TxPower::NOT_SUPPORTED);
+        assert_eq!(tx.get_enhanced(99, 0, ready, conn), TxPower::INVALID);
+        assert_eq!(tx.set_enhanced(1, 0, 16, ready, conn), TxPower::FAIL);
+        assert_eq!(tx.get_enhanced(1, 0, ready, conn), 12);
+        // an established link takes and reports its connection power, per handle
+        assert_eq!(tx.set_enhanced(4, 1, 10, ready, true), 0);
+        assert_eq!(tx.get_enhanced(4, 1, ready, true), 10);
+        assert_eq!(tx.get_enhanced(4, 2, ready, true), 7, "unset CONN reads DEFAULT");
+        tx.reset();
+        assert_eq!(tx.get_legacy(11, ready, conn), 11, "reset restores the seeded default");
+        assert_eq!(tx.get_enhanced(4, 1, ready, true), 11);
+    }
+
+    #[test]
+    fn tx_power_params_cover_c6_alias_and_level_floor_and_classic_errors() {
+        let mut c6 = TxPower::new(TxPowerParams { min_level: 3, max_level: 15, initial: 11, init_aliases_scan: true, bad_level_rc: TxPower::FAIL, bad_type_rc: TxPower::NOT_SUPPORTED });
+        assert_eq!(c6.set_enhanced(3, 0, 6, true, false), 0, "C6 INIT");
+        assert_eq!(c6.get_enhanced(2, 0, true, false), 6, "aliases onto SCAN");
+        assert_eq!(c6.set_legacy(10, 3, true, false), 0);
+        assert_eq!(c6.get_enhanced(3, 0, true, false), 3);
+        assert_eq!(c6.set_legacy(9, 2, true, false), TxPower::FAIL, "below the C6 N15 floor");
+        let mut classic = TxPower::new(TxPowerParams { min_level: 0, max_level: 7, initial: 5, init_aliases_scan: false, bad_level_rc: 0x102, bad_type_rc: 0x102 });
+        assert_eq!(classic.get_legacy(11, true, false), 5);
+        assert_eq!(classic.set_legacy(9, 8, true, false), 0x102);
+        assert_eq!(classic.set_legacy(99, 5, true, false), 0x102);
+        assert_eq!(classic.set_legacy(9, 7, true, false), 0);
+        assert_eq!(classic.get_legacy(9, true, false), 7);
+    }
 }
