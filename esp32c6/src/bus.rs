@@ -25,6 +25,10 @@ pub const MMU_VALID: u32 = 1 << 9;
 pub const SPI_MMU_ITEM_CONTENT: u32 = 0x37c;
 pub const SPI_MMU_ITEM_INDEX: u32 = 0x380;
 pub const SPI_MMU_POWER_CTRL: u32 = 0x384;
+/// Frames `radio154_take` may wait for a host: at ~1 ms of air time each, far more than
+/// a host draining after every run slice can leave behind, and a bound on the queue a
+/// host that never drains can grow.
+const RADIO154_QUEUE: usize = 1024;
 
 /// Decoded-code versions (`Bus::page_versions`, EX265): one counter per 256-byte page of HP SRAM,
 /// then of LP SRAM, one for the mask ROM and one for everything the flash window shows. HP SRAM
@@ -89,6 +93,13 @@ pub struct SocBus {
     pub(crate) uart_busy: bool,
     /// GPIO edges for observers, while one wants them: (cycle, pin, level)
     pub gpio_events: Option<Vec<(u64, u8, bool)>>,
+    /// IEEE 802.15.4 frames the radio started sending (guest TX and hardware ACKs, PSDU
+    /// without FCS), queued at the cycle each starts for a host relay (`radio154_take`).
+    /// Always on and capped: a host that never drains loses frames past the cap, never
+    /// memory. `radio154_ack_seen` is the radio's `ack_tx_count` at the last ACK queued,
+    /// so an ACK (which starts inside the radio tick) is queued once, in `devices`.
+    radio154_tx: Vec<Vec<u8>>,
+    radio154_ack_seen: u64,
     pub debug: esp_soc::DebugFlags,
     board_edges: bool,
 }
@@ -119,7 +130,8 @@ impl SocBus {
             flash: vec![0xff; flash_size],
             mmu: [0; MMU_ENTRIES], mmu_index: 0, mmu_power_ctrl: 0,
             periph: Peripherals::new(mac), code_ver: vec![CODE_EPOCH.fetch_add(1 << 20, std::sync::atomic::Ordering::Relaxed); CODE_PAGES], board: Box::new(esp_soc::NoBoard), uart_pins: false,
-            cycles: 0, last_fault: None, irq_dirty: true, ena_latency: Default::default(), uart_busy: false, gpio_events: None, debug: Default::default(), board_edges: false,
+            cycles: 0, last_fault: None, irq_dirty: true, ena_latency: Default::default(), uart_busy: false, gpio_events: None,
+            radio154_tx: Vec::new(), radio154_ack_seen: 0, debug: Default::default(), board_edges: false,
         }
     }
 
@@ -323,6 +335,7 @@ impl SocBus {
             None => Vec::new(),
         };
         if psdu.is_empty() { eprintln!("[802.15.4] TX_START with an empty or unmapped frame at {:#010x}", addr); }
+        self.radio154_push(psdu.clone());
         self.periph.radio.tx_loaded(psdu);
     }
 
@@ -344,6 +357,25 @@ impl SocBus {
         self.irq_dirty = true;
         taken
     }
+
+    /// Queue one started 802.15.4 frame for `radio154_take`: at most `RADIO154_QUEUE`
+    /// wait (a host that never drains drops the excess, as the WiFi relay queues do).
+    fn radio154_push(&mut self, frame: Vec<u8>) {
+        if !frame.is_empty() && self.radio154_tx.len() < RADIO154_QUEUE { self.radio154_tx.push(frame); }
+    }
+
+    /// Inject one frame (MAC header + payload, no FCS) as if it started on the air now:
+    /// `receive` with `started_ago = Some(0)`, so SFD and RX_DONE land at their air
+    /// times after this cycle, as a transmission heard `now` would. Returns whether
+    /// the radio took it (listening and past the address filter, or the awaited ACK).
+    pub fn radio154_receive(&mut self, frame: &[u8], rssi: i8, lqi: u8) -> bool {
+        self.radio_receive(frame, rssi, lqi, Some(0))
+    }
+
+    /// Drain the 802.15.4 frames the radio started sending since the last call, in
+    /// transmit order (guest TX and hardware ACKs alike, PSDU without FCS). The queue
+    /// is also filled when nobody calls this, up to `RADIO154_QUEUE` frames.
+    pub fn radio154_take(&mut self) -> Vec<Vec<u8>> { std::mem::take(&mut self.radio154_tx) }
 
     /// GP-SPI2's MOSI data phase through the GDMA out-channel bound to it (trigger 0): walk the
     /// descriptor chain, hand the bytes to the SPI model, and complete the channel.
@@ -704,6 +736,17 @@ impl SocBus {
         // optional devices. Preserve write/board/DMA invalidations and refresh only
         // when a source can have moved; time still advances on every round.
         self.irq_dirty |= esp_periph::Dispatch::tick(&mut self.periph, cycles as u64);
+        // A hardware ACK started in that tick (`ack_tx_count` moved, `tx_frame` is the ACK):
+        // queue it for the host relay, without touching `tx_started`, which
+        // `take_host_event` still owes a lock-step medium (`net`, `--cooja`).
+        let ack = self.periph.radio.ack_tx_count;
+        if ack > self.radio154_ack_seen {
+            self.radio154_ack_seen = ack;
+            let frame = self.periph.radio.tx_frame.clone();
+            self.radio154_push(frame);
+        } else if ack < self.radio154_ack_seen {
+            self.radio154_ack_seen = ack;   // a chip reset recreated the radio and its counters
+        }
         if self.uart_busy { self.pace_uart_input(cycles); }
         if !self.periph.gpio.input_changes.is_empty() { self.pcnt_edges(); }
         if self.board_edges { self.irq_dirty |= esp_soc::gpio::drain_board_inputs(&mut *self.board, &mut self.periph.gpio, &mut self.gpio_events, self.cycles); }
@@ -1305,5 +1348,40 @@ mod code_version_tests {
         let (builds, _, compiled, _) = cpu.code_cache_stats().unwrap();
         assert!(builds > 0, "blocks ran");
         if riscv_rv32::jit::AVAILABLE && std::env::var_os("RV32_JIT").is_none_or(|v| v != "0") { assert!(compiled > 0, "the JIT ran"); }
+    }
+}
+
+#[cfg(test)]
+mod radio154_tests {
+    use super::*;
+    use esp_periph::Device;
+
+    /// The host relay queue: a guest TX is queued at its TX_START fetch, and a hardware
+    /// ACK is queued when its turnaround expires in the tick, each once, oldest first.
+    #[test]
+    fn tx_and_ack_starts_are_queued_once_for_the_host() {
+        let mut bus = SocBus::new(1024, [0; 6]);
+        // A guest TX: SRAM holds [PSDU length incl. FCS][MAC frame], TX_START fetches it.
+        let mac = [0x41u8, 0xd8, 0x01, 0xaa, 0xbb];
+        bus.sram[0x100] = (mac.len() + 2) as u8;
+        bus.sram[0x101..0x101 + mac.len()].copy_from_slice(&mac);
+        bus.periph.radio.write(0xd0, SRAM_LOW + 0x100);
+        bus.periph.radio.write(0x00, crate::radio::CMD_TX_START);
+        bus.radio_tx_fetch();
+        assert_eq!(bus.radio154_take(), vec![mac.to_vec()]);
+        assert!(bus.radio154_take().is_empty(), "drained");
+
+        // A hardware ACK: promiscuous with auto-ACK, an AR frame reported complete,
+        // the ACK starts one turnaround (192 µs = 30720 cycles at 160 MHz) later.
+        let mut bus = SocBus::new(1024, [0; 6]);
+        bus.periph.radio.write(0x04, crate::radio::CONF_AUTO_ACK_TX | crate::radio::CONF_PROMISCUOUS);
+        bus.periph.radio.write(0xe0, SRAM_LOW + 0x200);
+        bus.periph.radio.write(0x00, crate::radio::CMD_RX_START);
+        let unicast_ar = [0x61u8, 0xd8, 0x2d, 0xcd, 0xab, 0x02, 0x00, 0x01, 0x01, 0x01, 0x00, 0x01, 0x74, 0x12, 0x00, 0xaa, 0xbb];
+        assert!(bus.radio_receive(&unicast_ar, -60, 200, None));
+        assert!(bus.radio154_take().is_empty(), "the ACK is not on the air yet");
+        bus.tick(30_720);
+        assert_eq!(bus.radio154_take(), vec![vec![0x02, 0x10, 0x2d]]);
+        assert!(bus.radio154_take().is_empty(), "queued once, not per tick");
     }
 }

@@ -306,6 +306,44 @@ batch remains readable until the next `ethernet_take` or emulator deletion.
 The [Arduino relay check](evidence/ethernet-c3-2026-10-02/relay.mjs) shows the ABI
 with a host DHCP responder.
 
+## 802.15.4 frames (ESP32-C6 Thread/Contiki)
+
+A bare ESP32-C6 (`esp32c6` and its boards; not the P4's co-processor) can exchange raw
+IEEE 802.15.4 frames with the page, for Thread or Contiki-NG firmware: the page acts as a
+virtual peer on the air, or pumps frames between two C6 emulators in one page. Frames are
+PSDUs — MAC header and payload, **without FCS** (3..=125 bytes; the hardware appends and
+checks the CRC) — the shape `Ieee802154::receive` takes and a TX leaves in `tx_frame`.
+
+| Export | Contract |
+| --- | --- |
+| `esp32sim_radio154_receive(e, ptr, len, rssi, lqi)` | Put one PSDU on the air. `rssi` is an `i32` in dBm (clamped to i8), `lqi` a `u32` (clamped to u8). Returns 0 offered and taken; 1 no 802.15.4 radio (not a bare C6); 2 bad arguments (null emulator/pointer, length outside 3..=125); 3 offered but the radio did not take it — not listening (or not waiting for its ACK), mid-frame, or address-filtered, the drops a real medium shows. |
+| `esp32sim_radio154_take(e)` | Drain the frames the guest's radio started sending since the last call, oldest first (guest TX and hardware ACKs alike); returns their count. |
+| `esp32sim_radio154_ptr(e, index)` | Pointer to a drained frame; null for a bad index or a null emulator. |
+| `esp32sim_radio154_len(e, index)` | Frame length; zero for a bad index. |
+
+An injected frame starts on the air at the cycle it is injected (`started_ago = Some(0)`,
+as `esp32c6::net` delivers at a transmission's first preamble byte): `RX_SFD_DONE` follows
+five byte-times later and `RX_DONE` after the whole PPDU (6 bytes of PHY overhead around
+the PSDU and its FCS, 32 µs per byte), so a hardware ACK is timed off the frame's true end.
+The TX queue is always on — filled at each transmission's start, including hardware ACKs —
+and holds at most 1024 frames; a host that never drains drops the excess. Drain after each
+run slice and copy the bytes before the next take, which replaces the whole batch (the
+batch stays readable until then or emulator deletion). Frames carry no channel: the page
+assumes both emulators (or the virtual peer) are configured for the same channel, as the
+in-module `esp32c6::net` medium does. The `net-*` network mode is unchanged and still
+pumps its motes inside the module.
+
+The worker mirrors the BLE ops: `{ op: 'radio154', id, data, rssi, lqi }` injects one
+frame (`rssi`/`lqi` optional, defaulting to -65 dBm / 255, the `esp32c6::net` values) and
+answers `{ radio154Done: id, ok, rc }` with the ABI's return code; 1 and 2 also post the
+reason as `{ log }`, while 3 is only in the answer (a sleeping peer is normal). Every
+frame the guest starts sending is posted after the run slice that started it as
+`{ radio154: <ArrayBuffer> }`. To pump two C6s, forward each worker's `radio154` buffer
+to the other worker as a `radio154` op (ACKs included — each side's hardware ACKs must
+reach the sender waiting for them); to be a virtual Thread node instead, synthesise the
+peer's frames in the page and inject them the same way. Deterministic hosts may skip the
+worker and call the ABI directly around `esp32sim_run`.
+
 ## NAT through the page
 
 The other way to give the guest the real network keeps `VirtualNet` and its NAT in the emulator

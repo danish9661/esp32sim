@@ -31,8 +31,25 @@ function drainBle() {
     postMessage({ ble: line });
   }
 }
+// The C6's 802.15.4 radio (docs/wasm.md): frames the guest starts sending (guest TX and
+// hardware ACKs, PSDU without FCS) are posted as { radio154 } after each run slice, and
+// { op: 'radio154', data, rssi, lqi } puts one PSDU on that air, answered by
+// { radio154Done: id, ok, rc }: rc 0 taken, 1 no such radio, 2 a bad frame, 3 offered
+// but the radio did not take it (not listening, filtered — normal on a real medium, so
+// not logged). Draining is always on, as the guest's TX queue in the module is.
+function drainRadio154() {
+  if (!emu || !wasm.esp32sim_radio154_take) return;
+  const n = wasm.esp32sim_radio154_take(emu);
+  for (let i = 0; i < n; i++) {
+    const p = wasm.esp32sim_radio154_ptr(emu, i), len = wasm.esp32sim_radio154_len(emu, i);
+    const buf = new ArrayBuffer(len);
+    new Uint8Array(buf).set(mem().subarray(p, p + len));
+    postMessage({ radio154: buf }, [buf]);
+  }
+}
 function drain() {
   if (bleVirtual) drainBle();
+  drainRadio154();
   const n = wasm.esp32sim_out_take(emu);
   for (let i = 0; i < n; i++) {
     const kind = wasm.esp32sim_out_kind(emu, i), p = wasm.esp32sim_out_ptr(emu, i), len = wasm.esp32sim_out_len(emu, i);
@@ -230,6 +247,18 @@ onmessage = async (ev) => {
         return;
       }
       withBytes(data, (p, n) => wasm.esp32sim_in_bin(emu, p, n));
+    }
+    else if (m.op === 'radio154') {
+      const rssi = m.rssi === undefined ? -65 : Math.max(-128, Math.min(127, m.rssi | 0));
+      const lqi = m.lqi === undefined ? 255 : Math.max(0, Math.min(255, m.lqi | 0));
+      let rc = 1;
+      if (!emu || !wasm.esp32sim_radio154_receive) postMessage({ log: '[worker] radio154: no emulator with an 802.15.4 radio' });
+      else {
+        rc = withBytes(new Uint8Array(m.data), (p, n) => wasm.esp32sim_radio154_receive(emu, p, n, rssi, lqi));
+        if (rc === 1) postMessage({ log: '[worker] radio154: this emulator has no 802.15.4 radio (ESP32-C6 only)' });
+        else if (rc === 2) postMessage({ log: '[worker] radio154: frame must be a 3..=125-byte PSDU without FCS' });
+      }
+      postMessage({ radio154Done: m.id, ok: rc === 0, rc });
     }
   } catch (err) { postMessage({ log: '[worker] ' + (err && err.stack || err) }); running = false; if (m.op === 'start' || m.op === 'net-start') postMessage({ started: false, error: err.message || String(err) }); else postMessage({ stopped: 1 }); }
 };
