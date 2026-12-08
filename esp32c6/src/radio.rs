@@ -67,16 +67,24 @@
 //! Modelled beyond the plain ACK: enhanced ACKs for AR version-2 frames (FCF version 2,
 //! sequence number echoed, frame-pending bit from the shadow pending table, IE-present bit
 //! mirroring the received frame with a header-termination IE appended), energy-based CCA against
-//! the synthetic scene, and the security registers the TX-security path programs
-//! (round-tripped, frames pass through unencrypted: RX decryption is the upper layer's
-//! software job, see the note at the register dispatch). When the guest generates its own
+//! the synthetic scene, and the TX security offload the driver programs: when `tx_security_en`
+//! is set at the DMA fetch, the frame is AES-CCM*-processed here exactly as the hardware
+//! does it on the way out (nonce from `SECURITY_ADDR0/1` + the auxiliary header's frame
+//! counter + security level, key from `SECURITY_KEY0..3`, payload at `security_offset`,
+//! MIC written over the footer's reserved bytes), the enable is cleared on TX done /
+//! ACK TX done / abort / stop as `ieee802154_sec_clear` does, and a frame the hardware
+//! would refuse raises `TX_ABORT` reason `TX_SECURITY_ERROR` (or, for a guest enhanced
+//! ACK, `RX_ABORT` reason `ENHACK_SECURITY_ERROR`) with the sub-reason in
+//! `TX_STATUS.tx_security_error`. RX decryption is *not* modelled, because neither the
+//! hardware nor the driver does it: there are no RX security registers, OpenThread's ESP32
+//! port advertises only `OT_RADIO_CAPS_TRANSMIT_SEC`, and OT core decrypts in software
+//! (`RxFrame::ProcessReceiveAesCcm`) — a received secured frame reaches the guest buffer
+//! byte-for-byte as it arrived on the air. When the guest generates its own
 //! enhanced ACK and writes `ENHACK_GENERATE_DONE_NOTIFY`, its frame replaces the synthesised
-//! one (above); the synthesised ACK is only the fallback, and what it does not reproduce
+//! one (above), secured or not; the synthesised ACK is only the fallback, and what it does not reproduce
 //! from a real OpenThread generator is the destination addressing and the CSL/link-metric
 //! header IEs. Received header IEs are not echoed in the synthesised ACK: IDF's generator
-//! callback builds fresh IEs rather than copying the request's, timestamp IE included. Not
-//! modelled: the crypto itself and secured enhanced ACKs (a guest-generated secured enhack
-//! passes through as programmed, unencrypted). The timing lines above are the plain ACK's;
+//! callback builds fresh IEs rather than copying the request's, timestamp IE included. The timing lines above are the plain ACK's;
 //! an enhanced ACK with header IEs is longer by the termination IE and takes that much
 //! longer on the air — a guest frame by its own length.
 //!
@@ -149,8 +157,13 @@ pub const CCA_MODE_CARRIER_AND_ED: u32 = 3;
 /// The TX-security register block (`soc/ieee802154_struct.h`, IDF 5.5.4): `SECURITY_CTRL`
 /// (0x128, `tx_security_en` bit 0 and `security_offset` bits 8-14), `SECURITY_ADDR0/1`
 /// (0x12c/0x130) and `SECURITY_KEY0..3` (0x134..0x140). The driver's setters are in
-/// `ieee802154_common_ll.h` (`ieee802154_ll_set_transmit_security` and friends); see the
-/// security note at the register dispatch for what is and is not done with them here.
+/// `ieee802154_common_ll.h` (`ieee802154_ll_set_transmit_security` and friends:
+/// `ieee802154_ll_set_security_addr` packs the 8 nonce-address bytes little-endian into
+/// the two address words, `ieee802154_ll_set_security_key` likewise the 16 key bytes);
+/// `ieee802154_transmit_security_config` (`esp_ieee802154_sec.c`, IDF 5.5.4) programs
+/// address, key, the payload offset from `ieee802154_frame_get_security_payload_offset`
+/// and then the enable, and `ieee802154_sec_clear` clears only the enable bit. See
+/// `apply_tx_security` for the transform those registers drive.
 pub const SECURITY_CTRL: u32 = 0x128;
 pub const SECURITY_ADDR0: u32 = 0x12c;
 pub const SECURITY_ADDR1: u32 = 0x130;
@@ -158,8 +171,30 @@ pub const SECURITY_KEY0: u32 = 0x134;
 pub const SECURITY_KEY1: u32 = 0x138;
 pub const SECURITY_KEY2: u32 = 0x13c;
 pub const SECURITY_KEY3: u32 = 0x140;
-/// `TX_SEC_SCHEDULE_STATE` (0x8c): read-only hardware schedule state, 0 here (no crypto).
+/// `TX_SEC_SCHEDULE_STATE` (0x8c): read-only hardware schedule state. Nothing in IDF
+/// 5.5.4's driver or OpenThread port reads it (no getter exists in
+/// `ieee802154_common_ll.h`), so it reads 0 here, as at reset.
 pub const TX_SEC_SCHEDULE_STATE: u32 = 0x8c;
+/// `DEBUG_TX_SECURITY_ERROR_CNT` (0x178): hardware counter of security aborts.
+pub const DEBUG_TX_SECURITY_ERROR_CNT: u32 = 0x178;
+
+/// `TX_ABORT` reason `TX_SECURITY_ERROR` (`ieee802154_ll_tx_abort_reason_t`,
+/// `hal/ieee802154_common_ll.h`, IDF 5.5.4): the driver enabled it at init and reports
+/// `ESP_IEEE802154_TX_ERR_SECURITY` for it (`isr_handle_tx_abort` in
+/// `esp_ieee802154_dev.c`).
+pub const TX_ABORT_BY_TX_SECURITY_ERROR: u32 = 19;
+/// `RX_ABORT` reason `ENHACK_SECURITY_ERROR` (same header): a secured enhanced ACK the
+/// hardware refused; the driver's TxAck-phase handler hands the received frame up and
+/// sends no ACK.
+pub const RX_ABORT_BY_ENHACK_SECURITY_ERROR: u32 = 19;
+
+/// `TX_STATUS.tx_security_error` (0x84 bits 16-19) sub-reasons
+/// (`ieee802154_ll_tx_security_failed_reason_t`, `hal/ieee802154_common_ll.h`, IDF 5.5.4).
+pub const TX_SEC_ERR_FRAME_CTRL_NOT_SET: u32 = 1;
+pub const TX_SEC_ERR_RESERVED_SEC_LEVEL: u32 = 2;
+pub const TX_SEC_ERR_HEADER_PARSE: u32 = 3;
+pub const TX_SEC_ERR_PAYLOAD_ERROR: u32 = 4;
+pub const TX_SEC_ERR_FRAME_COUNTER_SUPPRESSED: u32 = 5;
 
 /// Header Termination 2 IE on the air: element id 0x7f in bits 7-14 of the little-endian
 /// header-IE word (`IEEE802154_IE_TYPE_HT2` = 0x3f80, `esp_ieee802154_frame.h`, IDF 5.5),
@@ -328,6 +363,73 @@ pub fn parse_header(f: &[u8]) -> Option<MacHeader> {
     Some(h)
 }
 
+/// What the TX security engine needs from a frame: where its payload starts, the
+/// security level and MIC length from the auxiliary security header, and the frame
+/// counter for the nonce.
+struct TxSecInfo { level: u8, mic_len: usize, encrypt: bool, payload_offset: usize, counter: u32 }
+
+/// Parse a secured frame for the TX security engine, mirroring
+/// `ieee802154_frame_security_header_offset`, `ieee802154_frame_get_security_field_len`,
+/// `ieee802154_frame_get_mic_len` and `ieee802154_frame_get_ie_field_len` in
+/// `esp_ieee802154_frame.c` (IDF 5.5.4) — in PSDU coordinates, where their length-
+/// prefixed frame reads one byte later. `Err` is the `TX_SEC_ERR_*` sub-reason;
+/// `apply_tx_security` documents the check order.
+fn parse_tx_security(frame: &[u8]) -> Result<TxSecInfo, u32> {
+    if frame.len() < 2 || frame[0] & 0x08 == 0 { return Err(TX_SEC_ERR_FRAME_CTRL_NOT_SET); }
+    let fcf = u16::from_le_bytes([frame[0], frame[1]]);
+    let version = ((fcf >> 12) & 3) as u8;
+    let dsn_present = version != 2 || fcf & 0x100 == 0;
+    let (dst_mode, src_mode) = ((fcf >> 10) & 3, (fcf >> 14) & 3);
+    let pan_comp = fcf & 0x40 != 0;
+    let (dst_pan, src_pan) = if version == 2 {
+        let dst = if dst_mode != 0 {
+            !(src_mode == 0 && pan_comp || dst_mode == 3 && src_mode == 3 && pan_comp)
+        } else { src_mode == 0 && pan_comp };
+        let src = src_mode != 0 && !(dst_mode == 3 && src_mode == 3 && !pan_comp) && !pan_comp;
+        (dst, src)
+    } else {
+        (dst_mode != 0, src_mode != 0 && !pan_comp)
+    };
+    let addr_len = |mode: u16| match mode { 0 => Some(0), 2 => Some(2), 3 => Some(8), _ => None };
+    let mut offset = 2 + if dsn_present { 1 } else { 0 };
+    offset += if dst_pan { 2 } else { 0 };
+    offset += addr_len(dst_mode).ok_or(TX_SEC_ERR_HEADER_PARSE)?;
+    offset += if src_pan { 2 } else { 0 };
+    offset += addr_len(src_mode).ok_or(TX_SEC_ERR_HEADER_PARSE)?;
+    let aux = *frame.get(offset).ok_or(TX_SEC_ERR_HEADER_PARSE)?;
+    let level = aux & 0x07;
+    let (mic_len, encrypt) = match level {
+        1 => (4, false), 2 => (8, false), 3 => (16, false),
+        5 => (4, true), 6 => (8, true), 7 => (16, true),
+        _ => return Err(TX_SEC_ERR_RESERVED_SEC_LEVEL),
+    };
+    let suppressed = aux & 0x20 != 0;
+    let key_id_len = [0usize, 1, 5, 9][((aux >> 3) & 3) as usize];
+    let sec_hdr = offset;
+    offset += 1 + if suppressed { 0 } else { 4 } + key_id_len;
+    if version == 2 && fcf & 0x200 != 0 {
+        // `ieee802154_frame_get_ie_field_len`: walk header IEs until the HT2 or the
+        // frame's end (payload + MIC + FCS accounted for, in PSDU coordinates).
+        let ie_start = offset;
+        let mut ie_len = 0usize;
+        while frame.len() > ie_start + ie_len + mic_len + 1 {
+            let at = ie_start + ie_len;
+            let hdr = frame.get(at..at + 2).ok_or(TX_SEC_ERR_HEADER_PARSE)?;
+            let hdr = u16::from_le_bytes([hdr[0], hdr[1]]);
+            ie_len += 2;
+            if hdr & 0x3f80 == 0x3f80 { break; }
+            ie_len += (hdr & 0x7f) as usize;
+        }
+        offset += ie_len;
+    }
+    if (version == 0 || version == 1) && fcf & 0x07 == 3 { offset += 1; }   // command id byte
+    if offset > frame.len() { return Err(TX_SEC_ERR_HEADER_PARSE); }
+    if frame.len() - offset < mic_len { return Err(TX_SEC_ERR_PAYLOAD_ERROR); }
+    if suppressed { return Err(TX_SEC_ERR_FRAME_COUNTER_SUPPRESSED); }
+    let counter = u32::from_le_bytes(frame[sec_hdr + 1..sec_hdr + 5].try_into().unwrap());
+    Ok(TxSecInfo { level, mic_len, encrypt, payload_offset: offset, counter })
+}
+
 pub struct Ieee802154 {
     ram: RegRam,
     pub state: RadioState,
@@ -345,6 +447,12 @@ pub struct Ieee802154 {
     /// a transmission (a frame or an ACK) started at the instruction that just executed: the host must see it now
     pub tx_started: bool,
     pub tx_count: u64,
+    /// `TX_STATUS.tx_security_error`: the last TX-security refusal's sub-reason (0 = none
+    /// since the last TX_START), read by the driver via
+    /// `ieee802154_ll_get_tx_security_failed_reason`
+    tx_sec_error: u32,
+    /// `DEBUG_TX_SECURITY_ERROR_CNT` (0x178): security aborts since reset
+    pub tx_sec_error_count: u32,
     // ---- the ACK we wait for
     /// the sequence number of our AR frame, while in `RxAck`
     ack_wait_seq: u8,
@@ -416,7 +524,7 @@ impl Ieee802154 {
         let mut r = Ieee802154 {
             ram: RegRam::new(), state: RadioState::Idle, events: 0, event_en: 0, freq: 3, txpower: 0, duration: 0,
             dma_tx_addr: 0, dma_rx_addr: 0, rx_length: 0, rx_abort_reason: 0, tx_abort_reason: 0,
-            tx_request: None, tx_frame: Vec::new(), tx_sfd: Countdown::default(), tx_done: Countdown::default(), tx_started: false, tx_count: 0,
+            tx_request: None, tx_frame: Vec::new(), tx_sfd: Countdown::default(), tx_done: Countdown::default(), tx_started: false, tx_count: 0, tx_sec_error: 0, tx_sec_error_count: 0,
             ack_wait_seq: 0, ack_timeout: Countdown::default(), ack_rx_count: 0,
             ack_turnaround: Countdown::default(), ack_done: Countdown::default(), ack_frame: Vec::new(), ack_tx_count: 0,
             enhack_request: None, enhack_pending: false, enhack_guest: false,
@@ -687,15 +795,93 @@ impl Ieee802154 {
         }
     }
 
+    // ------------------------------------------------------------------ TX security offload
+    /// `ieee802154_sec_clear` (`esp_ieee802154_sec.c`, IDF 5.5.4): clear only the
+    /// `tx_security_en` bit of `SECURITY_CTRL`; address, key and offset stay programmed.
+    fn sec_clear(&mut self) {
+        let c = self.ram.read(SECURITY_CTRL);
+        if c & 1 != 0 { self.ram.write(SECURITY_CTRL, c & !1); }
+    }
+    fn tx_security_en(&self) -> bool { self.ram.read(SECURITY_CTRL) & 1 != 0 }
+
+    /// The frame as the hardware's TX security engine sees it: parse the auxiliary
+    /// security header the way `esp_ieee802154_frame.c` (IDF 5.5.4) locates it —
+    /// `ieee802154_frame_get_security_payload_offset` is the same walk plus the
+    /// security field, the version-2 header IEs and the version 0/1 command id — then
+    /// run AES-CCM* over `frame[payload_offset..len - mic]` with the header
+    /// (`frame[..payload_offset]`, the programmed `security_offset`) as associated
+    /// data, the nonce `SECURITY_ADDR0/1` bytes ++ frame counter (big-endian) ++
+    /// security level (802.15.4 §7.6.2; the address bytes are the ones
+    /// `ieee802154_ll_set_security_addr` packed, which in OpenThread's port are its
+    /// extended address in `ExtAddress` order — the same order its software RX path
+    /// builds the nonce from), and the key from `SECURITY_KEY0..3`. Levels 5/6/7
+    /// encrypt; 1/2/3 authenticate only; the MIC is written over the reserved footer
+    /// bytes. The guest's own buffer is untouched (the DMA source on silicon stays
+    /// plaintext; only the air sees ciphertext), which is why this transforms the
+    /// fetched copy in the bus/radio fetch path, not SRAM.
+    ///
+    /// Returns the frame to put on the air, or the `TX_SEC_ERR_*` sub-reason the
+    /// hardware would abort with (`hal/ieee802154_common_ll.h`, IDF 5.5.4) — checked
+    /// in header-then-tail order: security bit clear, header unparseable (bad address
+    /// mode, auxiliary header or IEs running off the frame, or the programmed
+    /// `security_offset` disagreeing with the frame the driver computed it from),
+    /// reserved level (0 or 4), no room for the MIC, frame counter suppressed (the
+    /// nonce cannot be built). With `tx_security_en` clear the frame passes through
+    /// unchanged, as does an empty fetch (the bus already reports that driver bug).
+    fn apply_tx_security(&self, frame: &[u8]) -> Result<Vec<u8>, u32> {
+        if !self.tx_security_en() || frame.is_empty() { return Ok(frame.to_vec()); }
+        let info = parse_tx_security(frame)?;
+        let ctrl = self.ram.read(SECURITY_CTRL);
+        if (ctrl >> 8) & 0x7f != info.payload_offset as u32 { return Err(TX_SEC_ERR_HEADER_PARSE); }
+        let mut addr = [0u8; 8];
+        addr[..4].copy_from_slice(&self.ram.read(SECURITY_ADDR0).to_le_bytes());
+        addr[4..].copy_from_slice(&self.ram.read(SECURITY_ADDR1).to_le_bytes());
+        let mut key = [0u8; 16];
+        for i in 0..4 { key[4 * i..4 * i + 4].copy_from_slice(&self.ram.read(SECURITY_KEY0 + 4 * i as u32).to_le_bytes()); }
+        let mut nonce = [0u8; 13];
+        nonce[..8].copy_from_slice(&addr);
+        nonce[8..12].copy_from_slice(&info.counter.to_be_bytes());
+        nonce[12] = info.level;
+        let (aad, rest) = frame.split_at(info.payload_offset);
+        let payload = &rest[..rest.len() - info.mic_len];
+        let (ct, tag) = esp_periph::crypto::aes_ccm_encrypt(&key, &nonce, aad, payload, info.mic_len);
+        let mut out = Vec::with_capacity(frame.len());
+        out.extend_from_slice(aad);
+        if info.encrypt { out.extend_from_slice(&ct); } else { out.extend_from_slice(payload); }
+        out.extend_from_slice(&tag);
+        Ok(out)
+    }
+
+    /// Refuse a frame the TX security engine rejects: record the sub-reason, count it,
+    /// clear the enable (`ieee802154_sec_clear` runs on every abort path in
+    /// `esp_ieee802154_dev.c`) and raise the abort the driver enabled for it.
+    fn tx_security_refuse(&mut self, reason: u32) {
+        self.tx_sec_error = reason;
+        self.tx_sec_error_count = self.tx_sec_error_count.wrapping_add(1);
+        self.sec_clear();
+        self.tx_sfd.clear(); self.tx_done.clear();
+        self.tx_frame.clear();
+        self.state = RadioState::Idle;
+        self.tx_abort(TX_ABORT_BY_TX_SECURITY_ERROR);
+        if self.dbg { eprintln!("[802.15.4] TX security error {}: TX_ABORT TX_SECURITY_ERROR", reason); }
+    }
+
     /// The bus fetched the frame `TX_START` pointed at: `psdu` is the MAC frame without its
-    /// length byte and without the FCS (the hardware appends the CRC). Starts the air-time
-    /// clock and flags the start for the host.
+    /// length byte and without the FCS (the hardware appends the CRC). With
+    /// `tx_security_en` programmed the frame is AES-CCM*-processed first (see
+    /// `apply_tx_security`); a refusal raises `TX_SECURITY_ERROR` and starts nothing.
+    /// Otherwise starts the air-time clock and flags the start for the host; `tx_frame`
+    /// then holds the frame on the air, which is what the bus queues for the host.
     pub fn tx_loaded(&mut self, psdu: Vec<u8>) {
         self.live = true;
+        let on_air = match self.apply_tx_security(&psdu) {
+            Ok(f) => f,
+            Err(reason) => { self.tx_security_refuse(reason); return; }
+        };
         self.tx_sfd.arm(air_cycles(SFD_BYTES), true);
-        self.tx_done.arm(air_cycles(PHY_OVERHEAD_BYTES + psdu.len() as u64 + 2), true);
-        if self.dbg { eprintln!("[802.15.4] tx {} bytes on channel {}: TX_DONE in {} cycles", psdu.len(), self.channel(), self.tx_done.remaining()); }
-        self.tx_frame = psdu;
+        self.tx_done.arm(air_cycles(PHY_OVERHEAD_BYTES + on_air.len() as u64 + 2), true);
+        if self.dbg { eprintln!("[802.15.4] tx {} bytes on channel {}: TX_DONE in {} cycles", on_air.len(), self.channel(), self.tx_done.remaining()); }
+        self.tx_frame = on_air;
         self.tx_started = true;
         self.tx_count += 1;
     }
@@ -711,8 +897,30 @@ impl Ieee802154 {
     pub fn enhack_loaded(&mut self, psdu: Vec<u8>) {
         self.live = true;
         if self.state != RadioState::TxAck || !self.enhack_pending || psdu.is_empty() { return; }
-        if self.dbg { eprintln!("[802.15.4] guest enhanced ACK of {} bytes replaces the synthesised one", psdu.len()); }
-        self.ack_frame = psdu;
+        // A secured guest enhanced ACK (OpenThread's generator programs TX security
+        // for it exactly as for a data frame, `enh_ack_set_security_addr_and_key` in
+        // IDF 5.5.4's `esp_openthread_radio.c`) is encrypted by the same engine on
+        // its way out in `TX_ENH_ACK`. A refusal is `RX_ABORT` reason
+        // `ENHACK_SECURITY_ERROR`: the driver clears security, hands the received
+        // frame up (already in the RX buffer here) and sends no ACK — notably it
+        // does not fall back to a synthesised ACK, so neither does this.
+        let on_air = match self.apply_tx_security(&psdu) {
+            Ok(f) => f,
+            Err(reason) => {
+                self.tx_sec_error = reason;
+                self.tx_sec_error_count = self.tx_sec_error_count.wrapping_add(1);
+                self.sec_clear();
+                self.rx_abort(RX_ABORT_BY_ENHACK_SECURITY_ERROR);
+                self.ack_turnaround.clear(); self.ack_done.clear();
+                self.enhack_pending = false; self.enhack_guest = false; self.enhack_request = None;
+                self.ack_frame.clear();
+                self.state = RadioState::Idle;
+                if self.dbg { eprintln!("[802.15.4] enhanced ACK security error {}: no ACK sent", reason); }
+                return;
+            }
+        };
+        if self.dbg { eprintln!("[802.15.4] guest enhanced ACK of {} bytes replaces the synthesised one", on_air.len()); }
+        self.ack_frame = on_air;
         self.enhack_guest = true;
     }
 
@@ -744,11 +952,18 @@ impl Ieee802154 {
                     self.state == RadioState::RxFrame, self.level_dbm[(self.channel() - 11) as usize], self.ram.read(0x54) as u8 as i8); }
             }
             CMD_TX_START | CMD_CCA_TX_START => {
+                // `stop_current_operation` in `tx_init` clears security when it tears
+                // down a TxAck/TX_ENH_ACK; the other states' stop paths do not.
+                if self.state == RadioState::TxAck { self.sec_clear(); }
+                self.tx_sec_error = 0;
                 self.abort_rx_silently();
                 self.state = RadioState::Tx;
                 self.tx_request = Some(self.dma_tx_addr);
             }
-            CMD_RX_START => { self.abort_rx_silently(); self.state = RadioState::Rx; }
+            CMD_RX_START => {
+                if self.state == RadioState::TxAck { self.sec_clear(); }
+                self.abort_rx_silently(); self.state = RadioState::Rx;
+            }
             CMD_ED_START => {
                 self.state = RadioState::Ed;
                 self.ed_left = Some((self.duration.max(1) as u64) * 16 * (CPU_HZ / 1_000_000));   // symbols of 16 µs
@@ -756,6 +971,8 @@ impl Ieee802154 {
             CMD_STOP => {
                 if self.state == RadioState::RxFrame { self.rx_abort(RX_ABORT_BY_RX_STOP); }
                 if self.state == RadioState::Tx && self.tx_done.armed() { self.tx_abort(TX_ABORT_BY_TX_STOP); }
+                // `stop_tx` / `stop_tx_ack` in the driver clear security with the STOP
+                if matches!(self.state, RadioState::Tx | RadioState::TxAck) { self.sec_clear(); }
                 self.abort_rx_silently();
                 self.tx_sfd.clear(); self.tx_done.clear();
                 self.ed_left = None;
@@ -781,7 +998,9 @@ impl Ieee802154 {
         if self.ram.read(0x68) & (1 << (reason - 1)) != 0 { self.events |= EVENT_RX_ABORT; }
     }
     /// `TX_ABORT` with a reason, if the driver enabled that reason (`TX_ABORT_EVENT_EN`, bit reason-1).
+    /// `isr_handle_tx_abort` clears TX security first, whatever the reason.
     fn tx_abort(&mut self, reason: u32) {
+        self.sec_clear();
         self.tx_abort_reason = reason;
         if self.ram.read(0x78) & (1 << (reason - 1)) != 0 { self.events |= EVENT_TX_ABORT; }
     }
@@ -800,7 +1019,8 @@ impl Ieee802154 {
     }
     fn tx_status(&self) -> u32 {
         let tx_state = if self.transmitting() { 1 } else { 0 };
-        tx_state | (self.tx_abort_reason & 0x1f) << 4
+        // `tx_security_error` (bits 16-19): the last refusal's sub-reason, 0 until one happens
+        tx_state | (self.tx_abort_reason & 0x1f) << 4 | (self.tx_sec_error & 0xf) << 16
     }
     fn txrx_status(&self) -> u32 {
         let (tx, rx, ed) = (self.transmitting(), self.listening(), self.state == RadioState::Ed);
@@ -821,20 +1041,21 @@ impl Device for Ieee802154 {
             0xb0 => self.timer[1].threshold, 0xb4 => self.timer[1].value(),
             0xd0 => self.dma_tx_addr, 0xe0 => self.dma_rx_addr,
             0x184 => MAC_DATE,
-            // Security (IDF 5.5.4, `esp_ieee802154_sec.c` + `ieee802154_common_ll.h`): the
-            // driver *does* program hardware TX security — `ieee802154_transmit_security_config`
+            // TX security (IDF 5.5.4, `esp_ieee802154_sec.c` + `ieee802154_common_ll.h`):
+            // the driver programs hardware TX security — `ieee802154_transmit_security_config`
             // writes the nonce address (0x12c/0x130), the 16-byte key (0x134..0x140), the
-            // payload offset and `tx_security_en` (all in `SECURITY_CTRL` 0x128), and clears
-            // `tx_security_en` on TX done/abort (`ieee802154_sec_clear`). There is no matching
-            // RX register programming: decryption is done in software above the MAC
-            // (OpenThread's frame processing, Contiki's software AES-CCM*), and OpenThread's
-            // port advertises `OT_RADIO_CAPS_TRANSMIT_SEC` only, for this TX offload. So the
-            // block round-trips through the register RAM below exactly as the driver writes
-            // it, `TX_SEC_SCHEDULE_STATE` (0x8c) reads 0 (nothing is ever scheduled), and
-            // frames pass through unencrypted: a guest that relies on the hardware cipher
-            // sends its plaintext payload here and its peer's software decryption will fail
-            // the MIC. Modelling AES-CCM* in the device is deliberately not done.
+            // payload offset and `tx_security_en` (all in `SECURITY_CTRL` 0x128) — and
+            // `apply_tx_security` runs AES-CCM* at the TX/enhack fetch, clearing the enable
+            // on done/abort/stop (`ieee802154_sec_clear`). There is no matching RX
+            // register programming anywhere in the header/driver/port: decryption is
+            // software above the MAC (OpenThread core's `ProcessReceiveAesCcm`; its ESP32
+            // port advertises `OT_RADIO_CAPS_TRANSMIT_SEC` only, and with that cap its
+            // SubMac leaves TX security to this hardware), so received frames are
+            // delivered encrypted, untouched. `TX_SEC_SCHEDULE_STATE` (0x8c) reads 0:
+            // no IDF 5.5.4 driver or port code reads it. The security block itself
+            // round-trips through the register RAM below exactly as written.
             0x8c => 0,                                                                          // TX_SEC_SCHEDULE_STATE
+            0x178 => self.tx_sec_error_count,                                                   // DEBUG_TX_SECURITY_ERROR_CNT
             // configuration the driver writes and reads back: CONF, the multipan addresses, IFS,
             // ACK timeout, abort enables, pending (0x6c: `pending` bit 0, written by the driver
             // for plain ACKs via `ieee802154_ll_set_pending_bit`), PTI, DMA config, the delay
@@ -874,6 +1095,7 @@ impl Device for Ieee802154 {
         if self.tx_sfd.tick(cycles).is_some() { self.events |= EVENT_TX_SFD_DONE; }
         if self.rx_sfd.tick(cycles).is_some() { self.events |= EVENT_RX_SFD_DONE; }
         if let Some(over) = self.tx_done.tick(cycles) {
+            self.sec_clear();   // `isr_handle_tx_done`: first thing, even on the way to RxAck
             self.events |= EVENT_TX_DONE;
             if self.state == RadioState::Tx {
                 let h = parse_header(&self.tx_frame).unwrap_or_default();
@@ -916,6 +1138,7 @@ impl Device for Ieee802154 {
             if self.dbg { eprintln!("[802.15.4] {} ACK seq {} on the air, ACK_TX_DONE in {} cycles", if self.enhack_guest { "guest enhanced" } else { "synthesised" }, self.ack_frame.get(2).copied().unwrap_or_default(), self.ack_done.remaining()); }
         }
         if self.ack_done.tick(cycles).is_some() && self.state == RadioState::TxAck {
+            self.sec_clear();   // `isr_handle_ack_tx_done` (a secured guest enhanced ACK)
             self.events |= EVENT_ACK_TX_DONE;
             self.enhack_guest = false;
             self.state = RadioState::Idle;
@@ -1371,5 +1594,194 @@ mod tests {
         assert_eq!(r.events & EVENT_TIMER1_OVERFLOW, EVENT_TIMER1_OVERFLOW);
         r.tick(64);
         assert!(!r.live, "the overflow stopped the timer: quiet again");
+    }
+
+    // ------------------------------------------------------------ TX security offload
+    //
+    // Known answers generated with Python `cryptography`'s AESCCM (independent of
+    // the `esp_periph::crypto` CCM under test): key 00112233…eeff, nonce address the
+    // SECURITY_ADDR bytes 0807060504030201 (the sender extended address in
+    // `ExtAddress` order, i.e. reversed on-air), frame counter 0x01020304 written
+    // big-endian into the nonce, security level in the last nonce byte, the MHR as
+    // associated data. The plaintext is a version-1 data frame, PAN compression,
+    // extended addresses both ends, key-id mode 1: payload offset 27.
+
+    const SEC_KEY: [u8; 16] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+    const SEC_NONCE_ADDR: [u8; 8] = [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01];
+
+    /// Program the security block exactly as `ieee802154_transmit_security_config`
+    /// does (little-endian packed address/key words, offset, then the enable).
+    fn program_tx_security(r: &mut Ieee802154, offset: u32) {
+        let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+        r.write(SECURITY_ADDR0, word(&SEC_NONCE_ADDR[..4]));
+        r.write(SECURITY_ADDR1, word(&SEC_NONCE_ADDR[4..]));
+        for i in 0..4 { r.write(SECURITY_KEY0 + 4 * i as u32, word(&SEC_KEY[4 * i..4 * i + 4])); }
+        r.write(SECURITY_CTRL, 1 | (offset << 8));
+    }
+
+    /// The plaintext level-6 frame: aux byte 0x0e (level 6, key-id mode 1, counter
+    /// present), counter 0x01020304, key id 1, payload "HelloThread!", reserved MIC.
+    fn secured_plain(mic_len: usize) -> Vec<u8> {
+        let mut f = vec![0x69, 0xdc, 0x2d, 0xcd, 0xab];
+        f.extend_from_slice(&[0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11]);
+        f.extend_from_slice(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+        f.extend_from_slice(&[0x0e, 0x04, 0x03, 0x02, 0x01, 0x01]);
+        f.extend_from_slice(b"HelloThread!");
+        f.resize(f.len() + mic_len, 0);
+        f
+    }
+
+    #[test]
+    fn tx_security_encrypts_level6_and_clears_only_the_enable() {
+        let mut r = configured();
+        program_tx_security(&mut r, 27);
+        r.write(0xd0, 0x4081_6150);
+        r.write(0x00, CMD_TX_START);
+        assert_eq!(r.tx_request.take(), Some(0x4081_6150));
+        r.tx_loaded(secured_plain(8));
+        assert!(r.take_tx_started());
+        // the AESCCM known answer: header as associated data, ciphertext payload, MIC-64
+        assert_eq!(r.tx_frame, hex_bytes("69dc2dcdabaabbccddeeff001101020304050607080e0403020101239d22515a79c2a108004de9231045b98cfac0c1"));
+        assert_eq!(r.read(0x84) >> 16 & 0xf, 0, "no security error");
+        r.tick(64);                                   // the round the load sat in
+        r.tick(air_cycles(PHY_OVERHEAD_BYTES + 47 + 2));
+        assert_eq!(r.events & EVENT_TX_DONE, EVENT_TX_DONE);
+        // `ieee802154_sec_clear`: only tx_security_en goes; offset/key/addr remain
+        assert_eq!(r.read(SECURITY_CTRL), 27 << 8);
+        assert_eq!(r.read(SECURITY_KEY0), u32::from_le_bytes(SEC_KEY[..4].try_into().unwrap()));
+    }
+
+    #[test]
+    fn tx_security_level1_authenticates_without_encrypting() {
+        let mut r = configured();
+        program_tx_security(&mut r, 27);
+        r.write(0x00, CMD_TX_START);
+        r.tx_request.take();
+        let mut plain = secured_plain(4);
+        plain[21] = 0x09;                             // level 1 (MIC-32), key-id mode 1
+        r.tx_loaded(plain.clone());
+        let mut want = plain;
+        want[39..].copy_from_slice(&hex_bytes("70e5034e"));
+        assert_eq!(r.tx_frame, want, "payload in the clear, 4-byte MIC filled in");
+    }
+
+    fn hex_bytes(s: &str) -> Vec<u8> { (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect() }
+
+    /// A refused frame: TX_ABORT/TX_SECURITY_ERROR, the sub-reason in TX_STATUS, the
+    /// enable cleared, nothing started, the DMA buffer's frame never on the air.
+    #[test]
+    fn tx_security_refusals_abort_with_their_sub_reason() {
+        let tries: Vec<(Vec<u8>, u32, u32)> = vec![
+            // FCF security bit clear (aux byte level 6 is then meaningless)
+            ({ let mut f = secured_plain(8); f[0] &= !0x08; f }, TX_SEC_ERR_FRAME_CTRL_NOT_SET, 27),
+            // reserved security level 4
+            ({ let mut f = secured_plain(8); f[21] = 0x0c; f }, TX_SEC_ERR_RESERVED_SEC_LEVEL, 27),
+            // destination address mode 1 (reserved): the header does not parse
+            ({ let mut f = secured_plain(8); f[1] = (f[1] & !0x0c) | 0x04; f }, TX_SEC_ERR_HEADER_PARSE, 27),
+            // the frame ends inside the 8-byte MIC footer
+            ({ let mut f = secured_plain(8); f.truncate(27 + 4); f }, TX_SEC_ERR_PAYLOAD_ERROR, 27),
+            // frame counter suppressed: the nonce cannot be built
+            ({ let mut f = secured_plain(8); f[21] = 0x2e; f.drain(22..26); f }, TX_SEC_ERR_FRAME_COUNTER_SUPPRESSED, 23),
+        ];
+        for (frame, reason, offset) in tries {
+            let mut r = configured();
+            program_tx_security(&mut r, offset);
+            r.write(0x00, CMD_TX_START);
+            r.tx_request.take();
+            let tx_count = r.tx_count;
+            r.tx_loaded(frame);
+            assert_eq!((r.events & EVENT_TX_ABORT, r.read(0x84) >> 4 & 0x1f, r.read(0x84) >> 16 & 0xf),
+                (EVENT_TX_ABORT, TX_ABORT_BY_TX_SECURITY_ERROR, reason), "sub-reason {reason}");
+            assert_eq!((r.state, r.tx_count, r.read(DEBUG_TX_SECURITY_ERROR_CNT)), (RadioState::Idle, tx_count, 1));
+            assert!(!r.take_tx_started() && r.tx_frame.is_empty(), "nothing on the air");
+            assert_eq!(r.read(SECURITY_CTRL) & 1, 0, "enable cleared on the abort");
+            // and a following TX_START clears the latched sub-reason
+            r.write(0x00, CMD_TX_START);
+            assert_eq!(r.read(0x84) >> 16 & 0xf, 0);
+        }
+        // the programmed offset disagreeing with the frame is a header parse failure
+        let mut r = configured();
+        program_tx_security(&mut r, 28);
+        r.write(0x00, CMD_TX_START);
+        r.tx_request.take();
+        r.tx_loaded(secured_plain(8));
+        assert_eq!(r.read(0x84) >> 16 & 0xf, TX_SEC_ERR_HEADER_PARSE);
+    }
+
+    /// Without tx_security_en (the driver cleared it, or never set it) a secured
+    /// frame passes through exactly as fetched — the software-processed case.
+    #[test]
+    fn tx_without_security_enable_passes_through() {
+        let mut r = configured();
+        r.write(0x00, CMD_TX_START);
+        r.tx_request.take();
+        let plain = secured_plain(8);
+        r.tx_loaded(plain.clone());
+        assert_eq!(r.tx_frame, plain);
+    }
+
+    /// A received secured frame is delivered byte-for-byte: RX decryption is the
+    /// guest's software job (there are no RX security registers), so the ciphertext
+    /// and MIC reach the DMA RX buffer untouched.
+    #[test]
+    fn rx_secured_frame_passes_through_untouched() {
+        let mut r = configured();
+        let c = r.read(0x04);
+        r.write(0x04, c | CONF_PROMISCUOUS);
+        r.write(0x00, CMD_RX_START);
+        let secured = hex_bytes("69dc2dcdabaabbccddeeff001101020304050607080e0403020101239d22515a79c2a108004de9231045b98cfac0c1");
+        assert!(r.receive(&secured, -60, 200, None));
+        assert_eq!(r.events & EVENT_RX_DONE, EVENT_RX_DONE);
+        let (_, buf) = r.rx_write.take().unwrap();
+        assert_eq!(&buf[1..1 + secured.len()], &secured[..], "ciphertext as received");
+    }
+
+    /// A guest-generated secured enhanced ACK: encrypted by the same engine, sent at
+    /// the turnaround, enable cleared at ACK_TX_DONE. Known answer as above (counter
+    /// 7, empty payload, MIC-64 — the tag is all there is).
+    #[test]
+    fn secured_guest_enhack_is_encrypted_on_its_way_out() {
+        let mut r = armed_rx();
+        let req = [0x61, 0xa8, 0x42, 0xcd, 0xab, 0x02, 0x00, 0x07, 0x00, 0xaa];
+        assert!(r.receive(&req, -60, 200, None));
+        assert_eq!(r.state, RadioState::TxAck);
+        program_tx_security(&mut r, 17);
+        let mut enhack = hex_bytes("4a2e42aabbccddeeff00110e0700000002");
+        enhack.resize(enhack.len() + 8, 0);
+        r.write(0xd0, 0x4081_2000);
+        r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+        r.enhack_request.take();
+        r.enhack_loaded(enhack);
+        r.tick(ns_cycles(ACK_TURNAROUND_NS));
+        assert!(r.take_tx_started());
+        assert_eq!(r.tx_frame, hex_bytes("4a2e42aabbccddeeff00110e070000000230a90c891d24ed56"));
+        r.tick(air_cycles(PHY_OVERHEAD_BYTES + 25 + 2));
+        assert_eq!(r.events & EVENT_ACK_TX_DONE, EVENT_ACK_TX_DONE);
+        assert_eq!(r.read(SECURITY_CTRL) & 1, 0, "cleared at ACK_TX_DONE");
+    }
+
+    /// A secured enhanced ACK the engine refuses (here: no security bit in its FCF):
+    /// RX_ABORT/ENHACK_SECURITY_ERROR, the received frame stays handed up, no ACK.
+    #[test]
+    fn refused_guest_enhack_sends_no_ack() {
+        let mut r = armed_rx();
+        let req = [0x61, 0xa8, 0x42, 0xcd, 0xab, 0x02, 0x00, 0x07, 0x00, 0xaa];
+        assert!(r.receive(&req, -60, 200, None));
+        assert_eq!(r.state, RadioState::TxAck);
+        program_tx_security(&mut r, 17);
+        let mut enhack = hex_bytes("4a2e42aabbccddeeff00110e0700000002");
+        enhack[0] &= !0x08;
+        enhack.resize(enhack.len() + 8, 0);
+        r.write(0xd0, 0x4081_2000);
+        r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+        r.enhack_request.take();
+        r.enhack_loaded(enhack);
+        assert_eq!((r.state, r.read(0x80) >> 4 & 0x1f, r.read(0x84) >> 16 & 0xf),
+            (RadioState::Idle, RX_ABORT_BY_ENHACK_SECURITY_ERROR, TX_SEC_ERR_FRAME_CTRL_NOT_SET));
+        assert_eq!(r.read(SECURITY_CTRL) & 1, 0);
+        r.tick(ns_cycles(ACK_TURNAROUND_NS) + air_cycles(100));
+        assert!(!r.take_tx_started(), "no ACK after a security refusal");
+        assert_eq!(r.ack_tx_count, 0);
+        assert_eq!(r.events & EVENT_RX_DONE, EVENT_RX_DONE, "the received frame was handed up");
     }
 }

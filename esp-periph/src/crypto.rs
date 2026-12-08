@@ -177,6 +177,92 @@ pub fn aes128_encrypt_block(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
     aes_block(key, block, false)
 }
 
+// ------------------------------------------------------------------ AES-CCM (RFC 3610)
+//
+// CCM encryption and decryption (decryption verifies the tag). IEEE 802.15.4's
+// AES-CCM* is this construction with a 13-byte nonce (q = 2) — the only caller
+// today — but the generic form costs nothing extra. Preconditions (asserted, as
+// `aes_block` asserts its key length): a 7..=13-byte nonce, an even tag length
+// of 4..=16 bytes, a payload that fits in q bytes, and associated data shorter
+// than 2^32 bytes (the 802.15.4 frames this serves are at most 127 bytes).
+
+fn ccm_len_field(nonce_len: usize) -> usize { 15 - nonce_len }
+
+/// The L field (q) for a nonce, and the length of the 16-byte formatting block's
+/// trailing length/counter field.
+fn ccm_counter_block(nonce: &[u8], counter: u64, q: usize) -> [u8; 16] {
+    let mut b = [0u8; 16];
+    b[0] = (q - 1) as u8;
+    b[1..1 + nonce.len()].copy_from_slice(nonce);
+    b[16 - q..].copy_from_slice(&counter.to_be_bytes()[8 - q..]);
+    b
+}
+
+fn ccm_cbc_mac(key: &[u8; 16], nonce: &[u8], aad: &[u8], payload: &[u8], tag_len: usize) -> [u8; 16] {
+    let q = ccm_len_field(nonce.len());
+    let mut b0 = [0u8; 16];
+    b0[0] = (!aad.is_empty() as u8) << 6 | (((tag_len - 2) / 2) as u8) << 3 | (q - 1) as u8;
+    b0[1..1 + nonce.len()].copy_from_slice(nonce);
+    b0[16 - q..].copy_from_slice(&(payload.len() as u64).to_be_bytes()[8 - q..]);
+    let mut x = aes128_encrypt_block(key, &b0);
+    let ccm_mac_update = |data: &[u8], x: &mut [u8; 16]| {
+        for chunk in data.chunks(16) {
+            let mut block = [0u8; 16];
+            block[..chunk.len()].copy_from_slice(chunk);
+            for i in 0..16 { block[i] ^= x[i]; }
+            *x = aes128_encrypt_block(key, &block);
+        }
+    };
+    if !aad.is_empty() {
+        let mut enc = Vec::with_capacity(aad.len() + 6);
+        if aad.len() < 65280 {
+            enc.extend_from_slice(&(aad.len() as u16).to_be_bytes());
+        } else {
+            enc.extend_from_slice(&[0xff, 0xff]);
+            enc.extend_from_slice(&(aad.len() as u32).to_be_bytes());
+        }
+        enc.extend_from_slice(aad);
+        ccm_mac_update(&enc, &mut x);
+    }
+    ccm_mac_update(payload, &mut x);
+    x
+}
+
+/// CCM-encrypt `payload` under `aad` (associated data, authenticated but not
+/// encrypted — a MAC header in 802.15.4 terms): returns (ciphertext, tag).
+pub fn aes_ccm_encrypt(key: &[u8; 16], nonce: &[u8], aad: &[u8], payload: &[u8], tag_len: usize) -> (Vec<u8>, Vec<u8>) {
+    assert!((7..=13).contains(&nonce.len()), "CCM nonce length");
+    assert!(matches!(tag_len, 4 | 6 | 8 | 10 | 12 | 14 | 16), "CCM tag length");
+    let q = ccm_len_field(nonce.len());
+    assert!((payload.len() as u64) < (1u64 << (8 * q)), "CCM payload length");
+    let mac = ccm_cbc_mac(key, nonce, aad, payload, tag_len);
+    let s0 = aes128_encrypt_block(key, &ccm_counter_block(nonce, 0, q));
+    let tag: Vec<u8> = (0..tag_len).map(|i| mac[i] ^ s0[i]).collect();
+    let mut ct = Vec::with_capacity(payload.len());
+    for (i, chunk) in payload.chunks(16).enumerate() {
+        let s = aes128_encrypt_block(key, &ccm_counter_block(nonce, i as u64 + 1, q));
+        ct.extend(chunk.iter().zip(&s).map(|(p, k)| p ^ k));
+    }
+    (ct, tag)
+}
+
+/// CCM-decrypt and verify: `Some(plaintext)` only if `tag` is the tag
+/// `aes_ccm_encrypt` produces for this key, nonce, aad and ciphertext.
+pub fn aes_ccm_decrypt(key: &[u8; 16], nonce: &[u8], aad: &[u8], ciphertext: &[u8], tag: &[u8]) -> Option<Vec<u8>> {
+    assert!((7..=13).contains(&nonce.len()), "CCM nonce length");
+    assert!(matches!(tag.len(), 4 | 6 | 8 | 10 | 12 | 14 | 16), "CCM tag length");
+    let q = ccm_len_field(nonce.len());
+    let mut pt = Vec::with_capacity(ciphertext.len());
+    for (i, chunk) in ciphertext.chunks(16).enumerate() {
+        let s = aes128_encrypt_block(key, &ccm_counter_block(nonce, i as u64 + 1, q));
+        pt.extend(chunk.iter().zip(&s).map(|(c, k)| c ^ k));
+    }
+    let mac = ccm_cbc_mac(key, nonce, aad, &pt, tag.len());
+    let s0 = aes128_encrypt_block(key, &ccm_counter_block(nonce, 0, q));
+    let expect: Vec<u8> = (0..tag.len()).map(|i| mac[i] ^ s0[i]).collect();
+    if expect == tag { Some(pt) } else { None }
+}
+
 /// AES key wrap (RFC 3394) — how the GTK travels inside message 3 of the handshake.
 pub fn aes_key_wrap(kek: &[u8; 16], plain: &[u8]) -> Vec<u8> {
     let n = plain.len() / 8;
@@ -234,6 +320,39 @@ mod tests {
         assert_eq!(aes_key_wrap(&k, &pt), hex("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5"));
     }
     fn hex(s: &str) -> Vec<u8> { (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect() }
+
+    /// CCM known answers generated with Python `cryptography`'s AESCCM (an
+    /// independent implementation): key 00..0f, nonce 00..0c (13 bytes, the
+    /// 802.15.4 shape, q = 2), aad 00..07, payload b"hello ccm world!!". The
+    /// ciphertext is tag-length independent; the tag is not (the M' field is
+    /// part of the first formatting block, so a shorter tag is no prefix of a
+    /// longer one).
+    #[test]
+    fn aes_ccm_known_answers() {
+        let mut key = [0u8; 16];
+        for (i, b) in key.iter_mut().enumerate() { *b = i as u8; }
+        let nonce: Vec<u8> = (0..13).collect();
+        let aad = [0u8, 1, 2, 3, 4, 5, 6, 7];
+        let pt = b"hello ccm world!!";
+        for (tag_len, tag) in [(4, "a5058fd5"), (8, "7ce1d19c511a46bb"), (16, "e649e57919e6d391d46f1f1459f979be")] {
+            let (ct, t) = aes_ccm_encrypt(&key, &nonce, &aad, pt, tag_len);
+            assert_eq!(hex("7e51d8e43c2999e137b744c8ef587af9c2"), ct, "ciphertext, tag {tag_len}");
+            assert_eq!(hex(tag), t, "tag {tag_len}");
+            assert_eq!(aes_ccm_decrypt(&key, &nonce, &aad, &ct, &t).unwrap(), pt, "round-trip, tag {tag_len}");
+        }
+        // a tampered tag (or aad) verifies as nothing, never as plaintext
+        let (ct, t) = aes_ccm_encrypt(&key, &nonce, &aad, pt, 8);
+        let mut bad = t.clone();
+        bad[0] ^= 1;
+        assert_eq!(aes_ccm_decrypt(&key, &nonce, &aad, &ct, &bad), None);
+        let mut bad_aad = aad;
+        bad_aad[0] ^= 1;
+        assert_eq!(aes_ccm_decrypt(&key, &nonce, &bad_aad, &ct, &t), None);
+        // an empty payload still produces a tag (a secured enhanced ACK)
+        let (ct, t) = aes_ccm_encrypt(&key, &nonce, &aad, b"", 8);
+        assert!(ct.is_empty() && t.len() == 8);
+        assert_eq!(aes_ccm_decrypt(&key, &nonce, &aad, &ct, &t).unwrap(), b"");
+    }
 }
 
 // ------------------------------------------------------------------ big integers

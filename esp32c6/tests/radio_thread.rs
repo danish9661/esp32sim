@@ -2,7 +2,10 @@
 //! version-2 AR frames — the guest's own generated frame, fetched on
 //! `ENHACK_GENERATE_DONE_NOTIFY`, winning over the synthesised fallback — the
 //! frame-pending (source-match) table the fallback consults, energy-based CCA, and the
-//! TX-security register block round-tripping. The plain-ACK, filter and carrier-CCA
+//! TX-security offload: the register block `ieee802154_transmit_security_config`
+//! programs drives AES-CCM* at the bus's TX/enhack fetch (known answers from an
+//! independent AES-CCM implementation), while a received secured frame is delivered
+//! untouched for the guest's software decryption. The plain-ACK, filter and carrier-CCA
 //! behaviour these must not disturb is pinned in `radio.rs`'s own tests and re-checked
 //! here where the new paths touch it.
 
@@ -441,7 +444,8 @@ fn radio_thread_security_registers_round_trip() {
     for (i, key) in [0x99aa_bbccu32, 0xddee_ff00, 0x0123_4567, 0x89ab_cdef].iter().enumerate() {
         assert_eq!(r.read(SECURITY_KEY0 + 4 * i as u32), *key, "key word {i}");
     }
-    // the schedule state reads 0: no crypto is scheduled in this model
+    // the schedule state reads 0: nothing in IDF 5.5.4's driver or OT port reads it,
+    // so its hardware transitions are not modelled (writes are ignored, as reads show)
     r.write(TX_SEC_SCHEDULE_STATE, 0xffff);
     assert_eq!(r.read(TX_SEC_SCHEDULE_STATE), 0);
     // and PENDING_CFG (0x6c), whose `pending` bit the driver writes for plain ACKs
@@ -449,4 +453,110 @@ fn radio_thread_security_registers_round_trip() {
     assert_eq!(r.read(0x6c), 1);
     r.write(0x6c, 0);
     assert_eq!(r.read(0x6c), 0);
+}
+
+// ---------------------------------------------------------- TX security at the bus fetch
+//
+// Known answers from Python `cryptography`'s AESCCM (independent implementation):
+// key 00112233…eeff; nonce = SECURITY_ADDR bytes 0807060504030201 ++ frame counter
+// big-endian ++ level; MHR as associated data. A version-1 level-6 (ENC-MIC-64)
+// data frame, key-id mode 1, counter 0x01020304, payload "HelloThread!" — the same
+// vectors as `radio.rs`'s device tests, here end-to-end through SRAM and MMIO.
+
+fn from_hex(s: &str) -> Vec<u8> { (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect() }
+
+const SEC_PLAIN_HEX: &str = "69dc2dcdabaabbccddeeff001101020304050607080e0403020101";
+const SEC_CIPHER_HEX: &str = "69dc2dcdabaabbccddeeff001101020304050607080e0403020101239d22515a79c2a108004de9231045b98cfac0c1";
+const SEC_KEY_WORDS: [u32; 4] = [0x3322_1100, 0x7766_5544, 0xbbaa_9988, 0xffee_ddcc];
+
+/// Program `SECURITY_ADDR0/1`, `SECURITY_KEY0..3` and `SECURITY_CTRL` (offset +
+/// enable) over MMIO, as `ieee802154_transmit_security_config` does.
+fn program_security_mmio(bus: &mut esp32c6::bus::SocBus, offset: u32) {
+    use emu_core::Bus;
+    const RADIO: u32 = 0x600a_3000;
+    bus.write32(RADIO + SECURITY_ADDR0, 0x0506_0708).unwrap();
+    bus.write32(RADIO + SECURITY_ADDR1, 0x0102_0304).unwrap();
+    for (i, w) in SEC_KEY_WORDS.iter().enumerate() {
+        bus.write32(RADIO + SECURITY_KEY0 + 4 * i as u32, *w).unwrap();
+    }
+    bus.write32(RADIO + SECURITY_CTRL, 1 | (offset << 8)).unwrap();
+}
+
+fn put_frame_sram(bus: &mut esp32c6::bus::SocBus, at: u32, mac: &[u8]) {
+    use emu_core::Bus;
+    bus.write8(at, (mac.len() + 2) as u8).unwrap();
+    for (i, b) in mac.iter().enumerate() { bus.write8(at + 1 + i as u32, *b).unwrap(); }
+}
+
+#[test]
+fn radio_thread_bus_tx_security_encrypts_the_frame_on_the_air_only() {
+    use emu_core::Bus;
+    const RADIO: u32 = 0x600a_3000;
+    const SRAM: u32 = 0x4080_0000;
+    let mut bus = esp32c6::bus::SocBus::new(4 << 20, [0; 6]);
+    bus.write32(RADIO + 0x48, 3 + 5 * (15 - 11)).unwrap(); // channel 15
+    let mut plain = from_hex(SEC_PLAIN_HEX);
+    plain.extend_from_slice(b"HelloThread!");
+    plain.resize(plain.len() + 8, 0);                     // reserved MIC-64 space
+    put_frame_sram(&mut bus, SRAM + 0x2000, &plain);
+    program_security_mmio(&mut bus, 27);
+    bus.write32(RADIO + 0xd0, SRAM + 0x2000).unwrap();
+    bus.write32(RADIO, CMD_TX_START).unwrap();            // the fetch encrypts now
+    assert_eq!(bus.radio154_take(), vec![(15, from_hex(SEC_CIPHER_HEX))], "ciphertext + MIC on channel 15");
+    // the guest's DMA buffer is untouched: silicon encrypts a copy on the way out
+    for (i, b) in plain.iter().enumerate() {
+        assert_eq!(bus.read8(SRAM + 0x2000 + 1 + i as u32).unwrap(), *b, "SRAM byte {i}");
+    }
+    // `ieee802154_sec_clear` at TX_DONE: the enable drops, the rest stays programmed
+    bus_rounds_until(&mut bus, |b| b.periph.radio.events & EVENT_TX_DONE != 0);
+    assert_eq!(bus.read32(RADIO + SECURITY_CTRL).unwrap(), 27 << 8);
+}
+
+#[test]
+fn radio_thread_bus_rx_secured_frame_is_delivered_encrypted() {
+    use emu_core::Bus;
+    const RADIO: u32 = 0x600a_3000;
+    const SRAM: u32 = 0x4080_0000;
+    let mut bus = esp32c6::bus::SocBus::new(4 << 20, [0; 6]);
+    bus.write32(RADIO + 0x04, CONF_PROMISCUOUS).unwrap();
+    bus.write32(RADIO + 0xe0, SRAM + 0x1_0000).unwrap();
+    bus.write32(RADIO, CMD_RX_START).unwrap();
+    let secured = from_hex(SEC_CIPHER_HEX);
+    assert!(bus.radio154_receive(&secured, -60, 200));
+    bus_rounds_until(&mut bus, |b| b.periph.radio.events & EVENT_RX_DONE != 0);
+    // [length incl. FCS][frame][RSSI][LQI] — ciphertext and MIC byte-for-byte: the
+    // guest's software (OpenThread core) is what decrypts, not this MAC
+    assert_eq!(bus.read8(SRAM + 0x1_0000).unwrap(), (secured.len() + 2) as u8);
+    for (i, b) in secured.iter().enumerate() {
+        assert_eq!(bus.read8(SRAM + 0x1_0000 + 1 + i as u32).unwrap(), *b, "RX buffer byte {i}");
+    }
+}
+
+/// A guest-generated *secured* enhanced ACK (OpenThread's generator programs TX
+/// security for it): fetched plaintext on the notify, encrypted on the way out in
+/// `TX_ENH_ACK`. Counter 7, empty payload, MIC-64 (AESCCM known answer).
+#[test]
+fn radio_thread_bus_guest_secured_enhack_goes_out_encrypted() {
+    use emu_core::Bus;
+    const RADIO: u32 = 0x600a_3000;
+    const SRAM: u32 = 0x4080_0000;
+    let mut bus = esp32c6::bus::SocBus::new(4 << 20, [0; 6]);
+    bus.write32(RADIO + 0x04, CONF_AUTO_ACK_TX | CONF_AUTO_ACK_RX | CONF_AUTO_ENHACK | 1 << 28).unwrap();
+    bus.write32(RADIO + 0x08, 0x0002).unwrap();
+    bus.write32(RADIO + 0x0c, 0xabcd).unwrap();
+    bus.write32(RADIO + 0xe0, SRAM + 0x1_0000).unwrap();
+    bus.write32(RADIO + 0x48, 3 + 5 * (15 - 11)).unwrap();
+    let mut enhack = from_hex("4a2e42aabbccddeeff00110e0700000002");
+    enhack.resize(enhack.len() + 8, 0);
+    put_frame_sram(&mut bus, SRAM + 0x2000, &enhack);
+    bus.write32(RADIO, CMD_RX_START).unwrap();
+    assert!(bus.radio154_receive(&v2_short(0x42, false, 0x0007), -60, 200));
+    bus_rounds_until(&mut bus, |b| b.periph.radio.state == RadioState::TxAck);
+    program_security_mmio(&mut bus, 17);
+    bus.write32(RADIO + 0xd0, SRAM + 0x2000).unwrap();
+    bus.write32(RADIO + ENHACK_GENERATE_DONE_NOTIFY, 1).unwrap();
+    assert!(bus.radio154_take().is_empty(), "still not on the air: it starts at the turnaround");
+    bus_rounds_until(&mut bus, |b| b.periph.radio.events & EVENT_ACK_TX_DONE != 0);
+    assert_eq!(bus.radio154_take(), vec![(15, from_hex("4a2e42aabbccddeeff00110e070000000230a90c891d24ed56"))]);
+    assert_eq!(bus.read32(RADIO + SECURITY_CTRL).unwrap() & 1, 0, "cleared at ACK_TX_DONE");
 }
