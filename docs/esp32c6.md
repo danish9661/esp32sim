@@ -265,14 +265,29 @@ being received, ED means the scene's level on the current channel exceeds `cca_t
 (the read-only `cca_busy` bit in the same register reports the result), combined per
 `cca_mode` — with the register at its reset value (carrier mode) it is exactly the old
 carrier-only check. **Security**: the driver does program hardware TX security —
-`ieee802154_transmit_security_config` (`esp_ieee802154_sec.c`, IDF 5.5) writes the nonce
+`ieee802154_transmit_security_config` (`esp_ieee802154_sec.c`, IDF 5.5.4) writes the nonce
 address (`SECURITY_ADDR0/1`, 0x12c/0x130), the 16-byte key (`SECURITY_KEY0..3`,
-0x134–0x140), the payload offset and `tx_security_en` (`SECURITY_CTRL`, 0x128) and clears
-the enable after the transmit — so that block round-trips here. No RX-side registers are
-programmed: decryption is software above the MAC (OpenThread's frame security processing;
-OpenThread's ESP32 port advertises `OT_RADIO_CAPS_TRANSMIT_SEC` only, Contiki does its
-AES-CCM* in software too), so the model passes secured frames through unencrypted and the
-crypto itself is **not modelled**. `--debug ieee802154`
+0x134–0x140), the payload offset and `tx_security_en` (`SECURITY_CTRL`, 0x128) — and the
+model now runs that engine at the TX/enhanced-ACK fetch: AES-CCM* (in
+`esp_periph::crypto`, not modelled per se as a register block) with the nonce built from
+those address bytes, the auxiliary header's frame counter (big-endian) and security
+level, the MHR up to the programmed `security_offset` as associated data, payload
+encrypted for levels 5–7 and authenticated-only for 1–3, the MIC written over the
+footer space the guest reserved. The guest's SRAM buffer is not modified — silicon encrypts
+a copy on the way out, only the air sees ciphertext. `ieee802154_sec_clear`'s behaviour
+is followed at every call site in `esp_ieee802154_dev.c`: the enable (only it — address,
+key and offset stay) is cleared on TX done, ACK TX done, TX abort and a stop that tears
+down a transmit, and a frame the engine refuses (security bit clear, unparseable header
+or a programmed offset that disagrees with it, reserved level 0/4, no room for the MIC,
+suppressed frame counter — the `TX_SEC_ERR_*` sub-reasons in `TX_STATUS.tx_security_error`,
+`hal/ieee802154_common_ll.h`) raises `TX_ABORT`/`TX_SECURITY_ERROR` instead of starting,
+or, for a guest enhanced ACK, `RX_ABORT`/`ENHACK_SECURITY_ERROR` with no ACK sent and the
+received frame handed up as the driver does. No RX-side registers exist in the header,
+the driver or the OpenThread port: decryption is software above the MAC (OpenThread
+core's `ProcessReceiveAesCcm`; its ESP32 port advertises `OT_RADIO_CAPS_TRANSMIT_SEC`
+only and with that cap its SubMac leaves TX security to this hardware, while Contiki
+does its AES-CCM* in software too), so a received secured frame reaches the guest buffer
+encrypted and untouched — deliberately. `--debug ieee802154`
 narrates commands, events and DMA; `--log-periph` reports the first touch of an offset the
 model does not interpret.
 
@@ -439,8 +454,9 @@ no display.
 - **BLE, the LP core** — nothing of that radio or the second core is modelled. The
   802.15.4 MAC sends, receives, acknowledges and filters (above), sends a guest's own
   generated version-2 enhanced ACK when it notifies (CSL/link-metric IEs included) and
-  synthesises one with the frame-pending bit when it does not, and does energy-based CCA;
-  MAC security registers round-trip but frames are not encrypted or decrypted by the model.
+  synthesises one with the frame-pending bit when it does not, does energy-based CCA, and
+  runs the TX AES-CCM* offload when `tx_security_en` is programmed (RX decryption stays
+  the guest's software, as on silicon).
 - **Peripherals on demand**: GDMA, I2C, SPI2, RMT, ADC, TWAI, PARL_IO. Each shows up as an
   unknown register with `--log-periph` the moment a firmware wants it. The registers hello_world
   still touches without a model are PMU, IO_MUX, HP_SYSTEM, APB_SARADC and a few LP blocks —

@@ -328,12 +328,17 @@ impl SocBus {
     /// The 802.15.4 TX DMA: `buf[0]` is the PSDU length including the 2-byte FCS the hardware
     /// appends, `buf[1..]` the MAC frame. A buffer outside SRAM or a length under 2 is a driver
     /// bug on real silicon too; here it is reported and the transmission carries no bytes.
+    /// `tx_loaded` runs the TX security engine over the fetched copy first (when
+    /// `tx_security_en` is programmed) and holds the frame as it goes on the air in
+    /// `tx_frame` — that, not the plaintext SRAM copy, is queued for the host; a
+    /// security refusal leaves `tx_frame` empty and queues nothing.
     fn radio_tx_fetch(&mut self) {
         let Some(addr) = self.periph.radio.tx_request.take() else { return };
         let psdu = self.radio_fetch_at(addr);
         if psdu.is_empty() { eprintln!("[802.15.4] TX_START with an empty or unmapped frame at {:#010x}", addr); }
-        self.radio154_push(psdu.clone());
         self.periph.radio.tx_loaded(psdu);
+        let on_air = self.periph.radio.tx_frame.clone();
+        self.radio154_push(on_air);
     }
 
     /// The frame at a `DMA_TX_ADDR` (see `radio_tx_fetch` for the layout), for a normal TX
