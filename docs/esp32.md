@@ -77,7 +77,7 @@ for Robots, see below; `waveshare-ros-driver,sim=HOST:PORT` links it to a physic
 WASM accepts the `esp32` chip identifier. Boot applications through ROM.
 
 T0/T1 and LACT use 64-bit counters and the shared timer stepping logic.
-LACT sleep-time RTC stepping and timer-group watchdog execution are not modeled. Peripheral extensions are separate changes in the stack.
+LACT sleep-time RTC stepping is not modeled. The timer-group watchdog stage ladder runs and raises its interrupt at the classic offsets; reset stages set a flag the SoC does not poll yet. Peripheral extensions are separate changes in the stack.
 
 Classic peripheral extensions include I2C0/1, sixteen LEDC channels, the eight PCNT units, MCPWM0/1,
 SPI2/3 with controller-local DMA, and eight RMT channels. SPI and RMT feed

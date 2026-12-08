@@ -1,5 +1,17 @@
 use esp_periph::{Device, RtcCntl, TimerGroup, RST_RTCWDT_SYS};
 
+/// The ESP-IDF task-WDT programming sequence (unlock, prescale, stage holds, enable, feed,
+/// INT_ENA), at the offsets both layouts share.
+fn timg_wdt_program(g: &mut TimerGroup, int_bit: u32, hold: u32, prescale: u32, stage0: u32) {
+    g.write(0x64, UNLOCK);
+    g.write(0x4c, prescale << 16);
+    g.write(0x50, hold);
+    g.write(0x48, stage0 << 29);
+    g.write(0x48, (1 << 31) | (stage0 << 29));   // WDT_EN, after wdt_hal_enable's feed
+    g.write(0x60, 1);                            // WDTFEED
+    g.write(0x70, 1 << int_bit);
+}
+
 const UNLOCK: u32 = 0x50d8_3aa1;
 const RESET_STAGE0: u32 = (1 << 31) | (3 << 28);
 
@@ -17,6 +29,91 @@ fn timer_one_alarm_has_an_independent_interrupt_source() {
     assert_eq!(Device::irq_sources(&group), 2, "clearing T0 preserves T1");
     group.write(0x7c, 2);
     assert_eq!(Device::irq_sources(&group), 0);
+}
+
+#[test]
+fn timg_wdt_stage0_interrupt_fires_feed_rearms_and_clear_restarts() {
+    let mut g = TimerGroup::new();               // S3/P4 layout: WDT is INT bit 2
+    timg_wdt_program(&mut g, 2, 5, 2, 1);        // stage 0 = interrupt, 5 prescaled ticks
+    assert_eq!(g.wdt_deadline(), Some(10));
+    g.tick(9);                                   // 4 prescaled steps (one APB tick of % residue)
+    assert_eq!(g.read(0x74) & 4, 0, "not yet expired");
+    g.write(0x60, 1);                            // feed before expiry
+    g.tick(9);
+    assert_eq!(g.read(0x74) & 4, 0, "feed restarted the countdown");
+    g.tick(1);
+    assert_eq!(g.read(0x74), 4, "stage 0 sets INT_RAW bit 2");
+    assert_eq!(g.read(0x78), 4, "INT_ST follows INT_ENA");
+    assert_eq!(Device::irq_sources(&g), 4, "third source (after T0, T1)");
+    g.write(0x70, 0);
+    assert_eq!(Device::irq_sources(&g), 0, "masked by INT_ENA, raw stays");
+    g.write(0x70, 4);
+    assert_eq!(Device::irq_sources(&g), 4);
+    g.write(0x7c, 4);                            // INT_CLR, as wdt_hal_handle_intr does after feeding
+    assert_eq!((g.read(0x74), Device::irq_sources(&g)), (0, 0));
+    g.write(0x60, 1);
+    g.tick(10);
+    assert_eq!(Device::irq_sources(&g), 4, "clear + feed re-arms stage 0");
+}
+
+#[test]
+fn timg_wdt_disabled_never_fires_and_registers_reset_to_header_defaults() {
+    let mut g = TimerGroup::new();
+    // IDF v5.5.4 esp32s3 timer_group_reg.h reset values (the C3's and C6's are the same).
+    assert_eq!(g.read(0x48), 0x4c000, "WDTCONFIG0: flashboot + reset lengths, stages off");
+    assert_eq!(g.read(0x4c), 1 << 16, "WDTCONFIG1 prescaler 1");
+    assert_eq!(g.read(0x50), 26_000_000, "STG0_HOLD default");
+    g.tick(1_000_000);
+    assert_eq!(g.read(0x74), 0, "WDT_EN clear at reset");
+    timg_wdt_program(&mut g, 2, 3, 1, 1);
+    g.write(0x48, 1 << 29);                      // WDT_EN = 0, stage 0 still interrupt
+    g.tick(1000);
+    assert_eq!((g.read(0x74), Device::irq_sources(&g)), (0, 0), "disabled watchdog never fires");
+    assert_eq!(g.wdt_deadline(), None);
+}
+
+#[test]
+fn timg_wdt_reset_stages_request_reset_and_the_ladder_walks_on_unfed() {
+    // Stage 0 interrupt (2 steps), stage 1 reset-system after 3 more steps: the S31 Mwdt's
+    // successive-hold ladder. Feeding at stage 0 (the IDF handler) never reaches stage 1.
+    let mut g = TimerGroup::new();
+    g.write(0x4c, 1 << 16);
+    g.write(0x50, 2); g.write(0x54, 3);
+    g.write(0x48, (1 << 31) | (1 << 29) | (3 << 27));
+    g.write(0x60, 1); g.write(0x70, 4);
+    g.tick(2);
+    assert_eq!((g.read(0x74) & 4, g.wdt_reset), (4, false), "stage 0 interrupt first");
+    g.tick(2);
+    assert!(!g.wdt_reset, "stage 1 hold not yet spent");
+    g.tick(1);
+    assert!(g.wdt_reset, "unfed stage 1 reset-system expires");
+    g.write(0x60, 1);                            // feed clears the request and restarts at stage 0
+    assert!(!g.wdt_reset);
+    g.tick(2);
+    assert_eq!(g.read(0x74) & 4, 4, "stage 0 again after feed");
+    // Stage 0 as reset-CPU is gated by PROCPU/APPCPU_RESET_EN (bits 13/12).
+    let mut g = TimerGroup::new();
+    timg_wdt_program(&mut g, 2, 2, 1, 2);
+    g.tick(2);
+    assert!(!g.wdt_reset, "reset-CPU without either CPU-reset enable does nothing");
+    let mut g = TimerGroup::new();
+    g.write(0x4c, 1 << 16); g.write(0x50, 2);
+    g.write(0x48, (1 << 31) | (2 << 29) | (1 << 13));
+    g.tick(2);
+    assert!(g.wdt_reset, "PROCPU_RESET_EN set: reset-CPU requests a reset");
+}
+
+#[test]
+fn timg_wdt_c3_c6_layout_puts_the_watchdog_on_int_bit_1() {
+    let mut g = TimerGroup::with_wdt_int_bit(1);
+    timg_wdt_program(&mut g, 1, 2, 1, 1);
+    g.tick(1);
+    assert_eq!(Device::irq_sources(&g), 0);
+    g.tick(1);
+    assert_eq!(g.read(0x74), 2, "WDT_INT_RAW is bit 1 (TIMG_WDT_INT_ENA_S) on C3/C6");
+    assert_eq!(Device::irq_sources(&g), 2, "second source (after the one timer)");
+    g.write(0x7c, 2);
+    assert_eq!(Device::irq_sources(&g), 0);
 }
 
 #[test]

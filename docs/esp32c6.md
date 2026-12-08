@@ -434,7 +434,7 @@ no display.
 - **The PHY's baseband calibration** (above): a stub, not a model.
 - **`--boot app`** maps the image through the unified MMU and jumps to it, but the system
   registers the bootloader would have set up are not preset; ROM boot is the tested path.
-- **Watchdogs.** The LP_WDT and the TIMG watchdogs are register RAM: they never fire.
+- **Watchdogs.** The LP_WDT is register RAM and never fires. The TIMG watchdogs run their stage ladder and raise the stage interrupt (INT bit 1 here); reset stages set a flag the SoC does not poll yet.
 - **WiFi** beyond one station: legacy rates only, no power save, no TSF.
 - **BLE, the LP core** — nothing of that radio or the second core is modelled. The
   802.15.4 MAC sends, receives, acknowledges and filters (above), sends a guest's own

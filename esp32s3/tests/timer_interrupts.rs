@@ -1,4 +1,4 @@
-use esp32s3::periph::{Peripherals, SRC_TG0_T1, SRC_TG1_T1};
+use esp32s3::periph::{Peripherals, SRC_TG0_T1, SRC_TG0_WDT, SRC_TG1_T1};
 
 #[test]
 fn both_timer_one_alarms_reach_the_s3_interrupt_matrix() {
@@ -15,6 +15,34 @@ fn both_timer_one_alarms_reach_the_s3_interrupt_matrix() {
         peripherals.write32(base + 0x7c, 2);
         assert_eq!(peripherals.source_status()[source / 32] & bit, 0);
     }
+}
+
+/// The timer-group watchdog's stage-0 interrupt reaches the S3 matrix as TG0_WDT (source 52):
+/// program stage 0 = interrupt with a 5-step hold at prescaler 2, i.e. 10 APB ticks (30 CPU
+/// cycles), feed it halfway, and watch INT_RAW bit 2 and the matrix source both come and go.
+#[test]
+fn timg0_watchdog_stage0_interrupt_reaches_the_s3_interrupt_matrix() {
+    let mut peripherals = Peripherals::new([0; 6]);
+    let t = 0x6001_f000;
+    peripherals.write32(t + 0x4c, 2 << 16);                    // prescaler 2
+    peripherals.write32(t + 0x50, 5);                          // STG0_HOLD
+    peripherals.write32(t + 0x48, (1 << 31) | (1 << 29));      // WDT_EN, stage 0 interrupt
+    peripherals.write32(t + 0x60, 1);                          // feed
+    peripherals.write32(t + 0x70, 4);                          // INT_ENA watchdog
+    let bit = 1 << (SRC_TG0_WDT % 32);
+    peripherals.tick(15);                                      // 5 APB ticks, half the hold in steps
+    peripherals.write32(t + 0x60, 1);                          // feed before expiry
+    peripherals.tick(27);                                      // 9 APB ticks: 4 steps since the feed
+    assert_eq!(peripherals.source_status()[SRC_TG0_WDT / 32] & bit, 0, "fed in time");
+    peripherals.tick(3);                                       // the 10th APB tick
+    assert_ne!(peripherals.source_status()[SRC_TG0_WDT / 32] & bit, 0, "stage 0 expired");
+    assert_ne!(peripherals.read32(t + 0x74) & 4, 0, "INT_RAW bit 2");
+    assert_ne!(peripherals.read32(0x600c_2190) & bit, 0, "CORE0_INTR_STATUS_REG_1");
+    peripherals.write32(t + 0x7c, 4);                          // INT_CLR
+    assert_eq!(peripherals.read32(t + 0x74) & 4, 0);
+    peripherals.write32(t + 0x60, 1);
+    peripherals.tick(30);
+    assert_ne!(peripherals.source_status()[SRC_TG0_WDT / 32] & bit, 0, "clear + feed re-arms");
 }
 
 /// q256: a busy round is one device tick, so a TIMG alarm inside it must not drop the steps after it.

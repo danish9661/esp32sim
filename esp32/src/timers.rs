@@ -43,6 +43,11 @@ impl ClassicTimer {
                 bits |= 1 << 7;
             }
         }
+        // The watchdog (raw bit 2) follows INT_ENA and WDTCONFIG0's LEVEL_INT_EN (bit 21;
+        // ESP-IDF v5.5.4 esp32 timer_group_reg.h): wdt_hal_init sets both for the task WDT.
+        if pending & (1 << 2) != 0 && self.timer.int_ena & (1 << 2) != 0 && self.timer.wdt_config0() & (1 << 21) != 0 {
+            bits |= 1 << 2;
+        }
         bits
     }
 }
@@ -88,6 +93,7 @@ impl Device for ClassicTimer {
             timer.step(ticks, u64::MAX, || *int_raw |= 1 << i);
         }
         self.lact.step(ticks, u64::MAX, || *int_raw |= 1 << 3);
+        self.timer.tick_wdt(ticks);
     }
 
     fn has_deadline(&self) -> bool {
@@ -96,7 +102,10 @@ impl Device for ClassicTimer {
 
     fn next_deadline(&self) -> Option<u64> {
         // Timer::deadline saturates; the 64-bit counters can overflow TimerGroup's 54-bit product.
-        self.timer.t.iter().chain([&self.lact]).filter_map(Timer::deadline).min()
+        let timers = self.timer.t.iter().chain([&self.lact]).filter_map(Timer::deadline).min();
+        match (timers, self.timer.wdt_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b),
+        }
     }
 }
 
@@ -183,6 +192,28 @@ mod tests {
         assert_eq!((t.read(0x9c), t.read(0xa0)), (0b1010, 0b1010), "INT_CLR T0");
         t.write(0xa4, 0b1010);
         assert_eq!((t.read(0x98), t.read(0x9c), t.read(0xa0), t.irq_sources()), (0xf, 0, 0, 0), "INT_ENA set, raw clear");
+    }
+
+    /// The shared watchdog ladder behind the classic offsets: stage 0 interrupt sets raw bit 2,
+    /// the line follows INT_ENA + LEVEL_INT_EN, and INT_CLR (0xa4) + feed re-arms it.
+    #[test]
+    fn watchdog_stage0_interrupt_fires_at_the_classic_offsets() {
+        let mut t = ClassicTimer::new(0);
+        t.write(0x4c, 1 << 16);
+        t.write(0x50, 3);
+        t.write(0x48, (1 << 31) | (1 << 29) | (1 << 21));   // EN, stage 0 interrupt, level int
+        t.write(0x60, 1);
+        t.write(0x98, 4);                                    // INT_ENA watchdog
+        t.tick(2);
+        assert_eq!(t.irq_sources(), 0);
+        t.tick(1);
+        assert_ne!(t.read(0x9c) & 4, 0, "INT_RAW bit 2");
+        assert_eq!(t.irq_sources(), 1 << 2, "WDTCONFIG0 LEVEL_INT_EN + INT_ENA");
+        t.write(0xa4, 4);
+        assert_eq!(t.irq_sources(), 0);
+        t.write(0x60, 1);
+        t.tick(3);
+        assert_eq!(t.irq_sources(), 1 << 2, "clear + feed re-arms");
     }
 
     #[test]

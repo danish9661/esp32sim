@@ -1142,4 +1142,5 @@ runs both: `web/wasm/fw/p4-hello.json` boots the rev < 3 hello_world (board `esp
 - **`Machine::run_until_cycle`** still schedules core 0 alone; nothing that drives the P4 needs it.
 - **Unmodelled blocks** hello_world touches: PMU, PVT, APB_SARADC, LP_WDT, LP_ANA_PERI, LP_ADC,
   KEYMNG, UART2-4, TRACE0/1, LP_UART, LP_PERI, LP_GPIO and DSI, all configuration the firmware
-  writes and reads back (`--log-periph` lists them). The watchdogs never fire.
+  writes and reads back (`--log-periph` lists them). The LP watchdog never fires; the TIMG
+  watchdog stage interrupt is modelled (reset stages set a flag the SoC does not poll yet).

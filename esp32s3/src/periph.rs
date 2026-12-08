@@ -320,8 +320,8 @@ device_set! { Peripherals; clock: (clock) CPU_HZ, [(ClockDomain::Systimer, 15), 
     0x2e "UART2" (uart[2]) => [SRC_UART2];
     0x38 "USB_SERIAL_JTAG" (usb) => [SRC_USB_SERIAL_JTAG];
     0x23 "SYSTIMER" (systimer) => [SRC_SYSTIMER_T0, SRC_SYSTIMER_T1, SRC_SYSTIMER_T2];
-    0x1f "TIMG0" (timg[0]) => [SRC_TG0_T0, SRC_TG0_T1];
-    0x20 "TIMG1" (timg[1]) => [SRC_TG1_T0, SRC_TG1_T1];
+    0x1f "TIMG0" (timg[0]) => [SRC_TG0_T0, SRC_TG0_T1, SRC_TG0_WDT];
+    0x20 "TIMG1" (timg[1]) => [SRC_TG1_T0, SRC_TG1_T1, SRC_TG1_WDT];
     0x19 "LEDC" optional (ledc) => [SRC_LEDC];
     0x1e "MCPWM0" optional (mcpwm[0]) => [SRC_PWM0];
     0x2c "MCPWM1" optional (mcpwm[1]) => [SRC_PWM1];
