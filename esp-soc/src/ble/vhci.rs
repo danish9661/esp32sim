@@ -73,18 +73,20 @@ pub struct TxPowerParams {
 /// an unset one then reads the DEFAULT fallback, as a connection's power starts from the
 /// default on the real controller (`examples/ble-tx-power-conn` in C3 full mode: a set for
 /// handle 2 while handle 1 is up fails and reads 255, and a reconnected handle 1 reads the
-/// DEFAULT fallback again, not the level the previous link set). `on_link` drops every
-/// connection slot when the live link changes, by `(handle, epoch)` (`Session::conn_link`),
-/// so no stale level survives a disconnect — not even a disconnect and reconnect, both
-/// reusing handle 1, that no TX-power call happened between. The peer model is single-link
-/// (handle always 1; see the `ble` module doc), so simultaneous-link independence is not
-/// modelled: a link change is the only independence there is to keep.
+/// DEFAULT fallback again, not the level the previous link set). `on_links` drops a
+/// connection slot when its own `(handle, epoch)` leaves the live set
+/// (`Session::conn_links`), so no stale level survives a disconnect — not even a
+/// disconnect and reconnect, both reusing handle 1, that no TX-power call happened
+/// between — while a second simultaneous link keeps its slot (and its epoch) untouched
+/// when the first ends: live handles are independent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TxPower {
     params: TxPowerParams,
     slots: [Option<u8>; 4],
-    conn: HashMap<u16, u8>,
-    link: Option<(u16, u64)>,
+    /// Per-connection levels by handle, with the epoch of the link that set them.
+    conn: HashMap<u16, (u64, u8)>,
+    /// The live `(handle, epoch)` pairs last observed (`on_link`/`on_links`).
+    link: HashMap<u16, u64>,
 }
 
 impl TxPower {
@@ -100,20 +102,28 @@ impl TxPower {
     const INIT: u32 = 3;
     const CONN: u32 = 4;
     pub fn new(params: TxPowerParams) -> Self {
-        Self { params, slots: [None; 4], conn: HashMap::new(), link: None }
+        Self { params, slots: [None; 4], conn: HashMap::new(), link: HashMap::new() }
     }
     pub fn reset(&mut self) {
         self.slots = [None; 4];
         self.conn.clear();
-        self.link = None;
+        self.link.clear();
     }
-    /// The link observed at a TX-power call, as `(handle, epoch)` (`Session::conn_link`):
-    /// when it differs from the last one seen (a disconnect, or a new link — a new epoch
-    /// even under a reused handle), every per-connection level goes, as on the controller.
+    /// The links observed at a TX-power call, as `(handle, epoch)` pairs
+    /// (`Session::conn_links`): a per-connection level survives only while its exact
+    /// `(handle, epoch)` is still live. A handle that ends, or returns under a new
+    /// epoch, loses its level; a simultaneous link that stays live keeps its own.
+    pub fn on_links(&mut self, connected: &[(u16, u64)]) {
+        let live: HashMap<u16, u64> = connected.iter().copied().collect();
+        self.conn.retain(|handle, value| live.get(handle) == Some(&value.0));
+        self.link = live;
+    }
+    /// Single-link form of `on_links`: `Some((handle, epoch))` for the one live link,
+    /// `None` for none.
     pub fn on_link(&mut self, connected: Option<(u16, u64)>) {
-        if self.link != connected {
-            self.conn.clear();
-            self.link = connected;
+        match connected {
+            Some(link) => self.on_links(&[link]),
+            None => self.on_links(&[]),
         }
     }
     fn slot(&self, enh_type: u32) -> usize {
@@ -122,23 +132,25 @@ impl TxPower {
     fn fallback(&self) -> u32 {
         self.slots[Self::DEFAULT as usize].map_or(u32::from(self.params.initial), u32::from)
     }
-    /// `connected` is the handle of the link that is up (`None` for none); callers pass it
-    /// through `on_link` first so a slot from a previous link is gone before it is read.
-    /// `esp_ble_tx_power_get_enhanced` (and the enhanced half of the legacy get).
-    pub fn get_enhanced(&self, enh_type: u32, handle: u16, ready: bool, connected: Option<u16>) -> u32 {
+    /// `connected` are the handles of the links that are up (empty for none); callers
+    /// pass the live set through `on_links` first so a slot from a previous link is gone
+    /// before it is read. `esp_ble_tx_power_get_enhanced` (and the enhanced half of the
+    /// legacy get).
+    pub fn get_enhanced(&self, enh_type: u32, handle: u16, ready: bool, connected: &[u16]) -> u32 {
         if enh_type > Self::CONN || !ready {
             return Self::INVALID;
         }
         if enh_type == Self::CONN {
-            if connected != Some(handle) {
+            if !connected.contains(&handle) {
                 return Self::INVALID;
             }
-            return self.conn.get(&handle).copied().map_or_else(|| self.fallback(), u32::from);
+            let level = self.conn.get(&handle).filter(|&&(epoch, _)| self.link.get(&handle).is_none_or(|&live| live == epoch)).map(|&(_, level)| level);
+            return level.map_or_else(|| self.fallback(), u32::from);
         }
         self.slots[self.slot(enh_type)].map_or_else(|| self.fallback(), u32::from)
     }
     /// `esp_ble_tx_power_set_enhanced` (and the enhanced half of the legacy set).
-    pub fn set_enhanced(&mut self, enh_type: u32, handle: u16, level: u32, ready: bool, connected: Option<u16>) -> u32 {
+    pub fn set_enhanced(&mut self, enh_type: u32, handle: u16, level: u32, ready: bool, connected: &[u16]) -> u32 {
         if enh_type > Self::CONN {
             return self.params.bad_type_rc;
         }
@@ -146,10 +158,11 @@ impl TxPower {
             return if ready { self.params.bad_level_rc } else { Self::FAIL };
         }
         if enh_type == Self::CONN {
-            if connected != Some(handle) {
+            if !connected.contains(&handle) {
                 return self.params.conn_refused_rc;
             }
-            self.conn.insert(handle, level as u8);
+            let epoch = self.link.get(&handle).copied().unwrap_or(0);
+            self.conn.insert(handle, (epoch, level as u8));
         } else {
             self.slots[self.slot(enh_type)] = Some(level as u8);
         }
@@ -166,13 +179,13 @@ impl TxPower {
             _ => None,
         }
     }
-    pub fn get_legacy(&self, ty: u32, ready: bool, connected: Option<u16>) -> u32 {
+    pub fn get_legacy(&self, ty: u32, ready: bool, connected: &[u16]) -> u32 {
         match Self::legacy(ty) {
             Some((enh, handle)) => self.get_enhanced(enh, handle, ready, connected),
             None => Self::INVALID,
         }
     }
-    pub fn set_legacy(&mut self, ty: u32, level: u32, ready: bool, connected: Option<u16>) -> u32 {
+    pub fn set_legacy(&mut self, ty: u32, level: u32, ready: bool, connected: &[u16]) -> u32 {
         match Self::legacy(ty) {
             Some((enh, handle)) => self.set_enhanced(enh, handle, level, ready, connected),
             None => self.params.bad_type_rc,
@@ -508,15 +521,15 @@ pub fn intercept<C: Core, B: VhciBus>(cpu: &mut C, bus: &mut B, redirect: impl F
         }
         Hook::PowerGet | Hook::PowerSet | Hook::PowerGetEnhanced | Hook::PowerSetEnhanced => {
             let ready = bus.ble().status != 0;
-            let connected = bus.ble().session.conn_handle();
-            let link = bus.ble().session.conn_link();
-            bus.ble().tx_power.on_link(link);
+            let connected = bus.ble().session.conn_handles();
+            let links = bus.ble().session.conn_links();
+            bus.ble().tx_power.on_links(&links);
             let (arg1, arg2) = (cpu.arg(bus, 1), cpu.arg(bus, 2));
             result = match hook {
-                Hook::PowerGet => bus.ble().tx_power.get_legacy(arg, ready, connected),
-                Hook::PowerSet => bus.ble().tx_power.set_legacy(arg, arg1, ready, connected),
-                Hook::PowerGetEnhanced => bus.ble().tx_power.get_enhanced(arg, arg1 as u16, ready, connected),
-                _ => bus.ble().tx_power.set_enhanced(arg, arg1 as u16, arg2, ready, connected),
+                Hook::PowerGet => bus.ble().tx_power.get_legacy(arg, ready, &connected),
+                Hook::PowerSet => bus.ble().tx_power.set_legacy(arg, arg1, ready, &connected),
+                Hook::PowerGetEnhanced => bus.ble().tx_power.get_enhanced(arg, arg1 as u16, ready, &connected),
+                _ => bus.ble().tx_power.set_enhanced(arg, arg1 as u16, arg2, ready, &connected),
             };
         }
     }
@@ -533,114 +546,114 @@ mod tests {
     fn tx_power_matches_the_c3_fixture_readbacks() {
         let mut tx = TxPower::default();
         // pre-init: gets are invalid, sets fail instead of faulting
-        assert_eq!(tx.get_legacy(11, false, None), TxPower::INVALID);
-        assert_eq!(tx.set_legacy(9, 12, false, None), TxPower::FAIL);
-        let (ready, conn) = (true, None);
-        assert_eq!(tx.get_legacy(11, ready, conn), 11);
-        assert_eq!(tx.get_legacy(9, ready, conn), 11);
-        assert_eq!(tx.get_legacy(10, ready, conn), 11);
-        assert_eq!(tx.get_legacy(0, ready, conn), TxPower::INVALID);
-        assert_eq!(tx.set_legacy(9, 11, ready, conn), 0);
-        assert_eq!(tx.get_legacy(9, ready, conn), 11);
-        assert_eq!(tx.set_legacy(11, 8, ready, conn), 0);
-        assert_eq!(tx.get_legacy(11, ready, conn), 8);
-        assert_eq!(tx.get_legacy(10, ready, conn), 8, "unset SCAN falls back to DEFAULT");
-        assert_eq!(tx.get_legacy(0, ready, conn), TxPower::INVALID, "CONN never falls back");
-        assert_eq!(tx.set_legacy(10, 10, ready, conn), 0);
-        assert_eq!(tx.get_legacy(10, ready, conn), 10);
-        assert_eq!(tx.set_legacy(0, 12, ready, conn), TxPower::FAIL);
-        assert_eq!(tx.set_legacy(99, 11, ready, conn), TxPower::NOT_SUPPORTED);
-        assert_eq!(tx.get_legacy(99, ready, conn), TxPower::INVALID);
-        assert_eq!(tx.set_legacy(9, 16, ready, conn), TxPower::FAIL);
-        assert_eq!(tx.get_legacy(9, ready, conn), 11, "a refused set keeps the old level");
-        assert_eq!(tx.set_enhanced(1, 0, 12, ready, conn), 0);
-        assert_eq!(tx.get_enhanced(1, 0, ready, conn), 12);
-        assert_eq!(tx.get_enhanced(1, 1, ready, conn), 12, "ADV handles share the slot");
-        assert_eq!(tx.get_legacy(9, ready, conn), 12);
-        assert_eq!(tx.set_enhanced(0, 0, 7, ready, conn), 0);
-        assert_eq!(tx.get_enhanced(0, 0, ready, conn), 7);
-        assert_eq!(tx.get_legacy(11, ready, conn), 7);
-        assert_eq!(tx.set_enhanced(2, 0, 11, ready, conn), 0);
-        assert_eq!(tx.get_enhanced(2, 0, ready, conn), 11);
-        assert_eq!(tx.get_legacy(10, ready, conn), 11);
-        assert_eq!(tx.get_enhanced(3, 0, ready, conn), 7, "unset INIT falls back to DEFAULT");
-        assert_eq!(tx.set_enhanced(3, 0, 6, ready, conn), 0);
-        assert_eq!(tx.get_enhanced(3, 0, ready, conn), 6);
-        assert_eq!(tx.get_enhanced(2, 0, ready, conn), 11);
-        assert_eq!(tx.set_enhanced(4, 0, 10, ready, conn), TxPower::FAIL);
-        assert_eq!(tx.get_enhanced(4, 0, ready, conn), TxPower::INVALID);
-        assert_eq!(tx.set_enhanced(99, 0, 11, ready, conn), TxPower::NOT_SUPPORTED);
-        assert_eq!(tx.get_enhanced(99, 0, ready, conn), TxPower::INVALID);
-        assert_eq!(tx.set_enhanced(1, 0, 16, ready, conn), TxPower::FAIL);
-        assert_eq!(tx.get_enhanced(1, 0, ready, conn), 12);
+        assert_eq!(tx.get_legacy(11, false, &[]), TxPower::INVALID);
+        assert_eq!(tx.set_legacy(9, 12, false, &[]), TxPower::FAIL);
+        let ready = true;
+        assert_eq!(tx.get_legacy(11, ready, &[]), 11);
+        assert_eq!(tx.get_legacy(9, ready, &[]), 11);
+        assert_eq!(tx.get_legacy(10, ready, &[]), 11);
+        assert_eq!(tx.get_legacy(0, ready, &[]), TxPower::INVALID);
+        assert_eq!(tx.set_legacy(9, 11, ready, &[]), 0);
+        assert_eq!(tx.get_legacy(9, ready, &[]), 11);
+        assert_eq!(tx.set_legacy(11, 8, ready, &[]), 0);
+        assert_eq!(tx.get_legacy(11, ready, &[]), 8);
+        assert_eq!(tx.get_legacy(10, ready, &[]), 8, "unset SCAN falls back to DEFAULT");
+        assert_eq!(tx.get_legacy(0, ready, &[]), TxPower::INVALID, "CONN never falls back");
+        assert_eq!(tx.set_legacy(10, 10, ready, &[]), 0);
+        assert_eq!(tx.get_legacy(10, ready, &[]), 10);
+        assert_eq!(tx.set_legacy(0, 12, ready, &[]), TxPower::FAIL);
+        assert_eq!(tx.set_legacy(99, 11, ready, &[]), TxPower::NOT_SUPPORTED);
+        assert_eq!(tx.get_legacy(99, ready, &[]), TxPower::INVALID);
+        assert_eq!(tx.set_legacy(9, 16, ready, &[]), TxPower::FAIL);
+        assert_eq!(tx.get_legacy(9, ready, &[]), 11, "a refused set keeps the old level");
+        assert_eq!(tx.set_enhanced(1, 0, 12, ready, &[]), 0);
+        assert_eq!(tx.get_enhanced(1, 0, ready, &[]), 12);
+        assert_eq!(tx.get_enhanced(1, 1, ready, &[]), 12, "ADV handles share the slot");
+        assert_eq!(tx.get_legacy(9, ready, &[]), 12);
+        assert_eq!(tx.set_enhanced(0, 0, 7, ready, &[]), 0);
+        assert_eq!(tx.get_enhanced(0, 0, ready, &[]), 7);
+        assert_eq!(tx.get_legacy(11, ready, &[]), 7);
+        assert_eq!(tx.set_enhanced(2, 0, 11, ready, &[]), 0);
+        assert_eq!(tx.get_enhanced(2, 0, ready, &[]), 11);
+        assert_eq!(tx.get_legacy(10, ready, &[]), 11);
+        assert_eq!(tx.get_enhanced(3, 0, ready, &[]), 7, "unset INIT falls back to DEFAULT");
+        assert_eq!(tx.set_enhanced(3, 0, 6, ready, &[]), 0);
+        assert_eq!(tx.get_enhanced(3, 0, ready, &[]), 6);
+        assert_eq!(tx.get_enhanced(2, 0, ready, &[]), 11);
+        assert_eq!(tx.set_enhanced(4, 0, 10, ready, &[]), TxPower::FAIL);
+        assert_eq!(tx.get_enhanced(4, 0, ready, &[]), TxPower::INVALID);
+        assert_eq!(tx.set_enhanced(99, 0, 11, ready, &[]), TxPower::NOT_SUPPORTED);
+        assert_eq!(tx.get_enhanced(99, 0, ready, &[]), TxPower::INVALID);
+        assert_eq!(tx.set_enhanced(1, 0, 16, ready, &[]), TxPower::FAIL);
+        assert_eq!(tx.get_enhanced(1, 0, ready, &[]), 12);
         // An established link (handle 1, as `examples/ble-tx-power-conn` records on the real
         // C3 controller) takes and reports its connection power, by enhanced and legacy
         // (CONN_HDL1 == 1) alike; an unset live slot reads the DEFAULT fallback (7 here).
         tx.on_link(Some((1, 1)));
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 7, "unset CONN reads DEFAULT");
-        assert_eq!(tx.set_enhanced(4, 1, 10, ready, Some(1)), 0);
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 10);
-        assert_eq!(tx.get_legacy(1, ready, Some(1)), 10, "legacy CONN_HDL1 is handle 1");
-        assert_eq!(tx.set_legacy(1, 12, ready, Some(1)), 0);
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 12);
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[1]), 7, "unset CONN reads DEFAULT");
+        assert_eq!(tx.set_enhanced(4, 1, 10, ready, &[1]), 0);
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[1]), 10);
+        assert_eq!(tx.get_legacy(1, ready, &[1]), 10, "legacy CONN_HDL1 is handle 1");
+        assert_eq!(tx.set_legacy(1, 12, ready, &[1]), 0);
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[1]), 12);
         // A handle that is not the live link is refused, as on the real controller.
-        assert_eq!(tx.set_enhanced(4, 2, 11, ready, Some(1)), TxPower::FAIL, "wrong handle set");
-        assert_eq!(tx.get_enhanced(4, 2, ready, Some(1)), TxPower::INVALID, "wrong handle get");
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 12, "live slot unchanged");
-        assert_eq!(tx.set_enhanced(4, 1, 16, ready, Some(1)), TxPower::FAIL, "bad level on a live link");
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 12);
+        assert_eq!(tx.set_enhanced(4, 2, 11, ready, &[1]), TxPower::FAIL, "wrong handle set");
+        assert_eq!(tx.get_enhanced(4, 2, ready, &[1]), TxPower::INVALID, "wrong handle get");
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[1]), 12, "live slot unchanged");
+        assert_eq!(tx.set_enhanced(4, 1, 16, ready, &[1]), TxPower::FAIL, "bad level on a live link");
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[1]), 12);
         // Disconnect: the slot can no longer be set or read.
         tx.on_link(None);
-        assert_eq!(tx.get_enhanced(4, 1, ready, None), TxPower::INVALID);
-        assert_eq!(tx.set_enhanced(4, 1, 11, ready, None), TxPower::FAIL);
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[]), TxPower::INVALID);
+        assert_eq!(tx.set_enhanced(4, 1, 11, ready, &[]), TxPower::FAIL);
         // Reconnect (same handle, new epoch, as `Session::conn_link` reports it): the
         // previous link's level is gone, DEFAULT fallback again.
         tx.on_link(Some((1, 2)));
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 7, "reconnect does not inherit the old link's level");
-        assert_eq!(tx.get_legacy(1, ready, Some(1)), 7);
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[1]), 7, "reconnect does not inherit the old link's level");
+        assert_eq!(tx.get_legacy(1, ready, &[1]), 7);
         // A disconnect and reconnect no TX-power call happened between (same handle, only
         // the epoch moves) likewise drops the slot: the epoch, not the handle, is the key.
-        assert_eq!(tx.set_enhanced(4, 1, 10, ready, Some(1)), 0);
+        assert_eq!(tx.set_enhanced(4, 1, 10, ready, &[1]), 0);
         tx.on_link(Some((1, 3)));
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 7, "an unobserved disconnect drops the slot too");
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[1]), 7, "an unobserved disconnect drops the slot too");
         // A different live handle likewise starts from DEFAULT, independent of the old one,
         // and the old handle's level is gone (not kept per handle) when it comes back.
-        assert_eq!(tx.set_enhanced(4, 1, 10, ready, Some(1)), 0);
+        assert_eq!(tx.set_enhanced(4, 1, 10, ready, &[1]), 0);
         tx.on_link(Some((2, 4)));
-        assert_eq!(tx.get_enhanced(4, 2, ready, Some(2)), 7, "second handle starts at DEFAULT");
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(2)), TxPower::INVALID, "previous handle is not live");
-        assert_eq!(tx.set_enhanced(4, 2, 13, ready, Some(2)), 0);
-        assert_eq!(tx.get_enhanced(4, 2, ready, Some(2)), 13);
+        assert_eq!(tx.get_enhanced(4, 2, ready, &[2]), 7, "second handle starts at DEFAULT");
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[2]), TxPower::INVALID, "previous handle is not live");
+        assert_eq!(tx.set_enhanced(4, 2, 13, ready, &[2]), 0);
+        assert_eq!(tx.get_enhanced(4, 2, ready, &[2]), 13);
         tx.on_link(Some((1, 5)));
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 7, "handle 1 does not resurrect its dropped level");
-        assert_eq!(tx.get_enhanced(4, 2, ready, Some(1)), TxPower::INVALID, "handle 2 is not live any more");
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[1]), 7, "handle 1 does not resurrect its dropped level");
+        assert_eq!(tx.get_enhanced(4, 2, ready, &[1]), TxPower::INVALID, "handle 2 is not live any more");
         tx.reset();
-        assert_eq!(tx.get_legacy(11, ready, conn), 11, "reset restores the seeded default");
-        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 11);
+        assert_eq!(tx.get_legacy(11, ready, &[]), 11, "reset restores the seeded default");
+        assert_eq!(tx.get_enhanced(4, 1, ready, &[1]), 11);
     }
 
     #[test]
     fn tx_power_params_cover_c6_alias_and_level_floor_and_classic_errors() {
         let mut c6 = TxPower::new(TxPowerParams { min_level: 3, max_level: 15, initial: 11, init_aliases_scan: true, bad_level_rc: TxPower::FAIL, bad_type_rc: TxPower::NOT_SUPPORTED, conn_refused_rc: TxPower::FAIL });
-        assert_eq!(c6.set_enhanced(3, 0, 6, true, None), 0, "C6 INIT");
-        assert_eq!(c6.get_enhanced(2, 0, true, None), 6, "aliases onto SCAN");
-        assert_eq!(c6.set_legacy(10, 3, true, None), 0);
-        assert_eq!(c6.get_enhanced(3, 0, true, None), 3);
-        assert_eq!(c6.set_legacy(9, 2, true, None), TxPower::FAIL, "below the C6 N15 floor");
+        assert_eq!(c6.set_enhanced(3, 0, 6, true, &[]), 0, "C6 INIT");
+        assert_eq!(c6.get_enhanced(2, 0, true, &[]), 6, "aliases onto SCAN");
+        assert_eq!(c6.set_legacy(10, 3, true, &[]), 0);
+        assert_eq!(c6.get_enhanced(3, 0, true, &[]), 3);
+        assert_eq!(c6.set_legacy(9, 2, true, &[]), TxPower::FAIL, "below the C6 N15 floor");
         let mut classic = TxPower::new(TxPowerParams { min_level: 0, max_level: 7, initial: 5, init_aliases_scan: false, bad_level_rc: 0x102, bad_type_rc: 0x102, conn_refused_rc: 0x102 });
-        assert_eq!(classic.get_legacy(11, true, None), 5);
-        assert_eq!(classic.set_legacy(9, 8, true, None), 0x102);
-        assert_eq!(classic.set_legacy(99, 5, true, None), 0x102);
-        assert_eq!(classic.set_legacy(9, 7, true, None), 0);
-        assert_eq!(classic.get_legacy(9, true, None), 7);
+        assert_eq!(classic.get_legacy(11, true, &[]), 5);
+        assert_eq!(classic.set_legacy(9, 8, true, &[]), 0x102);
+        assert_eq!(classic.set_legacy(99, 5, true, &[]), 0x102);
+        assert_eq!(classic.set_legacy(9, 7, true, &[]), 0);
+        assert_eq!(classic.get_legacy(9, true, &[]), 7);
         // The `examples/ble-tx-power-classic` sequence: a CONN set before any
         // connection is refused with the classic wrapper's ESP_ERR_INVALID_ARG
         // (IDF v5.5.4 esp32/bt.c:1999 maps every ble_txpwr_set failure to it),
         // not the C3 family's ESP_FAIL; on a live link the same set succeeds.
-        assert_eq!(classic.set_legacy(0, 5, true, None), 0x102, "CONN_HDL0 before connect");
-        assert_eq!(classic.get_legacy(0, true, None), TxPower::INVALID);
+        assert_eq!(classic.set_legacy(0, 5, true, &[]), 0x102, "CONN_HDL0 before connect");
+        assert_eq!(classic.get_legacy(0, true, &[]), TxPower::INVALID);
         classic.on_link(Some((1, 0)));
-        assert_eq!(classic.set_legacy(1, 5, true, Some(1)), 0);
-        assert_eq!(classic.get_legacy(1, true, Some(1)), 5);
+        assert_eq!(classic.set_legacy(1, 5, true, &[1]), 0);
+        assert_eq!(classic.get_legacy(1, true, &[1]), 5);
     }
 }

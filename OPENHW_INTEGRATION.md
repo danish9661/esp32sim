@@ -1869,3 +1869,41 @@ evidence-privacy passes.
 **Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 4,845,872 bytes, SHA-256
 `31810782a8732b0ebcd2e0a14d61a21c28406f5846b9d359bb4a8b65fad73358`, 125 exports;
 `wasm/openhw-bridge-exports.json` refreshed.
+
+## 34. Multi-link virtual peer: two simultaneous ACL links (2026-12-09, branch `fix/multi-link`)
+
+The §33 Option B single-link model is superseded in the virtual/forwarded
+path (`esp-soc` `Session`): the built-in controller and the peer now hold up
+to `MAX_LINKS` (2) ACL links, handles allocated lowest-free from 1 (reused
+once freed, at a fresh epoch). `LE_Create_Connection` refuses with 0x0c
+only when both handles are taken; a scripted second `connect` fires after
+the guest re-advertises while connected. Each link keeps its own ACL
+reassembly, withheld buffer credits, peer pending ATT request, discovery
+state, peripheral value and raw-session guest-side state; HCI disconnect
+and peer disconnect end only their handle. Scripted/raw ATT commands
+address the lowest-handle peer-central link (documented on
+`Peer::script_target`); guest-central links are served per handle.
+`Session::conn_handles`/`conn_links` report every live `(handle, epoch)`;
+`conn_handle`/`conn_link` remain as lowest-link compat wrappers.
+`TxPower` CONN slots are now keyed by `(handle, epoch)` in a live-set
+map (`on_links`): ending one link drops only its slot, the surviving
+link keeps its level, and a reconnected handle starts at the DEFAULT
+fallback. Both VHCI hooks (Xtensa `vhci.rs`, C6 `ble.rs`) sync the full
+live set per TX-power call. Forwarded HCI is unchanged on the wire:
+plain mode still owns no controller state, and compat mode's built-in
+answer controller is the same multi-link `Controller`.
+
+Guest proof: `wasm/openhw-probe/micropython-ble-two-link-proof.mjs`
+(MicroPython C3 `advertise2.py`, re-advertising on connect) over a
+rebuilt bridge: guest prints `MPY2-CONNECTED 1` and `2` with the host
+peer reporting handles 0x0001/0x0002, a write lands on link 1, link 1
+disconnects, a read on link 2 returns the written value, link 2
+disconnects — all checks green (`wasm/openhw-mpy-c3-advertise2-evidence.json`).
+Single-link evidence unchanged: CLI `ble` suite 19/19 (incl. tx-power
+fixtures), `ble-hci-bumble-plain-proof` c3 exit 0 on the rebuilt bridge.
+
+Remaining limit: C3 full mode (`esp32c3/src/ble_lc.rs`, real guest
+controller library) still holds one central `connection`; two-link
+guest-central is unmodelled there. Raw ATT host events (`AttEvent`)
+carry no handle: with two links the raw session is the script-target
+link only, and its `Disconnected` end does not name a handle.
