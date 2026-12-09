@@ -1,0 +1,121 @@
+{
+  "chip": "esp32",
+  "mode": "plain external (WASM ABI 1 = esp-soc session mode 0; page responder answers HCI commands, built-in controller answers nothing)",
+  "firmware": {
+    "rom.elf": "920b70635440517866aab2230964a570d2cf2b676658d93c52fbac108c1cca31",
+    "bootloader.bin": "f508dfe30f34c2490ec08caaa96f20dc2853f66a0a92f6fb759b205e82924f29",
+    "ptable.bin": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1",
+    "app.bin": "86c96fe0374050d4b3702898b58a068d810346d805f8f912f9d5a67120ba7b96",
+    "app.elf": "b9f4e06e62a63fbdb314bf4f68e325eff3da488d5e9641c5f8ffad775ab95e5d"
+  },
+  "wasm": "wasm/esp32sim-bridge.wasm",
+  "wasmSha256": "2ee852c90949bb635a2bc1119391a9c49ef4984c65ea72772763b7e6c07bb3af",
+  "advertisingAtMs": 1143.967707,
+  "connected": true,
+  "hciCount": 43,
+  "firstHci": {
+    "atMs": 639.5415800000001,
+    "hex": "01030c00",
+    "opcode": "0x0c03"
+  },
+  "advertisingEnable": {
+    "atMs": 1143.957656,
+    "hex": "010a200101",
+    "opcode": "0x200a"
+  },
+  "attRead": "0b48656c6c6f20576f726c642073617973204e65696c",
+  "attReadText": "Hello World says Neil",
+  "attWrite": "13",
+  "eventsPushed": [
+    "040e0401030c00",
+    "040e0b01051000fb000008000000",
+    "040e0401310c00",
+    "040e040109fd00",
+    "040e0401330c00",
+    "040e0c0101100008000008ffff0000",
+    "040e0a01091000010000495302",
+    "040e44010210002000800000d000ab0000f0000000f822000008000000040000f7ffff080000000000f80700000004000000000000000000000000000000000000000000000000"
+  ],
+  "hciTail": [
+    {
+      "atMs": 834.0149690000001,
+      "hex": "01182000",
+      "opcode": "0x2018"
+    },
+    {
+      "atMs": 1115.46362,
+      "hex": "010a200100",
+      "opcode": "0x200a"
+    },
+    {
+      "atMs": 1118.889991,
+      "hex": "010820201502010611074b9131c3c9c5cc8f9e45b51f01c2af4f00000000000000000000",
+      "opcode": "0x2008"
+    },
+    {
+      "atMs": 1123.072691,
+      "hex": "0109202017020a031309424c4520536572766572204578616d706c650000000000000000",
+      "opcode": "0x2009"
+    },
+    {
+      "atMs": 1138.86688,
+      "hex": "010a200100",
+      "opcode": "0x200a"
+    },
+    {
+      "atMs": 1141.368336,
+      "hex": "0106200f200040000000000000000000000700",
+      "opcode": "0x2006"
+    },
+    {
+      "atMs": 1142.741591,
+      "hex": "010a200100",
+      "opcode": "0x200a"
+    },
+    {
+      "atMs": 1143.957656,
+      "hex": "010a200101",
+      "opcode": "0x200a"
+    },
+    {
+      "atMs": 1500.8998000000001,
+      "hex": "01350c050101000100",
+      "opcode": "0x0c35"
+    },
+    {
+      "atMs": 1503.9360550000001,
+      "hex": "0201001a00160004000b48656c6c6f20576f726c642073617973204e65696c",
+      "opcode": "0x0001"
+    },
+    {
+      "atMs": 1524.457222,
+      "hex": "01350c050101000100",
+      "opcode": "0x0c35"
+    },
+    {
+      "atMs": 1526.495936,
+      "hex": "02010005000100040013",
+      "opcode": "0x0001"
+    }
+  ],
+  "wallMs": 1543.496926,
+  "cycles": 640000801,
+  "insns": 29102920,
+  "slices": 12800,
+  "bleLines": [],
+  "checks": {
+    "booted": true,
+    "plainForwardingInstalled": true,
+    "noBuiltInControllerLines": true,
+    "hciPublished": true,
+    "advertising": true,
+    "connectionEventAccepted": true,
+    "attRead": true,
+    "attWrite": true,
+    "runClean": true
+  },
+  "allGreen": true,
+  "serialTail": "ode:DIO, clock div:1\r\nload:0x3fff0030,len:4876\r\nho 0 tail 12 room 4\r\nload:0x40078000,len:16560\r\nload:0x40080400,len:3500\r\nentry 0x400805b4\r\nStarting BLE work!\r\nCharacteristic defined! Now you can read it in your phone!\r\n",
+  "logsTail": [],
+  "note": "plain external counterpart of ble-hci-classic-proof.mjs (compat mode 2); before the 0x1004 page fix in ble-hci-controller.mjs the guest stopped after 0x2008/0x2009 with no 0x200a (§32)"
+}
