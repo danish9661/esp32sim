@@ -959,6 +959,9 @@ impl Session {
         self.advance_to(self.cycles);
     }
     pub fn is_connected(&self) -> bool { self.peer.connected }
+    /// The live link's connection handle: the one handle the peer assigns
+    /// (`HANDLE`, 1) while a link is up, `None` when it is not.
+    pub fn conn_handle(&self) -> Option<u16> { self.peer.connected.then_some(HANDLE) }
     /// `Peer::set_nearby`, then what it sent goes out.
     pub fn set_nearby(&mut self, list: Vec<Nearby>) {
         self.peer.set_nearby(list);
@@ -984,6 +987,23 @@ mod tests {
         cmd(c, 0x200a, &[1]);
         c.command("connect").unwrap();
         while c.pop_packet().is_some() {}
+    }
+    #[test]
+    fn conn_handle_is_the_peer_handle_only_while_connected() {
+        // What the virtual VHCI/C6 TX-power hooks key CONN slots by: no handle before
+        // the scripted connect, handle 1 on the link, none again after disconnect,
+        // and a fresh link reports the same handle 1 (`TxPower::on_link` drops the
+        // previous link's slots when the observed handle changes through None).
+        let mut c = Session::default();
+        assert_eq!(c.conn_handle(), None);
+        connect(&mut c);
+        assert_eq!(c.conn_handle(), Some(1));
+        c.command("disconnect").unwrap();
+        assert_eq!(c.conn_handle(), None);
+        connect(&mut c);
+        assert_eq!(c.conn_handle(), Some(1));
+        c.reset();
+        assert_eq!(c.conn_handle(), None);
     }
     #[test]
     fn br_edr_inquiry_and_connection_have_minimum_hci_events() {
