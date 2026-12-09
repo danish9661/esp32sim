@@ -14,7 +14,7 @@ use esp_periph::twai::{CanFrame, Twai, FLAG_BRS, FLAG_EXT, FLAG_FD, FLAG_RTR};
 /// The controller `ctrl` of a machine, if the chip has one: S3/C3/classic have TWAI0 only,
 /// the C6 TWAI0/1, the P4 TWAI0/1/2. The P4+C6 co-simulation and the S31 (whose memory map
 /// this tree has not verified against IDF v6.1 headers yet) answer `None` — unsupported.
-fn ctrl_mut<'a>(m: &'a mut MachineKind, ctrl: u32) -> Option<&'a mut Twai> {
+fn ctrl_mut(m: &mut MachineKind, ctrl: u32) -> Option<&mut Twai> {
     match m {
         MachineKind::S3(m) if ctrl == 0 => Some(&mut m.bus.periph.twai),
         MachineKind::C3(m) if ctrl == 0 => Some(&mut m.bus.periph.twai),

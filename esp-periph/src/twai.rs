@@ -62,7 +62,7 @@ impl CanFrame {
     }
     /// The `FLAG_*` bitmask the host ABI carries beside the payload pointer.
     pub fn flags(&self) -> u32 {
-        (self.ext as u32) * FLAG_EXT | (self.rtr as u32) * FLAG_RTR | (self.fd as u32) * FLAG_FD | (self.brs as u32) * FLAG_BRS
+        ((self.ext as u32) * FLAG_EXT) | ((self.rtr as u32) * FLAG_RTR) | ((self.fd as u32) * FLAG_FD) | ((self.brs as u32) * FLAG_BRS)
     }
     /// The DLC field value for this frame: the byte count classically, the FD table value with FDF.
     pub fn dlc(&self) -> u8 { if self.fd { len2dlc(self.len) } else { self.len.min(15) } }
@@ -140,7 +140,7 @@ impl Twai {
     fn in_reset(&self) -> bool { self.mode & MODE_RM != 0 }
     fn listen_only(&self) -> bool { self.mode & MODE_LOM != 0 }
     fn error_status(&self) -> bool { self.tec >= self.ewl || self.rec >= self.ewl }
-    fn bus_off(&self) -> bool { self.tec >= 255 }
+    fn bus_off(&self) -> bool { self.tec == 255 }
     fn err_passive(&self) -> bool { self.tec >= 128 || self.rec >= 128 }
 
     /// Latch EI/EPI on ES/BS/error-passive transitions, as the HAL decode expects (twai_hal_v1.c).
@@ -316,7 +316,7 @@ impl crate::Device for Twai {
             0x34 => u32::from(self.ewl),
             0x38 => u32::from(self.rec),
             0x3c => u32::from(self.tec),
-            0x40..=0x70 if off % 4 == 0 => self.window_read(((off - 0x40) / 4) as usize),
+            0x40..=0x70 if off.is_multiple_of(4) => self.window_read(((off - 0x40) / 4) as usize),
             0x74 => (self.rx.len() & 0x7f) as u32,
             _ => self.ram.read(off),
         }
@@ -335,7 +335,7 @@ impl crate::Device for Twai {
             0x34 if self.in_reset() => { self.ewl = v as u8; self.refresh_errors(); }
             0x38 if self.in_reset() => { self.rec = v as u8; self.refresh_errors(); }
             0x3c if self.in_reset() => { self.tec = v as u8; self.refresh_errors(); }
-            0x40..=0x70 if off % 4 == 0 => self.window_write(((off - 0x40) / 4) as usize, v),
+            0x40..=0x70 if off.is_multiple_of(4) => self.window_write(((off - 0x40) / 4) as usize, v),
             _ => { self.ram.write(off, v); }
         }
         crate::WriteEffect::NONE
@@ -361,7 +361,7 @@ mod tests {
         t.write(0x34, 96);                                               // EWL
         t.write(0x38, 0); t.write(0x3c, 0);                              // REC, TEC
         // 500 kbit/s from an 80 MHz source: BRP 10 (field 4), SJW 1, TSEG1 11, TSEG2 4 (presets)
-        t.write(0x18, 4 | (0 << 14));
+        t.write(0x18, 4);
         t.write(0x1c, 10 | (3 << 4));
         t.write(0x10, 0xff);                                             // IER: everything
         t.write(0x00, MODE_RM | MODE_AFM);                               // operating mode bits
@@ -459,7 +459,7 @@ mod tests {
     fn classic_brp_divbit_doubles_the_prescaler() {
         let mut t = started(true);
         t.write(0x00, MODE_RM | MODE_AFM);
-        t.write(0x18, 3 | (0 << 6));                                     // field 3: (3+1)*2 = 8
+        t.write(0x18, 3);                                                // field 3: (3+1)*2 = 8
         t.write(0x1c, 10 | (3 << 4));                                    // 1 + 11 + 4 = 16 tq
         t.write(0x10, 1 << 4);                                           // brp_div (not an interrupt)
         t.write(0x00, MODE_AFM);
