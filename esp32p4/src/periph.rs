@@ -604,6 +604,22 @@ pub struct Peripherals {
 device_set! { Peripherals; clock: (clock) CPU_HZ, [(ClockDomain::Xtal, 9), (ClockDomain::Apb, 9), (ClockDomain::RtcSlow, 2647), (ClockDomain::Cpu, 1)];
     0x20800 "CLIC" (clic) => [];
     0x50000 "USB_OTG" optional (usb_otg) => [src::USB_OTG];
+    // the data FIFOs (0x1000..0xffff) alias-dispatch into the same core: fifo[ep] at +0x1000 ep
+    0x50001 "USB_OTG" alias (usb_otg) delta 0x1000 => [];
+    0x50002 "USB_OTG" alias (usb_otg) delta 0x2000 => [];
+    0x50003 "USB_OTG" alias (usb_otg) delta 0x3000 => [];
+    0x50004 "USB_OTG" alias (usb_otg) delta 0x4000 => [];
+    0x50005 "USB_OTG" alias (usb_otg) delta 0x5000 => [];
+    0x50006 "USB_OTG" alias (usb_otg) delta 0x6000 => [];
+    0x50007 "USB_OTG" alias (usb_otg) delta 0x7000 => [];
+    0x50008 "USB_OTG" alias (usb_otg) delta 0x8000 => [];
+    0x50009 "USB_OTG" alias (usb_otg) delta 0x9000 => [];
+    0x5000a "USB_OTG" alias (usb_otg) delta 0xa000 => [];
+    0x5000b "USB_OTG" alias (usb_otg) delta 0xb000 => [];
+    0x5000c "USB_OTG" alias (usb_otg) delta 0xc000 => [];
+    0x5000d "USB_OTG" alias (usb_otg) delta 0xd000 => [];
+    0x5000e "USB_OTG" alias (usb_otg) delta 0xe000 => [];
+    0x5000f "USB_OTG" alias (usb_otg) delta 0xf000 => [];
     0x20801 "CLIC_CTRL" alias (clic) delta 0x1000 => [];
     0x20810 "CLIC_OTHER" alias (clic) delta 0x10000 => [];
     0x20811 "CLIC_OTHER_CTRL" alias (clic) delta 0x11000 => [];

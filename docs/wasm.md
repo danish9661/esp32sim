@@ -542,6 +542,46 @@ Deterministic hosts may skip the worker and call the ABI directly around
 `esp32sim_run`; `wasm/openhw-probe/twai-two-instance-proof.mjs` pumps two C6s that way
 (OBD-II request/response plus a crafted extended-ID frame). The host-bridge experiment
 (`esp32sim_new_bridge`) does not carry CAN: frames enter only through this ABI.
+## USB: the page as the host on the cable
+
+On a chip with a USB-OTG device port (ESP32-S3, ESP32-P4, ESP32-S31) the page can be the USB
+host on the other end of the cable: `esp32sim_usb_attach` plugs the engine's virtual host
+(`esp_periph::usb_otg::UsbLink`, the same cable the CLI's `--usb-host` drives natively, MSC
+and CDC included) into the guest's port, and the page drives it one request at a time —
+port operations, control transfers, bulk IN/OUT — collecting each completion after the guest
+has run. The guest answers as whatever firmware it runs: a TinyUSB CDC-ACM device (slave
+FIFO mode on the S3, buffer DMA on the P4) enumerates and echoes bulk data through this ABI
+exactly as it does under `--usb-host`:
+
+| `esp32sim_usb_attach(e)` | Plug the virtual host into the port (unpowered). 0 attached; 1 no USB-OTG port on this chip; 2 null emulator; 3 already attached. |
+| `esp32sim_usb_port_op(e, op)` | Queue one port operation: 0 VBUS on, 1 VBUS off, 2 bus reset, 3 suspend, 4 resume. 0 queued; 1 no host attached; 2 bad arguments (null emulator, op outside 0..=4); 3 the previous request is untaken. |
+| `esp32sim_usb_submit_control(e, setup, data, len, mps)` | Queue a control transfer: `setup` is the 8-byte SETUP packet, `data`/`len` the OUT data stage (0 for a read; direction and `wLength` come from `setup`), `mps` the EP0 packet size (8, 16, 32 or 64). The completion's data is the IN data stage. Codes as `port_op` (3 also when busy). |
+| `esp32sim_usb_submit_bulk_out(e, ep, mps, data, len)` | Queue a bulk OUT of `len` bytes (at most 1 MiB; 0 queues a zero-length packet) to endpoint number `ep` (0..=15) at packet size `mps` (1..=2048). Codes as `port_op`, plus 2 for bad ep/mps/len or a null data pointer. |
+| `esp32sim_usb_submit_bulk_in(e, ep, mps, len)` | Queue a bulk IN of up to `len` bytes (at most 1 MiB) from endpoint `ep` at packet size `mps`; a short packet or `len` bytes ends it. Codes as `port_op`, plus 2 for bad ep/mps/len. |
+| `esp32sim_usb_port(e)` | Port status packed as bits: 0 VBUS power, 1 connected (pull-up seen), 2 enabled (reset done), 3 suspended, 4 remote wakeup, 8..9 speed (0 none, 1 full, 2 high). `0xffffffff` when no host is attached. |
+| `esp32sim_usb_take(e)` | Drain the finished request's completion (replacing the previous one) and return 1, or 0 when nothing has finished. Bus time passes only while the guest runs (`esp32sim_run`), so submit, run, then take. |
+| `esp32sim_usb_outcome(e)` / `esp32sim_usb_packets(e)` / `esp32sim_usb_naks(e)` | The taken completion's outcome (0 done, 1 stall, 2 babble, 3 disconnected, 4 not running, 5 cancelled), packet count and NAK count. Valid only after `take` returned 1. |
+| `esp32sim_usb_ptr(e)` / `esp32sim_usb_len(e)` | The taken completion's data (IN/control-read bytes), valid until the next `take` or emulator deletion; null/0 when nothing was taken. |
+
+Enumeration is the page's job: VBUS on, wait for `port` bit 1, reset, then the chapter-9
+sequence (`GET_DESCRIPTOR` device at `mps` 8 first, re-read at the descriptor's
+`bMaxPacketSize0`, `SET_ADDRESS`, configuration and strings, `SET_CONFIGURATION`) — the
+descriptor parsing and timings in `esp_soc::usb_host` (`UsbHost::enumerate`) are the native
+reference for what a host sends. One request is in flight at a time: a second submit returns
+3 until the first completion is taken.
+
+The worker (both `worker.js` copies) mirrors this as `{ op: 'usb', id, action, ... }`,
+answered by `{ usbDone: id, ok, rc, ... }` with the ABI's codes: `action: 'attach'`,
+`'status'` (adds `port`), `'portOp'` with `op2` 0..=4, `'control'` with `setup` (8 bytes),
+optional `data` and `mps`, `'bulkOut'` with `ep`, `mps`, `data`, `'bulkIn'` with `ep`, `mps`,
+`len`, and `'take'`, which on success adds `outcome`, `packets`, `naks` and the completion's
+`data` as a transferred ArrayBuffer, or answers `rc: 6` when nothing has finished yet (poll
+it after run slices). There is no push mirror: the page drives the host loop itself.
+
+Limits: this is the page as *host* against a guest *device*. Guest firmware in USB host mode
+is not modelled (the DWC2 host side does not exist), so a page cannot be the device a guest
+host talks to; interrupt/isochronous endpoints ride the bulk submit calls at request
+granularity (no per-(micro)frame scheduling), and transfers cap at 1 MiB each.
 
 ## NAT through the page
 

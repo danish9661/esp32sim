@@ -366,6 +366,22 @@ device_set! { Peripherals; clock: (clock) CPU_HZ, [(ClockDomain::Systimer, 15), 
     0x3c "RSA" (rsa) => [SRC_RSA];
     0x06 "FE" (fe) @ 0x174..=0x177 => [];
     0x80 "USB_OTG" optional (usb_otg) => [SRC_USB_OTG];
+    // the data FIFOs (0x1000..0xffff) alias-dispatch into the same core: fifo[ep] at +0x1000 ep
+    0x81 "USB_OTG" alias (usb_otg) delta 0x1000 => [];
+    0x82 "USB_OTG" alias (usb_otg) delta 0x2000 => [];
+    0x83 "USB_OTG" alias (usb_otg) delta 0x3000 => [];
+    0x84 "USB_OTG" alias (usb_otg) delta 0x4000 => [];
+    0x85 "USB_OTG" alias (usb_otg) delta 0x5000 => [];
+    0x86 "USB_OTG" alias (usb_otg) delta 0x6000 => [];
+    0x87 "USB_OTG" alias (usb_otg) delta 0x7000 => [];
+    0x88 "USB_OTG" alias (usb_otg) delta 0x8000 => [];
+    0x89 "USB_OTG" alias (usb_otg) delta 0x9000 => [];
+    0x8a "USB_OTG" alias (usb_otg) delta 0xa000 => [];
+    0x8b "USB_OTG" alias (usb_otg) delta 0xb000 => [];
+    0x8c "USB_OTG" alias (usb_otg) delta 0xc000 => [];
+    0x8d "USB_OTG" alias (usb_otg) delta 0xd000 => [];
+    0x8e "USB_OTG" alias (usb_otg) delta 0xe000 => [];
+    0x8f "USB_OTG" alias (usb_otg) delta 0xf000 => [];
     0x28 "SDMMC" optional (sdmmc) => [SRC_SDIO_HOST];
 }
 
