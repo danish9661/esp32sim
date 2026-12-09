@@ -58,6 +58,8 @@ pub struct Emu {
     /// the last drained outbox: (1 text | 2 binary, payload), addressed by index from JS
     out: Vec<(u8, Vec<u8>)>,
     ethernet_out: Vec<Vec<u8>>,
+    /// EAP packets from the station last taken by `esp32sim_wifi_radius_take` (enterprise APs)
+    radius_out: Vec<Vec<u8>>,
     espnow_out: Vec<Vec<u8>>,
     /// 802.15.4 PSDUs the C6 guest started sending (with the channel each started on),
     /// last taken by `esp32sim_radio154_take`.
@@ -296,7 +298,7 @@ unsafe fn new_impl(board: *const u8, board_len: usize, flash_mb: u32, psram_mb: 
     Box::into_raw(Box::new(Emu {
         m,
         bridge: bridge_state,
-        out: Vec::new(), ethernet_out: Vec::new(), espnow_out: Vec::new(), radio154_out: Vec::new(), ble_out: String::new(), hci_tx: Vec::new(), ble_forward: 0, nat: None, nat_out: Vec::new(), nat_left: Vec::new(), netmon: false,
+        out: Vec::new(), ethernet_out: Vec::new(), radius_out: Vec::new(), espnow_out: Vec::new(), radio154_out: Vec::new(), ble_out: String::new(), hci_tx: Vec::new(), ble_forward: 0, nat: None, nat_out: Vec::new(), nat_left: Vec::new(), netmon: false,
         booted: false, rom_loaded: false,
         #[cfg(target_arch = "wasm32")]
         jit: BrowserJit::default(),

@@ -33,12 +33,12 @@ pub unsafe extern "C" fn esp32sim_wifi(e: *mut Emu, spec: *const u8, len: usize)
     };
     let mut cfgs = cfgs.into_iter();
     let Some(first) = cfgs.next() else { return 1; };
-    log(&format!("[emu] virtual AP '{}' ({}), subnet 10.0.2.0/24, no NAT in the browser", first.ssid, if first.psk.is_some() { "WPA2-PSK" } else { "open" }));
+    log(&format!("[emu] virtual AP '{}' ({}), subnet 10.0.2.0/24, no NAT in the browser", first.ssid, first.security.label()));
     // the same access point and network behind every chip's MAC; no NAT in the browser
     super::nat::end_relay(e);   // a new network has no relay until esp32sim_nat_relay
     if let Err(reason) = e.m.attach_wifi(first) { log(&format!("[emu] wifi: {reason}")); return 1; }
     for cfg in cfgs {
-        log(&format!("[emu] virtual AP '{}' bssid {} channel {} ({}), the same network", cfg.ssid, esp_soc::wifi::mac_str(&cfg.bssid), cfg.channel, if cfg.psk.is_some() { "WPA2-PSK" } else { "open" }));
+        log(&format!("[emu] virtual AP '{}' bssid {} channel {} ({}), the same network", cfg.ssid, esp_soc::wifi::mac_str(&cfg.bssid), cfg.channel, cfg.security.label()));
         if let Err(reason) = e.m.add_wifi_ap(cfg) { log(&format!("[emu] wifi: {reason}")); return 1; }
     }
     0
@@ -155,6 +155,116 @@ pub unsafe extern "C" fn esp32sim_wifi_sta(e: *mut Emu, spec: *const u8, len: us
     match e.m.attach_wifi_station(cfg) {
         Ok(()) => 0,
         Err(reason) => { log(&format!("[emu] wifi-sta: {reason}")); 1 }
+    }
+}
+
+/// Switch the packet-level RADIUS relay on or off for an enterprise access point
+/// (`esp32sim_wifi` with `mode=wpa2-ent` or `mode=wpa3-ent`): EAP packets from the
+/// station then queue for the host instead of being dropped, one complete EAP packet
+/// per item. The spec text is `` (enable), `enable=1`, `1`, `enable=0` or `0`; the
+/// engine never sees a RADIUS server address or secret — the host outside the emulator
+/// speaks RADIUS (docs/wasm.md, "WPA3 and Wi-Fi Enterprise"). Returns 0, or 1 with the
+/// reason on `host_log` (bad spec, no enterprise access point, no WiFi).
+///
+/// # Safety
+/// `e` must point to a live emulator or be null (refused with 1). For nonzero `len`,
+/// `spec` must be non-null and readable for `len` bytes throughout this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_wifi_radius(e: *mut Emu, spec: *const u8, len: usize) -> u32 {
+    if e.is_null() || (len != 0 && spec.is_null()) {
+        log("[emu] wifi-radius: null emulator or spec");
+        return 1;
+    }
+    // SAFETY: checked above.
+    let e = unsafe { &mut *e };
+    // SAFETY: the caller provides a readable spec buffer for this call.
+    let spec = match std::str::from_utf8(unsafe { bytes(spec, len) }) {
+        Ok(s) => s.trim(),
+        Err(_) => { log("[emu] wifi-radius: configuration is not UTF-8"); return 1; }
+    };
+    let enabled = match spec {
+        "" | "enable=1" | "1" => true,
+        "enable=0" | "0" => false,
+        _ => { log("[emu] wifi-radius: expected an empty spec, enable=1 or enable=0"); return 1; }
+    };
+    match e.m.set_wifi_radius(enabled) {
+        Ok(()) => 0,
+        Err(reason) => { log(&format!("[emu] wifi-radius: {reason}")); 1 }
+    }
+}
+
+/// Drain queued EAP packets from the station and return their count. Replaces the
+/// previous drained batch (read it with `esp32sim_wifi_radius_ptr`/`_len` first).
+/// # Safety
+/// `e` must be a live emulator with exclusive access for this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_wifi_radius_take(e: *mut Emu) -> usize {
+    // SAFETY: The caller provides exclusive access to a live emulator.
+    let e = unsafe { &mut *e };
+    e.radius_out = e.m.take_wifi_radius_packets();
+    e.radius_out.len()
+}
+
+/// One drained EAP packet's bytes, valid until the next `esp32sim_wifi_radius_take` or
+/// emulator deletion. Null for a bad index. Do not modify the returned bytes.
+/// # Safety
+/// `e` must be a live emulator, readable for this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_wifi_radius_ptr(e: *const Emu, index: usize) -> *const u8 {
+    // SAFETY: The caller provides a live emulator.
+    unsafe { &*e }
+        .radius_out
+        .get(index)
+        .map_or(std::ptr::null(), |p| p.as_ptr())
+}
+
+/// A drained EAP packet's length, or zero for a bad index.
+/// # Safety
+/// `e` must be a live emulator, readable for this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_wifi_radius_len(e: *const Emu, index: usize) -> usize {
+    // SAFETY: The caller provides a live emulator.
+    unsafe { &*e }.radius_out.get(index).map_or(0, Vec::len)
+}
+
+/// Hand one EAP packet from the host's RADIUS endpoint to the station (a complete EAP
+/// packet, 4 to 2048 bytes). Returns 0 if queued, 1 if refused (relay off, no
+/// associated station, bad length), with the reason on `host_log`.
+/// # Safety
+/// `e` must be a live emulator with exclusive access; `ptr` must be readable for `len`
+/// bytes throughout this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_wifi_radius_receive(e: *mut Emu, ptr: *const u8, len: usize) -> u32 {
+    if e.is_null() || ptr.is_null() || !(4..=2048).contains(&len) { return 1; }
+    // SAFETY: checked above; the caller provides exclusive access.
+    let e = unsafe { &mut *e };
+    // SAFETY: `ptr` is readable for `len` bytes for this call.
+    let packet = unsafe { bytes(ptr, len) };
+    match e.m.receive_wifi_radius_packet(packet) {
+        Ok(()) => 0,
+        Err(reason) => { log(&format!("[emu] wifi-radius: {reason}")); 1 }
+    }
+}
+
+/// Deliver the PMK from the host's RADIUS endpoint: 32 bytes (the PMK) or 64 bytes (the
+/// MSK, whose first 32 bytes are the PMK). Starts the four-way handshake (sending the
+/// EAP-Success itself first if the host did not hand the station one). Returns 0, or 1
+/// if refused (bad length, no associated enterprise station, already delivered).
+/// # Safety
+/// `e` must be a live emulator with exclusive access; `ptr` must be readable for `len`
+/// bytes throughout this call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_wifi_radius_pmk(e: *mut Emu, ptr: *const u8, len: usize) -> u32 {
+    if e.is_null() || ptr.is_null() || !matches!(len, 32 | 64) { return 1; }
+    // SAFETY: checked above; the caller provides exclusive access.
+    let e = unsafe { &mut *e };
+    // SAFETY: `ptr` is readable for `len` bytes for this call.
+    let bytes = unsafe { bytes(ptr, len) };
+    let mut pmk = [0u8; 32];
+    pmk.copy_from_slice(&bytes[..32]);
+    match e.m.deliver_wifi_radius_pmk(&pmk) {
+        Ok(()) => 0,
+        Err(reason) => { log(&format!("[emu] wifi-radius: {reason}")); 1 }
     }
 }
 
