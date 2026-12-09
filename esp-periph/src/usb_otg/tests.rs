@@ -23,7 +23,7 @@ impl DmaMemory for Mem {
     }
 }
 
-struct Bench { d: Dwc2, mem: Mem }
+struct Bench { d: Dwc2, mem: Mem, slave_setup: [u8; 8], slave_ready: Option<[u8; 8]>, slave_rx: Vec<Vec<u8>>, slave_out_done: Vec<(u8, Vec<u8>)>, slave_in_rest: Vec<u8> }
 
 fn in_reg(n: u32, r: u32) -> u32 { reg::DIEP0 + reg::EP_STRIDE * n + r }
 fn out_reg(n: u32, r: u32) -> u32 { reg::DOEP0 + reg::EP_STRIDE * n + r }
@@ -33,7 +33,7 @@ impl Bench {
     fn with(cfg: Dwc2Config) -> Self {
         let mut d = Dwc2::new(cfg);
         d.attach(0, UsbLink::new(UsbTiming::default(), HZ, 0));
-        Bench { d, mem: Mem(vec![0; 0x10000]) }
+        Bench { d, mem: Mem(vec![0; 0x10000]), slave_setup: [0; 8], slave_ready: None, slave_rx: vec![Vec::new(); 16], slave_out_done: Vec::new(), slave_in_rest: Vec::new() }
     }
     fn link(&mut self) -> &mut UsbLink { self.d.link.as_mut().unwrap() }
     fn rd(&mut self, off: u32) -> u32 { Device::read(&mut self.d, off) }
@@ -158,6 +158,135 @@ impl Bench {
         self.wr(reg::DIEPTXF1, 128 << 16 | 848);
         self.wr(in_reg(1, reg::EPCTL), 512 | epctl::USBAEP | 2 << 18 | 1 << 22 | epctl::SD0PID);
         self.wr(out_reg(1, reg::EPCTL), 512 | epctl::USBAEP | 2 << 18 | epctl::SD0PID);
+        let m = self.rd(reg::DAINTMSK);
+        self.wr(reg::DAINTMSK, m | 2 | 2 << 16);
+    }
+    // ---- slave (FIFO) mode, as TinyUSB 0.21 dcd_dwc2 programs an ESP32-S3 (dwc2_common.c
+    // dwc2_core_init with DMA off sets GINTMSK.RXFLVL; the S3 core is 4.00a, CSRST self-clears).
+    fn slave_fs() -> Self { Self::with(Dwc2Config::esp32s3_fs(HZ)) }
+    fn slave_init(&mut self) {
+        self.wr(reg::GAHBCFG, 0);
+        let g = self.rd(reg::GRSTCTL);
+        self.wr(reg::GRSTCTL, g | grstctl::CSRST);
+        self.wr(reg::GUSBCFG, gusbcfg::FDMOD | gusbcfg::PHYSEL | 5 << 10);
+        self.wr(reg::GINTMSK, gint::RXFLVL);
+        self.wr(reg::GRSTCTL, grstctl::RXFFLSH);
+        self.wr(reg::GRSTCTL, grstctl::TXFFLSH | 0x10 << 6);
+        self.wr(reg::GAHBCFG, GAHBCFG_GINT); // DMAEN stays clear: slave mode
+        self.wr(reg::DCFG, 3 | 1 << 2); // FS at 48 MHz, NZLSOHSK
+        // dfifo_device_init: RX FIFO for EP0's 64-byte packets, EP0 IN FIFO 16 words at the top
+        self.wr(reg::GRXFSIZ, 13 + 1 + 17 + 2 * 7);
+        self.wr(reg::GDFIFOCFG, 256 << 16 | 256);
+        self.wr(reg::GNPTXFSIZ, 16 << 16 | 240);
+        self.wr(reg::GINTMSK, gint::RXFLVL | gint::OTGINT | gint::USBRST | gint::ENUMDNE | gint::IEPINT | gint::WKUINT);
+        self.wr(reg::DCTL, 0);
+    }
+    /// handle_bus_reset (slave): EP0 masks, flushes, DIEPTXF/GNPTX re-init, STUPCNT=3, no EPENA.
+    fn slave_bus_reset(&mut self) {
+        self.wr(reg::DIEPEMPMSK, 0);
+        self.wr(reg::DAINTMSK, 1 | 1 << 16);
+        self.wr(reg::DOEPMSK, epint::SETUP | epint::XFRC);
+        self.wr(reg::DIEPMSK, 1 << 3 | epint::XFRC);
+        self.wr(reg::GRSTCTL, grstctl::TXFFLSH | 0x10 << 6);
+        self.wr(reg::GRSTCTL, grstctl::RXFFLSH);
+        self.wr(reg::GRXFSIZ, 13 + 1 + 17 + 2 * 7);
+        self.wr(reg::GNPTXFSIZ, 16 << 16 | 240);
+        let d0 = self.rd(reg::DCFG);
+        self.wr(reg::DCFG, (d0 & !(0x7f << 4)) | 3 | 1 << 2);
+        let t = self.rd(out_reg(0, reg::EPTSIZ));
+        self.wr(out_reg(0, reg::EPTSIZ), t | 3 << STUPCNT_SHIFT);
+        let m0 = self.rd(reg::GINTMSK);
+        self.wr(reg::GINTMSK, m0 | gint::OTGINT | gint::IEPINT);
+    }
+    fn slave_enumerate(&mut self) -> Completion {
+        self.slave_init();
+        self.submit(Request::Attach);
+        assert_eq!(self.complete(10).outcome, Outcome::Done(vec![]));
+        self.submit(Request::Reset);
+        assert!(self.until(10, |b| b.rd(reg::GINTSTS) & gint::USBRST != 0));
+        self.wr(reg::GINTSTS, gint::USBRST);
+        self.slave_bus_reset();
+        let c = self.complete(60_000);
+        assert_ne!(self.rd(reg::GINTSTS) & gint::ENUMDNE, 0);
+        self.wr(reg::GINTSTS, gint::ENUMDNE);
+        c
+    }
+    fn dfifo_wr(&mut self, ep: u32, word: u32) { self.wr(reg::DFIFO0 + ep * reg::DFIFO_STRIDE, word); }
+    fn dfifo_rd(&mut self) -> u32 { self.rd(reg::DFIFO0) }
+    /// handle_rxflvl_irq: pop GRXSTSP words till RXFLVL falls, reading packet words off DFIFO0.
+    fn slave_pump_rx(&mut self) {
+        while self.rd(reg::GINTSTS) & gint::RXFLVL != 0 {
+            let w = self.rd(reg::GRXSTSP);
+            let (ep, bcnt, sts) = ((w & 15) as usize, (w >> 4 & 0x7ff) as usize, w >> 17 & 15);
+            match sts {
+                x if x == rxsts::SETUP_RX => {
+                    let (a, b) = (self.dfifo_rd(), self.dfifo_rd());
+                    self.slave_setup = a.to_le_bytes().into_iter().chain(b.to_le_bytes()).collect::<Vec<_>>().try_into().unwrap();
+                }
+                x if x == rxsts::SETUP_DONE => {
+                    let t = self.rd(out_reg(0, reg::EPTSIZ));
+                    self.wr(out_reg(0, reg::EPTSIZ), t | 3 << STUPCNT_SHIFT);
+                    self.wr(out_reg(0, reg::EPINT), epint::SETUP | epint::STPKTRX);
+                    self.slave_ready = Some(self.slave_setup);
+                }
+                x if x == rxsts::RX_DATA => {
+                    let mut bytes = Vec::new();
+                    for _wi in 0..bcnt.div_ceil(4) { let word = self.dfifo_rd(); bytes.extend_from_slice(&word.to_le_bytes()); }
+                    self.slave_rx[ep].extend_from_slice(&bytes[..bcnt.min(bytes.len())]);
+                }
+                x if x == rxsts::RX_COMPLETE => {
+                    self.wr(out_reg(ep as u32, reg::EPINT), epint::XFRC);
+                    self.slave_out_done.push((ep as u8, std::mem::take(&mut self.slave_rx[ep])));
+                }
+                _ => {}
+            }
+        }
+    }
+    /// edpt_schedule_packets + epin_write_tx_fifo (slave): TSIZ, EPENA|CNAK, then whole packets
+    /// into DFIFO[ep] while DTXFSTS has room; leftovers wait for TXFE (slave_in_rest, ep != 0).
+    fn slave_schedule_in(&mut self, ep: u32, data: &[u8], mps: u32) {
+        self.slave_in_rest = data.to_vec();
+        let pkts = ((data.len() as u32).div_ceil(mps)).max(1);
+        let total = if ep == 0 { (data.len() as u32).min(64) } else { data.len() as u32 };
+        self.wr(in_reg(ep, reg::EPTSIZ), total | pkts << PKTCNT_SHIFT);
+        if ep == 0 && data.len() as u32 > total { self.slave_in_rest = data[total as usize..].to_vec(); }
+        let c = self.rd(in_reg(ep, reg::EPCTL));
+        self.wr(in_reg(ep, reg::EPCTL), c | epctl::EPENA | epctl::CNAK);
+        let _written = self.slave_write_tx_fifo(ep, mps);
+        if ep != 0 && !self.slave_in_rest.is_empty() {
+            let m = self.rd(reg::DIEPEMPMSK);
+            self.wr(reg::DIEPEMPMSK, m | 1 << ep);
+        }
+    }
+    fn slave_write_tx_fifo(&mut self, ep: u32, mps: u32) -> usize {
+        let mut written = 0;
+        while !self.slave_in_rest.is_empty() {
+            let chunk = (self.slave_in_rest.len() as u32).min(mps) as usize;
+            if chunk as u32 > self.rd(in_reg(ep, reg::DTXFSTS)) * 4 { break; }
+            let mut padded = self.slave_in_rest[..chunk].to_vec();
+            while padded.len() % 4 != 0 { padded.push(0); }
+            for w in padded.chunks_exact(4) { self.dfifo_wr(ep, u32::from_le_bytes(w.try_into().unwrap())); }
+            self.slave_in_rest.drain(..chunk);
+            written += chunk;
+        }
+        written
+    }
+    /// handle_epin_slave's TXFE refill for the (single) in-flight IN transfer of these tests.
+    fn slave_pump_txfe(&mut self, ep: u32, mps: u32) {
+        if self.rd(in_reg(ep, reg::EPINT)) & epint::TXFE != 0 && self.rd(reg::DIEPEMPMSK) & (1 << ep) != 0 {
+            self.slave_write_tx_fifo(ep, mps);
+            if self.rd(in_reg(ep, reg::EPTSIZ)) & 0xffff == 0 { let m = self.rd(reg::DIEPEMPMSK); self.wr(reg::DIEPEMPMSK, m & !(1 << ep)); }
+        }
+    }
+    fn slave_until(&mut self, limit_us: u64, ep: u32, mps: u32, mut f: impl FnMut(&mut Bench) -> bool) -> bool {
+        for _ in 0..limit_us { self.slave_pump_rx(); self.slave_pump_txfe(ep, mps); if f(self) { return true; } self.advance_us(1); }
+        f(self)
+    }
+    /// edpt_activate for CDC bulk EP1 (64-byte packets) in slave mode, plus its TX FIFO.
+    fn slave_cdc_eps(&mut self) {
+        self.wr(reg::DIEPTXF1, 16 << 16 | 224);
+        self.wr(in_reg(1, reg::EPCTL), 64 | epctl::USBAEP | 2 << 18 | 1 << 22 | epctl::SD0PID);
+        self.wr(out_reg(1, reg::EPCTL), 64 | epctl::USBAEP | 2 << 18 | epctl::SD0PID);
         let m = self.rd(reg::DAINTMSK);
         self.wr(reg::DAINTMSK, m | 2 | 2 << 16);
     }
@@ -625,4 +754,92 @@ fn an_injected_vbus_loss_ends_a_transfer_in_flight() {
     assert!(!p.power && !p.connected);
     assert_ne!(b.rd(reg::GOTGINT) & GOTGINT_SEDET, 0, "session end");
     assert_eq!(b.rd(reg::GOTGCTL) & gotgctl::BSESVLD, 0);
+}
+
+/// TinyUSB slave mode end to end on the S3 FS core: core init with DMAEN clear, FIFO sizing,
+/// bus reset, a control read answered through DFIFO0, SET_CONFIGURATION, then CDC bulk echo
+/// OUT->IN through the shared RxFIFO and EP1's TX FIFO.
+#[test]
+fn slave_enumeration_control_read_and_cdc_echo() {
+    let mut b = Bench::slave_fs();
+    let c = b.slave_enumerate();
+    assert_eq!(c.outcome, Outcome::Done(vec![Speed::Full as u8]));
+    assert_eq!(b.rd(reg::DSTS) >> 1 & 3, 3, "full speed on the dedicated FS PHY");
+    let mut desc = [0u8; 18];
+    desc[0] = 18; desc[1] = 1; desc[4] = 0xef; desc[7] = 64;
+    desc[8..10].copy_from_slice(&0x303a_u16.to_le_bytes());
+    desc[10..12].copy_from_slice(&0x4002_u16.to_le_bytes());
+    b.submit(Request::Control { setup: get_descriptor(1, 64), data: vec![], mps: 64 });
+    assert!(b.slave_until(2_000, 0, 64, |b| b.slave_ready.is_some()), "SETUP_DONE popped off the RxFIFO");
+    assert_eq!(b.slave_ready.take().unwrap(), get_descriptor(1, 64));
+    assert_eq!(b.rd(out_reg(0, reg::EPTSIZ)) >> STUPCNT_SHIFT & 3, 3, "the driver re-armed STUPCNT");
+    b.slave_schedule_in(0, &desc, 64);
+    // usbd's status stage: arm EP0 OUT for the zero-length OUT
+    b.wr(out_reg(0, reg::EPTSIZ), 1 << PKTCNT_SHIFT);
+    let c0 = b.rd(out_reg(0, reg::EPCTL));
+    b.wr(out_reg(0, reg::EPCTL), c0 | epctl::EPENA | epctl::CNAK);
+    assert_eq!(b.complete(2_000).outcome, Outcome::Done(desc.to_vec()));
+    b.slave_pump_rx();
+    // SET_CONFIGURATION(1): no data stage, status is a ZLP IN off DFIFO0
+    b.submit(Request::Control { setup: [0, 9, 1, 0, 0, 0, 0, 0], data: vec![], mps: 64 });
+    assert!(b.slave_until(2_000, 0, 64, |b| b.slave_ready.is_some()));
+    assert_eq!(b.slave_ready.take().unwrap(), [0, 9, 1, 0, 0, 0, 0, 0]);
+    b.slave_schedule_in(0, &[], 64);
+    assert_eq!(b.complete(2_000).outcome, Outcome::Done(vec![]));
+    b.slave_cdc_eps();
+    // CDC echo: host bulk OUT lands in the RxFIFO, the driver reads it off DFIFO0 and pushes
+    // the echo into EP1's TX FIFO through DFIFO[1]
+    b.wr(out_reg(1, reg::EPTSIZ), 64 | 1 << PKTCNT_SHIFT);
+    let c1 = b.rd(out_reg(1, reg::EPCTL));
+    b.wr(out_reg(1, reg::EPCTL), c1 | epctl::EPENA | epctl::CNAK);
+    b.submit(Request::BulkOut { ep: 1, data: b"hello-cdc".to_vec(), mps: 64, zlp: false });
+    assert!(b.slave_until(2_000, 1, 64, |b| b.slave_out_done.iter().any(|(e, d)| *e == 1 && d == b"hello-cdc")), "RX_DATA+RX_COMPLETE off the RxFIFO");
+    assert_eq!(b.complete(100).outcome, Outcome::Done(vec![]));
+    let echo = b.slave_out_done.pop().unwrap().1;
+    b.slave_schedule_in(1, &echo, 64);
+    b.submit(Request::BulkIn { ep: 1, len: 64, mps: 64 });
+    assert_eq!(b.complete(2_000).outcome, Outcome::Done(b"hello-cdc".to_vec()));
+    assert_eq!(b.d.stats.setups, 2);
+}
+
+/// A bulk IN transfer larger than EP1's 64-byte TX FIFO: the driver writes one packet, DIEPEMPMSK
+/// arms TXFE, and each drained packet refills the next through DFIFO[1].
+#[test]
+fn slave_bulk_in_refills_via_txfe() {
+    let mut b = Bench::slave_fs();
+    b.slave_enumerate();
+    b.slave_cdc_eps();
+    let data: Vec<u8> = (0..200u32).map(|i| (i * 7) as u8).collect();
+    b.slave_schedule_in(1, &data, 64);
+    assert_eq!(b.rd(in_reg(1, reg::DTXFSTS)), 0, "one 64-byte packet fills the 16-word FIFO");
+    assert_ne!(b.rd(reg::DIEPEMPMSK) & 2, 0);
+    b.submit(Request::BulkIn { ep: 1, len: 200, mps: 64 });
+    let mut got = None;
+    assert!(b.slave_until(10_000, 1, 64, |b| { got = b.link().take_completion(); got.is_some() }), "TXFE refills drove the transfer");
+    assert_eq!(got.unwrap().outcome, Outcome::Done(data));
+}
+
+/// GRXSTSR peeks without popping; GRXSTSP pops; DFIFO0 then yields the packet's words and 0s.
+#[test]
+fn slave_rx_status_peek_and_dfifo_drain() {
+    let mut b = Bench::slave_fs();
+    b.slave_enumerate();
+    b.slave_cdc_eps();
+    b.wr(out_reg(1, reg::EPTSIZ), 64 | 1 << PKTCNT_SHIFT);
+    let c1 = b.rd(out_reg(1, reg::EPCTL));
+    b.wr(out_reg(1, reg::EPCTL), c1 | epctl::EPENA | epctl::CNAK);
+    b.submit(Request::BulkOut { ep: 1, data: b"abcd1234".to_vec(), mps: 64, zlp: false });
+    assert!(b.until(1_000, |b| b.rd(reg::GINTSTS) & gint::RXFLVL != 0), "RXFLVL raised");
+    assert!(b.d.irq(), "RXFLVL unmasked in GINTMSK");
+    let peek = b.rd(reg::GRXSTSR);
+    assert_eq!(peek, b.rd(reg::GRXSTSR), "peek does not pop");
+    assert_eq!((peek & 15, peek >> 4 & 0x7ff, peek >> 17 & 15), (1, 8, rxsts::RX_DATA));
+    assert_eq!(b.rd(reg::GRXSTSP), peek, "pop returns the same word");
+    assert_eq!(b.dfifo_rd().to_le_bytes(), *b"abcd");
+    assert_eq!(b.dfifo_rd().to_le_bytes(), *b"1234");
+    assert_eq!(b.dfifo_rd(), 0, "drained FIFO reads 0");
+    assert_ne!(b.rd(reg::GINTSTS) & gint::RXFLVL, 0, "RX_COMPLETE still queued");
+    let done = b.rd(reg::GRXSTSP);
+    assert_eq!(done >> 17 & 15, rxsts::RX_COMPLETE);
+    assert_eq!(b.rd(reg::GINTSTS) & gint::RXFLVL, 0);
 }

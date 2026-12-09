@@ -295,5 +295,35 @@ onmessage = async (ev) => {
       }
       postMessage({ radio154Done: m.id, ok: rc === 0, rc });
     }
+    // The page as the USB host on the guest's USB-OTG port (docs/wasm.md, "USB"): one host
+    // request at a time through esp32sim_usb_* \u2014 attach the cable, VBUS/reset/suspend ops,
+    // control and bulk transfers, then take the completion once the guest has run. Answered
+    // by { usbDone: id, ok, rc, ... }: attach/portOp/control/bulkIn/bulkOut rc codes are the
+    // ABI's (0 queued, 1 no host/no port, 2 bad arguments, 3 already attached or busy);
+    // 'status' adds { port } (packed bits, 0xffffffff = no host); 'take' adds { outcome,
+    // packets, naks, data } on success, or rc 6 = nothing finished yet.
+    else if (m.op === 'usb') {
+      let rc = 1, extra = {};
+      if (!emu || !wasm.esp32sim_usb_attach) postMessage({ log: '[worker] usb: no emulator with a USB-OTG port (S3, P4, S31)' });
+      else if (m.action === 'attach') rc = wasm.esp32sim_usb_attach(emu);
+      else if (m.action === 'status') { extra.port = wasm.esp32sim_usb_port(emu); rc = extra.port === 0xffffffff ? 1 : 0; }
+      else if (m.action === 'portOp') rc = wasm.esp32sim_usb_port_op(emu, m.op2 | 0);
+      else if (m.action === 'control') {
+        rc = withBytes(new Uint8Array(m.setup), (p) => withBytes(new Uint8Array(m.data || []), (d, n) => wasm.esp32sim_usb_submit_control(emu, p, d, n, m.mps || 64)));
+      } else if (m.action === 'bulkOut') {
+        rc = withBytes(new Uint8Array(m.data), (p, n) => wasm.esp32sim_usb_submit_bulk_out(emu, m.ep | 0, m.mps | 0, p, n));
+      } else if (m.action === 'bulkIn') rc = wasm.esp32sim_usb_submit_bulk_in(emu, m.ep | 0, m.mps | 0, m.len | 0);
+      else if (m.action === 'take') {
+        if (wasm.esp32sim_usb_take(emu)) {
+          const len = wasm.esp32sim_usb_len(emu);
+          const buf = new ArrayBuffer(len);
+          new Uint8Array(buf).set(mem().subarray(wasm.esp32sim_usb_ptr(emu), wasm.esp32sim_usb_ptr(emu) + len));
+          postMessage({ usbDone: m.id, ok: true, rc: 0, outcome: wasm.esp32sim_usb_outcome(emu), packets: wasm.esp32sim_usb_packets(emu), naks: wasm.esp32sim_usb_naks(emu), data: buf }, [buf]);
+          return;
+        }
+        rc = 6;
+      } else rc = 2;
+      postMessage({ usbDone: m.id, ok: rc === 0, rc, ...extra });
+    }
   } catch (err) { postMessage({ log: '[worker] ' + (err && err.stack || err) }); running = false; if (m.op === 'start' || m.op === 'net-start') postMessage({ started: false, error: err.message || String(err) }); else postMessage({ stopped: 1 }); }
 };

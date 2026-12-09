@@ -20,6 +20,8 @@ mod espnow;
 mod radio154;
 mod nat;
 mod ble;
+mod usb;
+pub use usb::*;
 pub use ble::*;
 pub use espnow::*;
 pub use ethernet::*;
@@ -76,6 +78,8 @@ pub struct Emu {
     nat_left: Vec<u8>,
     /// the station's frames go to the page (`esp32sim_netmon`)
     netmon: bool,
+    /// the USB host completion last taken by `esp32sim_usb_take` (see `usb.rs`)
+    usb_taken: Option<usb::UsbTaken>,
     booted: bool,
     /// a mask ROM ELF was loaded: a ROM boot without one would run from empty memory and print nothing
     rom_loaded: bool,
@@ -297,7 +301,7 @@ unsafe fn new_impl(board: *const u8, board_len: usize, flash_mb: u32, psram_mb: 
         m,
         bridge: bridge_state,
         out: Vec::new(), ethernet_out: Vec::new(), espnow_out: Vec::new(), radio154_out: Vec::new(), ble_out: String::new(), hci_tx: Vec::new(), ble_forward: 0, nat: None, nat_out: Vec::new(), nat_left: Vec::new(), netmon: false,
-        booted: false, rom_loaded: false,
+        booted: false, rom_loaded: false, usb_taken: None,
         #[cfg(target_arch = "wasm32")]
         jit: BrowserJit::default(),
     }))

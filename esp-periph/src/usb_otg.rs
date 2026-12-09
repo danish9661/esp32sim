@@ -9,13 +9,22 @@
 //! dwc2_type.h, dwc2_common.c and dcd_dwc2.c. What differs between instances is `Dwc2Config`.
 //!
 //! The core answers transactions the link asks of it (a SETUP, an IN token, an OUT data packet)
-//! at once from its endpoint registers, moving the payload through DMA; the link decides when
-//! they happen. Slave mode (the data FIFOs from 0x1000) and host mode are not modelled.
+//! at once from its endpoint registers; the link decides when they happen. With `GAHBCFG.DMAEN`
+//! set the payload moves through DMA (buffer DMA mode, as TinyUSB programs the P4's HS core);
+//! with it clear the core is in slave (FIFO) mode, as TinyUSB programs the S2/S3's FS core and
+//! Arduino-ESP32's TinyUSB path: OUT packets land in the shared RxFIFO behind GRXSTSP status
+//! words (packet status 6 SETUP_RX, 2 RX_DATA, 3 RX_COMPLETE, 4 SETUP_DONE; `GINTSTS.RXFLVL`
+//! while the status FIFO is non-empty) and are read back from the data FIFO at 0x1000, IN packets
+//! are pushed into the per-endpoint TX FIFOs by writing 0x1000 + ep*0x1000 (TinyUSB's
+//! `fifo[epnum]`) and `DTXFSTS`/`DIEPINT.TXFE` report the space left (the TXFE refill interrupt
+//! through `DIEPEMPMSK`). FIFO sizing registers (`GRXFSIZ`, `GNPTXFSIZ`, `DIEPTXFn`) are stored
+//! and bound the queued bytes and the RX backpressure. Host mode is not modelled.
 pub mod link;
 pub use link::{BusEvent, Completion, Handshake, InReply, LinkFault, LinkStats, Outcome, PortStatus, Request, Speed, UsbFunction, UsbLink, UsbTiming};
 use crate::device::{Device, WriteEffect};
 use crate::regram::RegRam;
 use emu_core::ClockDomain;
+use std::collections::VecDeque;
 
 /// The memory the core's DMA reaches, as the SDMMC host's IDMAC sees it.
 pub use crate::sdmmc::SdmmcMemory as DmaMemory;
@@ -84,6 +93,10 @@ pub mod reg {
     pub const DEACHINT: u32 = 0x838;
     /// IN endpoint n at 0x900 + 0x20 n, OUT endpoint n at 0xB00 + 0x20 n: CTL, INT, TSIZ, DMA, (IN) DTXFSTS, DMAB
     pub const DIEP0: u32 = 0x900; pub const DOEP0: u32 = 0xb00; pub const EP_STRIDE: u32 = 0x20;
+    /// Data FIFOs: endpoint n's at 0x1000 + 0x1000 n (TinyUSB `fifo[epnum]`; word accesses only,
+    /// the pointer auto-shifts). FIFO 0 reads are the shared RxFIFO's words, writes to FIFO n are
+    /// IN endpoint n's TX FIFO.
+    pub const DFIFO0: u32 = 0x1000; pub const DFIFO_STRIDE: u32 = 0x1000;
     pub const EPCTL: u32 = 0x00; pub const EPINT: u32 = 0x08; pub const EPTSIZ: u32 = 0x10; pub const EPDMA: u32 = 0x14; pub const DTXFSTS: u32 = 0x18; pub const EPDMAB: u32 = 0x1c;
     pub const PCGCCTL: u32 = 0xe00;
 }
@@ -113,7 +126,8 @@ pub mod grstctl {
 }
 /// GINTSTS / GINTMSK bits.
 pub mod gint {
-    pub const OTGINT: u32 = 1 << 2; pub const SOF: u32 = 1 << 3; pub const GINAKEFF: u32 = 1 << 6; pub const BOUTNAKEFF: u32 = 1 << 7;
+    pub const OTGINT: u32 = 1 << 2; pub const SOF: u32 = 1 << 3; pub const RXFLVL: u32 = 1 << 4; pub const NPTXFEMP: u32 = 1 << 5;
+    pub const GINAKEFF: u32 = 1 << 6; pub const BOUTNAKEFF: u32 = 1 << 7;
     pub const ESUSP: u32 = 1 << 10; pub const USBSUSP: u32 = 1 << 11; pub const USBRST: u32 = 1 << 12; pub const ENUMDNE: u32 = 1 << 13;
     pub const IEPINT: u32 = 1 << 18; pub const OEPINT: u32 = 1 << 19; pub const RSTDET: u32 = 1 << 23; pub const SRQINT: u32 = 1 << 30;
     pub const WKUINT: u32 = 1 << 31;
@@ -145,6 +159,14 @@ pub mod epint {
     pub const OTEPDIS: u32 = 1 << 4; pub const INEPNE: u32 = 1 << 6; pub const B2BSTUP: u32 = 1 << 6; pub const TXFE: u32 = 1 << 7;
     pub const BBLEERR: u32 = 1 << 12; pub const NAK: u32 = 1 << 13; pub const STPKTRX: u32 = 1 << 15;
 }
+/// GRXSTSP.PktSts (dwc2_type.h): the status words the shared RxFIFO reports in slave mode.
+pub mod rxsts {
+    pub const GLOBAL_OUT_NAK: u32 = 1; pub const RX_DATA: u32 = 2; pub const RX_COMPLETE: u32 = 3;
+    pub const SETUP_DONE: u32 = 4; pub const SETUP_RX: u32 = 6;
+}
+/// One queued RxFIFO status word (slave mode): endpoint, byte count, packet status, data PID.
+#[derive(Clone, Copy, Debug)]
+struct RxStatus { ep: u8, bcnt: u16, pktsts: u32, dpid: bool }
 /// DOEPTSIZ0.STUPCNT (30:29): back-to-back SETUP packets endpoint 0 may still take.
 pub const STUPCNT_SHIFT: u32 = 29;
 pub const PKTCNT_SHIFT: u32 = 19;
@@ -164,6 +186,9 @@ pub struct Dwc2 {
     grxfsiz: u32, gnptxfsiz: u32, gdfifocfg: u32, dieptxf: [u32; 15], pcgcctl: u32,
     dcfg: u32, dctl: u32, diepmsk: u32, doepmsk: u32, daintmsk: u32, diepempmsk: u32,
     ep_in: [Ep; 16], ep_out: [Ep; 16],
+    /// slave mode: the shared RxFIFO (status words, then each packet's words padded to a word)
+    /// and each IN endpoint's TX FIFO (bytes DFIFO writes pushed, IN tokens pop)
+    rx_status: VecDeque<RxStatus>, rx_data: VecDeque<u8>, tx_data: [VecDeque<u8>; 16],
     ram: RegRam,
     /// what the cable presents: B-session valid, the speed the last bus reset ended in, SOFs since
     vbus: bool,
@@ -195,7 +220,8 @@ impl Dwc2 {
     pub fn new(cfg: Dwc2Config) -> Self {
         let mut d = Dwc2 { cfg, gotgctl: 0, gotgint: 0, gahbcfg: 0, gusbcfg: 0, grstctl: 0, gintsts: 0, gintmsk: 0, grxfsiz: 0, gnptxfsiz: 0, gdfifocfg: 0,
             dieptxf: [0; 15], pcgcctl: 0, dcfg: 0, dctl: 0, diepmsk: 0, doepmsk: 0, daintmsk: 0, diepempmsk: 0,
-            ep_in: [Ep::default(); 16], ep_out: [Ep::default(); 16], ram: RegRam::new(), vbus: false, speed: None, sof_since: None,
+            ep_in: [Ep::default(); 16], ep_out: [Ep::default(); 16], rx_status: VecDeque::new(), rx_data: VecDeque::new(),
+            tx_data: std::array::from_fn(|_| VecDeque::new()), ram: RegRam::new(), vbus: false, speed: None, sof_since: None,
             sof_ack: 0, suspended: false, setup_phase: false, setup_stash: None, pullup_seen: false, now: 0, link: None, pending: false,
             held: false, phy: true, frame: 0, stats: Dwc2Stats::default(), log: false };
         d.set_speed(None);
@@ -232,6 +258,8 @@ impl Dwc2 {
         self.ep_in = [Ep::default(); 16]; self.ep_out = [Ep::default(); 16];
         self.ep_in[0].ctl = epctl::USBAEP;
         self.ep_out[0].ctl = epctl::USBAEP;
+        self.rx_status.clear(); self.rx_data.clear();
+        for f in &mut self.tx_data { f.clear(); }
         self.setup_phase = false; self.setup_stash = None;
         self.stats.resets += 1;
     }
@@ -340,13 +368,49 @@ impl Dwc2 {
         (f >> 16) as usize * 4
     }
 
+    /// Slave (FIFO) mode: GAHBCFG.DMAEN clear (TinyUSB programs it for the S2/S3 FS core and
+    /// never sets it; buffer DMA sets it in core init before any transfer).
+    fn slave_mode(&self) -> bool { self.gahbcfg & GAHBCFG_DMAEN == 0 }
+
+    /// DIEPINT.TXFE: in slave mode the level "TX FIFO empty" (refill through DIEPEMPMSK); in DMA
+    /// mode the FIFO is empty between transactions, as before.
+    fn txfe(&self, ep: usize) -> bool { !self.slave_mode() || self.tx_data[ep].is_empty() }
+
+    /// Free words of IN endpoint `ep`'s TX FIFO (its DIEPTXFn depth less what slave-mode DFIFO
+    /// writes queued, whole words).
+    fn tx_free_words(&self, ep: usize) -> u32 {
+        let used = (self.tx_data[ep].len() as u32).div_ceil(4);
+        (self.tx_fifo_bytes(ep) as u32 / 4).saturating_sub(used)
+    }
+
+    /// Queue one RxFIFO status word and its packet bytes (padded to whole words, as the FIFO
+    /// stores them; the driver reads ceil(bcnt/4) words and discards the pad).
+    fn push_rx(&mut self, ep: u8, bcnt: u16, pktsts: u32, dpid: bool, data: &[u8]) {
+        self.rx_status.push_back(RxStatus { ep, bcnt, pktsts, dpid });
+        self.rx_data.extend(data.iter().copied());
+        for _ in data.len()..data.len().div_ceil(4) * 4 { self.rx_data.push_back(0); }
+    }
+    fn rx_word(&self, s: &RxStatus) -> u32 {
+        let frame = self.dsts() >> 8 & 0xf;
+        u32::from(s.ep) | u32::from(s.bcnt) << 4 | u32::from(s.dpid) << 15 | s.pktsts << 17 | frame << 21
+    }
+    /// GRXSTSP: pop the status word. Popping SETUP_DONE raises DOEPINT0's SETUP (and STPKTRX,
+    /// which the slave driver clears with it); popping SETUP_RX raises STPKTRX.
+    fn pop_rx_status(&mut self) -> u32 {
+        let Some(s) = self.rx_status.pop_front() else { return 0 };
+        if s.pktsts == rxsts::SETUP_DONE { self.ep_out[0].int |= epint::SETUP | epint::STPKTRX; }
+        if s.pktsts == rxsts::SETUP_RX { self.ep_out[0].int |= epint::STPKTRX; }
+        self.rx_word(&s)
+    }
+
     /// DAINT: an endpoint's bit is set while its interrupt register has a bit DIEPMSK/DOEPMSK lets
     /// through (TXFE goes through DIEPEMPMSK); DAINTMSK does not gate it.
     fn daint(&self) -> u32 {
         let mut v = 0;
         for n in 0..self.cfg.eps {
             let i = self.ep_in[n].int;
-            if i & self.diepmsk & 0x7f7f != 0 || (i & epint::TXFE != 0 && self.diepempmsk & (1 << n) != 0) { v |= 1 << n; }
+            let txfe = if self.slave_mode() { self.tx_data[n].is_empty() } else { i & epint::TXFE != 0 };
+            if i & self.diepmsk & 0x7f7f != 0 || (txfe && self.diepempmsk & (1 << n) != 0) { v |= 1 << n; }
             if self.ep_out[n].int & self.doepmsk & 0xffff != 0 { v |= 1 << (16 + n); }
         }
         v
@@ -361,6 +425,7 @@ impl Dwc2 {
         if d & 0xffff != 0 { v |= gint::IEPINT; }
         if d >> 16 != 0 { v |= gint::OEPINT; }
         if self.sof_due() { v |= gint::SOF; }
+        if self.slave_mode() && !self.rx_status.is_empty() { v |= gint::RXFLVL; }
         v
     }
 
@@ -426,7 +491,14 @@ impl Dwc2 {
         } else {
             self.grstctl = 0;
         }
-        // The flushes finish at once (the model keeps no FIFO contents); TxFNum reads back.
+        // The flushes finish at once; TxFNum reads back. Slave-mode FIFO contents go with them:
+        // TxFNum is the FIFO (endpoint) number, 0x10 all of them (dfifo_flush_tx).
+        if v & grstctl::RXFFLSH != 0 { self.rx_status.clear(); self.rx_data.clear(); }
+        if v & grstctl::TXFFLSH != 0 {
+            let n = (v & grstctl::TXFNUM) >> 6;
+            if n == 0x10 { for f in &mut self.tx_data { f.clear(); } }
+            else if (n as usize) < 16 { self.tx_data[n as usize].clear(); }
+        }
         self.grstctl = (self.grstctl & (grstctl::CSRST | grstctl::CSRSTDONE)) | (v & grstctl::TXFNUM) | grstctl::AHBIDL;
     }
 
@@ -462,9 +534,16 @@ impl Dwc2 {
     }
 
     /// The token after a SETUP ends its setup phase: SETUP (DOEPINT0 bit 3), and the core gives
-    /// control OUT 0 back to the CPU (EPENA cleared) so the driver can read the packet.
+    /// control OUT 0 back to the CPU (EPENA cleared) so the driver can read the packet. In slave
+    /// mode the SETUP already sits in the RxFIFO behind a SETUP_RX status; the token queues the
+    /// SETUP_DONE status behind it, and popping that word raises DOEPINT0.SETUP.
     fn end_setup_phase(&mut self, mem: &mut dyn DmaMemory) -> bool {
         if !self.setup_phase { return true; }
+        if self.slave_mode() {
+            self.setup_phase = false;
+            self.push_rx(0, 0, rxsts::SETUP_DONE, true, &[]);
+            return true;
+        }
         if let Some(pkt) = self.setup_stash {
             if self.ep_out[0].ctl & epctl::EPENA == 0 { return false; }
             self.setup_stash = None;
@@ -492,6 +571,9 @@ impl UsbFunction for Dwc2 {
         self.sof_since = None;
         self.setup_phase = false;
         self.setup_stash = None;
+        // the reset flushes both FIFOs (handle_bus_reset's dfifo_flush_tx/rx)
+        self.rx_status.clear(); self.rx_data.clear();
+        for f in &mut self.tx_data { f.clear(); }
         // USB reset clears USBActEP on every endpoint but 0.
         for e in self.ep_in.iter_mut().chain(self.ep_out.iter_mut()) { e.ctl &= !epctl::USBAEP; }
         self.ep_in[0].ctl |= epctl::USBAEP;
@@ -522,6 +604,16 @@ impl UsbFunction for Dwc2 {
         self.ep_in[0].pid = true;
         self.ep_out[0].pid = true;
         self.setup_phase = true;
+        if self.slave_mode() {
+            // SETUP_RX into the shared RxFIFO (8 bytes); STUPCNT counts down and the slave
+            // driver re-arms it to 3 when it pops SETUP_DONE. EP0 OUT need not be EPENA.
+            let o = &mut self.ep_out[0];
+            let cnt = o.tsiz >> STUPCNT_SHIFT & 3;
+            if cnt > 0 { o.tsiz = (o.tsiz & !(3 << STUPCNT_SHIFT)) | (cnt - 1) << STUPCNT_SHIFT; }
+            self.push_rx(0, 8, rxsts::SETUP_RX, true, &pkt);
+            if self.log { eprintln!("[usb_otg] SETUP {:02x?} (slave RxFIFO)", pkt); }
+            return;
+        }
         if self.ep_out[0].ctl & epctl::EPENA != 0 { self.deliver_setup(mem, pkt); } else { self.setup_stash = Some(pkt); }
         if self.log { eprintln!("[usb_otg] SETUP {:02x?}", pkt); }
     }
@@ -534,6 +626,38 @@ impl UsbFunction for Dwc2 {
         if e.ctl & epctl::STALL != 0 { self.stats.stalls += 1; return InReply::Stall; }
         let (xfer, pkt) = self.tsiz(n, false);
         let mps = self.mps(n, false);
+        if self.slave_mode() {
+            // The packet comes out of the TX FIFO the driver filled through DFIFO; an armed
+            // endpoint whose FIFO has not been (re)filled yet NAKs, a zero-length transfer
+            // (XferSize 0) sends its ZLP from the empty FIFO.
+            if e.ctl & epctl::EPENA == 0 || e.ctl & epctl::NAKSTS != 0 || self.dctl & dctl::GINSTS != 0 || pkt == 0 {
+                self.ep_in[n].int |= epint::NAK;
+                self.stats.naks += 1;
+                return InReply::Nak;
+            }
+            let want = (xfer as usize).min(mps).min(max);
+            if want > 0 && self.tx_data[n].is_empty() {
+                self.ep_in[n].int |= epint::NAK;
+                self.stats.naks += 1;
+                return InReply::Nak;
+            }
+            let len = want.min(self.tx_data[n].len());
+            let data: Vec<u8> = self.tx_data[n].drain(..len).collect();
+            // DFIFO writes are whole words: the pad bytes after a packet's last byte leave
+            // with its final word, so the next packet stays word-aligned in the queue.
+            let pad = (4 - len % 4) % 4;
+            let drop = pad.min(self.tx_data[n].len());
+            self.tx_data[n].drain(..drop);
+            let pid = e.pid;
+            let x = &mut self.ep_in[n];
+            if x.ctl & epctl::EPTYP != epctl::EPTYP_ISO { x.pid = !x.pid; }
+            self.set_tsiz(n, false, xfer - len as u32, pkt - 1);
+            if pkt == 1 { let x = &mut self.ep_in[n]; x.int |= epint::XFRC; x.ctl &= !epctl::EPENA; }
+            self.stats.packets_in += 1;
+            self.stats.bytes_in += len as u64;
+            if self.log { eprintln!("[usb_otg] IN{} {} bytes DATA{}{} (slave TXFIFO)", n, len, pid as u8, if pkt == 1 { ", transfer complete" } else { "" }); }
+            return InReply::Data(data, pid);
+        }
         if e.ctl & epctl::EPENA == 0 || e.ctl & epctl::NAKSTS != 0 || self.dctl & dctl::GINSTS != 0 || pkt == 0 || self.tx_fifo_bytes(n) < mps.min(xfer as usize) {
             self.ep_in[n].int |= epint::NAK;
             self.stats.naks += 1;
@@ -580,6 +704,33 @@ impl UsbFunction for Dwc2 {
             return Handshake::Ack;
         }
         let mps = self.mps(n, true);
+        if self.slave_mode() {
+            // Backpressure: the core takes a packet only while the RxFIFO's free space can
+            // hold it (GRXFSIZ words, status words included); otherwise NAK and the host retries.
+            let cap = (self.grxfsiz & 0xffff) as usize * 4;
+            let padded = data.len().div_ceil(4) * 4;
+            if cap > 0 && self.rx_data.len() + self.rx_status.len() * 4 + padded > cap {
+                self.ep_out[n].int |= epint::NAK;
+                self.stats.naks += 1;
+                return Handshake::Nak;
+            }
+            let len = data.len().min(xfer as usize);
+            self.push_rx(n as u8, data.len() as u16, rxsts::RX_DATA, data1, data);
+            let x = &mut self.ep_out[n];
+            if data.len() > len { x.int |= epint::BBLEERR; }
+            if x.ctl & epctl::EPTYP != epctl::EPTYP_ISO { x.pid = !x.pid; }
+            self.set_tsiz(n, true, xfer - len as u32, pkt - 1);
+            // a short packet or the last of the count ends the transfer behind an RX_COMPLETE
+            let done = pkt == 1 || data.len() < mps;
+            if done {
+                let x = &mut self.ep_out[n]; x.int |= epint::XFRC; x.ctl = (x.ctl & !epctl::EPENA) | epctl::NAKSTS;
+                self.push_rx(n as u8, 0, rxsts::RX_COMPLETE, true, &[]);
+            }
+            self.stats.packets_out += 1;
+            self.stats.bytes_out += len as u64;
+            if self.log { eprintln!("[usb_otg] OUT{} {} bytes DATA{}{} (slave RxFIFO)", n, data.len(), data1 as u8, if done { ", transfer complete" } else { "" }); }
+            return Handshake::Ack;
+        }
         let len = data.len().min(xfer as usize);
         if len > 0 && mem.write(e.dma, &data[..len]).is_err() {
             self.ep_out[n].int |= epint::AHBERR;
@@ -606,6 +757,16 @@ impl UsbFunction for Dwc2 {
 impl Device for Dwc2 {
     fn read(&mut self, off: u32) -> u32 {
         use reg::*;
+        if (DFIFO0..DFIFO0 + 16 * DFIFO_STRIDE).contains(&off) {
+            if !self.slave_mode() { return self.ram.read(off); }
+            // data FIFO read (FIFO 0): the next RxFIFO word, little-endian, 0 once drained
+            if off < DFIFO0 + DFIFO_STRIDE {
+                let mut b = [0u8; 4];
+                for slot in &mut b { match self.rx_data.pop_front() { Some(v) => *slot = v, None => break } }
+                return u32::from_le_bytes(b);
+            }
+            return 0;
+        }
         if let Some((n, out, r)) = Self::ep_regs(off) {
             if n >= if out { self.cfg.eps } else { self.cfg.in_eps } { return 0; }
             let e = if out { self.ep_out[n] } else { self.ep_in[n] };
@@ -613,11 +774,11 @@ impl Device for Dwc2 {
                 // control OUT 0's packet size is control IN 0's
                 EPCTL if n == 0 && out => (e.ctl & !3) | (self.ep_in[0].ctl & 3),
                 EPCTL => e.ctl | if n > 0 { (e.pid as u32) << 16 } else { 0 },
-                // TXFE: the TX FIFO is empty between transactions
-                EPINT => e.int | if out { 0 } else { epint::TXFE },
+                // TXFE: the TX FIFO is empty (slave: level from the queued bytes; DMA: as before)
+                EPINT => e.int | if out || !self.txfe(n) { 0 } else { epint::TXFE },
                 EPTSIZ => e.tsiz,
                 EPDMA => e.dma,
-                DTXFSTS if !out => (self.tx_fifo_bytes(n) / 4) as u32,
+                DTXFSTS if !out => if self.slave_mode() { self.tx_free_words(n) } else { (self.tx_fifo_bytes(n) / 4) as u32 },
                 _ => 0,
             };
         }
@@ -630,11 +791,13 @@ impl Device for Dwc2 {
             GRSTCTL => self.grstctl,
             GINTSTS => self.gintsts_now(),
             GINTMSK => self.gintmsk,
-            GRXSTSR | GRXSTSP => 0,
+            // GRXSTSR peeks the status word, GRXSTSP pops it (slave mode's RXFLVL driver loop)
+            GRXSTSR => self.rx_status.front().map_or(0, |s| self.rx_word(s)),
+            GRXSTSP => self.pop_rx_status(),
             GRXFSIZ => self.grxfsiz,
             GNPTXFSIZ => self.gnptxfsiz,
-            // non-periodic TX queue: four free entries, the FIFO empty
-            GNPTXSTS => 4 << 16 | self.gnptxfsiz >> 16,
+            // non-periodic TX queue: four free entries; slave mode counts EP0 FIFO's free words
+            GNPTXSTS => 4 << 16 | if self.slave_mode() { self.tx_free_words(0) & 0xffff } else { self.gnptxfsiz >> 16 },
             GSNPSID => self.cfg.gsnpsid,
             0x044..=0x050 => self.cfg.ghwcfg[((off - GHWCFG1) / 4) as usize],
             GDFIFOCFG => self.gdfifocfg,
@@ -656,6 +819,13 @@ impl Device for Dwc2 {
     fn write(&mut self, off: u32, v: u32) -> WriteEffect {
         use reg::*;
         if self.held { return WriteEffect::NONE; }
+        if (DFIFO0..DFIFO0 + 16 * DFIFO_STRIDE).contains(&off) {
+            if !self.slave_mode() { self.ram.write(off, v); return WriteEffect::NONE; }
+            // data FIFO write: one word into IN endpoint (off-0x1000)/0x1000's TX FIFO
+            let ep = ((off - DFIFO0) / DFIFO_STRIDE) as usize;
+            self.tx_data[ep].extend(v.to_le_bytes().iter().copied());
+            return WriteEffect::NONE;
+        }
         if let Some((n, out, r)) = Self::ep_regs(off) {
             if n >= if out { self.cfg.eps } else { self.cfg.in_eps } { return WriteEffect::NONE; }
             match r {
