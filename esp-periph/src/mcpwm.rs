@@ -16,6 +16,10 @@ pub struct Mcpwm {
     pub tick_hz: u64,
     signal_base: u32,
     matrix_bits: u32,
+    /// ETM event matches since the owner last drained them: [timer] TEZ, [3 + timer] TEP (this
+    /// up-counting model reaches the peak and zero at the same wrap), [6 + oper*2 + cmp]
+    /// comparator TEA/TEB. Counts every crossing a long tick spans; `raw` is unchanged.
+    pub etm_fires: [u64; 12],
 }
 impl Mcpwm {
     pub fn new(signal_base: u32, matrix_bits: u32) -> Self {
@@ -27,7 +31,7 @@ impl Mcpwm {
             regs.write(0x58 + i * 0x38, 3 << 15);
         }
         Self { regs, timers: [255 << 8; 3], compare: [[0; 2]; 3], pending: [[false; 2]; 3],
-            phase: [0; 3], clock_remainder: [0; 3], raw: 0, clock_enabled: false, source_hz: 160_000_000, tick_hz: APB_HZ, signal_base, matrix_bits }
+            phase: [0; 3], clock_remainder: [0; 3], raw: 0, clock_enabled: false, source_hz: 160_000_000, tick_hz: APB_HZ, signal_base, matrix_bits, etm_fires: [0; 12] }
     }
     fn timer_for(&self, operator: usize) -> usize { ((self.regs.read(0x38) >> (operator * 2)) & 3) as usize }
     fn settings(&self, timer: usize) -> Option<(u64, u64)> {
@@ -48,6 +52,24 @@ impl Mcpwm {
                 self.pending[operator][cmp] = false;
             }
         }
+    }
+    /// ETM task MCPWM_TASK_TIMER{t}_SYN: restart the timer counter at zero.
+    pub fn etm_sync(&mut self, timer: usize) {
+        if timer < 3 { self.phase[timer] = 0; self.clock_remainder[timer] = 0; }
+    }
+    /// ETM task MCPWM_TASK_TIMER{t}_PERIOD_UP: load the pending period register into the timer.
+    pub fn etm_period_up(&mut self, timer: usize) {
+        if timer < 3 { self.timers[timer] = self.regs.read(4 + timer as u32 * 16); }
+    }
+    /// ETM task MCPWM_TASK_CMPR{o}_{A,B}_UP: latch one compare register now, whatever its
+    /// update method (the `latch` above with force, for this comparator only).
+    pub fn etm_cmpr_up(&mut self, operator: usize, cmp: usize) {
+        if operator >= 3 || cmp >= 2 { return; }
+        let global = self.regs.read(0x10c);
+        if global & 1 == 0 || global & (1 << (2 + operator * 2)) == 0 { return; }
+        let base = 0x3c + operator as u32 * 0x38;
+        self.compare[operator][cmp] = self.regs.read(base + 4 + cmp as u32 * 4) & 65535;
+        self.pending[operator][cmp] = false;
     }
     pub fn output(&self, gpio: &Gpio, pin: u8) -> Option<(f64, u32)> {
         let route = *gpio.func_out_sel.get(pin as usize)?;
@@ -154,11 +176,22 @@ impl Device for Mcpwm {
             let total = old + scaled / self.tick_hz.max(1) as u128;
             let wrap = (divider * period) as u128;
             let full = total >= wrap;
+            let wraps = (total / wrap) as u64;
+            self.etm_fires[timer] = self.etm_fires[timer].saturating_add(wraps);
+            self.etm_fires[3 + timer] = self.etm_fires[3 + timer].saturating_add(wraps);
             for operator in 0..3 {
                 if self.timer_for(operator) != timer { continue; }
                 for cmp in 0..2 {
                     let target = self.compare[operator][cmp] as u128 * divider as u128;
                     if (old < target && total >= target) || full { self.raw |= 1 << (15 + operator + cmp * 3); }
+                    // Crossings of target, k*wrap + target in (old, total]; a zero compare
+                    // matches at each wrap.
+                    let fires: u64 = if target == 0 { wraps } else if total >= target {
+                        let first = if old < target { target } else { target + wrap * ((old - target) / wrap + 1) };
+                        if first > total { 0 } else { ((total - first) / wrap + 1) as u64 }
+                    } else { 0 };
+                    let slot = &mut self.etm_fires[6 + operator * 2 + cmp];
+                    *slot = slot.saturating_add(fires);
                 }
                 if full { self.latch(operator, 3, false); }
             }
