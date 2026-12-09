@@ -1730,3 +1730,65 @@ c3/s3/c6/esp32 green; `ble-hci-proof`, `ble-hci-acl-proof`,
 `ble-hci-latency-proof`, `ble-hci-tcp-backend-proof`, `ble-hci-tcp-proof`
 green (unchanged responder users); `cargo test -p esp-soc ble` green (no Rust
 changed). No push.
+
+## 32. Follow-ups: classic plain mode, TX-power CONN, pending ABI, gateway AP yield (2026-12-08)
+
+Four more agents, integrated as merges `fix/classic-plain` (`32d1e40a`),
+`txpower-conn` (`f0cd959e`), frontend `fix/thread-pending` (`2521639c`,
+merged frontend-side), and gateway `fix/gateway-apyield` (`0eae80d`, merged
+into `openhw-unified-gateway` main as `6445f9d`).
+
+**Classic Bluedroid plain mode — root-caused, proven.** The stall after
+`0x2008/0x2009` was case (b), external-controller answer content: Bluedroid
+validates Read Local Extended Features `0x1004` during bring-up and aborts
+before advertising enable when page 1 differs from ESP32 silicon (max page 1,
+page-1 byte0 `0x02`; Bumble natively answers max page 3 with a zero page 2).
+Byte-level bisection reproduced the stall/reset-loop with single-field
+mutations. The page-side responders (`ble-hci-controller.mjs`,
+`ble-hci-bumble-peer.py`) now answer `0x1004` page-aware with the ESP values
+(plus `0x201c`/`0x080f`); classic Bluedroid then completes plain-mode Bumble
+pairing + encrypted GATT, and `esp32` joined the plain-proof defaults. No Rust
+changed; plain mode still answers nothing locally. Stock-default Bumble with
+non-ESP capability values will still reset-loop this guest — a controller
+compatibility property, not a forwarding gap.
+
+**BLE TX power on a connected link — fixture + two more bugs fixed.** New
+`examples/ble-tx-power-conn` NimBLE GATT server probes CONN legacy+enhanced
+set/get at connect, after disconnect, and on reconnect (C3/S3/C6 built;
+images committed). Exposed: wrong-handle CONN access was accepted while any
+link was up, and a previous link's CONN level survived reconnect. Slots are
+now keyed to the live handle (`Session::conn_handle`) and dropped when the
+link changes. All 22 markers byte-identical across C3-full/C3/S3/C6-virtual;
+8/8 `ble_tx_power_*` CLI tests pass. Limits: no pairing forced (probes at
+connection completion), single-link model (handle always 1), classic not
+re-run with this fixture.
+
+**Frame-pending over the WASM ABI/frontend.** The engine already exported
+`esp32sim_radio154_set_pending`; the frontend runner now exposes
+`threadSetPending(shortAddr, pending)` (ABI rc mirrored: 2 bad args checked
+first, 1 no radio, else ABI rc) with telemetry counters, plus board attr
+`threadPending` (comma-separated short addrs) applied once at `startThread`.
+No per-frame calls in `pumpThread`; the Go thread room stays a dumb broadcast
+(no wire pending convention).
+
+**Gateway guest-AP yield.** `openhw-gw` now, for rooms with a claimed soft AP
+(`APOwnerSet`): broadcasts DHCP to peers instead of serving it (guest AP's
+DHCPS leases the station), and skips the gVisor VN feed (no RST poison).
+Predicates factored (`shouldServeDHCP`/`shouldFeedVN`); unclaimed rooms are
+byte-for-byte unchanged. Explicit claim token accepted: literal text
+`AP_OWNER` (closes the race before the AP's first ARP-from-.1). Frontend sends
+it via `GatewayLink.sendText` (ordered pre-open backlog) only when `wifiSta`
+is configured. `go test ./...` + `-race` clean; live two-client smoke passed
+all assertions. Room-wide blast radius by design: one claim takes the whole
+room off gateway DHCP/VN until the claimer disconnects.
+
+**Checks:** both Clippy steps (`-D warnings`) pass on the merged engine;
+`ble` suite 18/18 (incl. TX-power), C6 `radio_thread` + esp32sim-wasm suites
+green; `ble-hci-bumble-plain-proof` exit 0 for c3/s3/c6/esp32;
+`wasm-test.mjs hello c3-hello c6-hello` pass. Frontend serially (prod preview
++ patched gateway): `esp32sc-gateway`, `esp32sc-ble-hci` (3/3),
+`esp32sc-guestap-gateway` pass (agent run: dev-lane preview, patched gw).
+
+**Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 4,842,767 bytes, SHA-256
+`79e208303ded4a82631181b4b459ace93b54c04d2629867f186c5da50e2ec954`, 125 exports;
+`wasm/openhw-bridge-exports.json` refreshed.
