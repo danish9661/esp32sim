@@ -44,6 +44,52 @@ pub(crate) fn ip_packet(proto: u8, src: &[u8; 4], dst: &[u8; 4], payload: &[u8])
     packet
 }
 
+/// An IPv6 pseudo-header checksum (RFC 8200 §8.1): source and destination addresses, the upper-layer
+/// length and the next-header value fold into the usual one's initial sum, so a packet whose checksum
+/// field is filled in checksums to 0.
+pub(crate) fn ipv6_checksum(src: &[u8; 16], dst: &[u8; 16], next: u8, data: &[u8]) -> u16 {
+    let mut sum = next as u32 + data.len() as u32;
+    for address in [src, dst] {
+        for i in (0..16).step_by(2) { sum += u16::from_be_bytes([address[i], address[i + 1]]) as u32; }
+    }
+    checksum(data, sum)
+}
+
+/// Build an IPv6 packet without extension headers (RFC 8200 §3). The caller patches the upper-layer
+/// checksum in afterwards, as `udp_packet` fills it in for IPv4.
+pub(crate) fn ipv6_packet(next: u8, hop_limit: u8, src: &[u8; 16], dst: &[u8; 16], payload: &[u8]) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(40 + payload.len());
+    packet.extend_from_slice(&[0x60, 0, 0, 0]);
+    packet.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    packet.extend_from_slice(&[next, hop_limit]);
+    packet.extend_from_slice(src);
+    packet.extend_from_slice(dst);
+    packet.extend_from_slice(payload);
+    packet
+}
+
+/// The link-local address an interface forms from its MAC (RFC 4291 §2.5.1, modified EUI-64): the
+/// universal/local bit flips and `ff:fe` goes in the middle.
+pub(crate) fn link_local(mac: &[u8; 6]) -> [u8; 16] {
+    let mut ll = [0u8; 16];
+    ll[0] = 0xfe; ll[1] = 0x80;
+    ll[8] = mac[0] ^ 0x02; ll[9] = mac[1]; ll[10] = mac[2];
+    ll[11] = 0xff; ll[12] = 0xfe;
+    ll[13] = mac[3]; ll[14] = mac[4]; ll[15] = mac[5];
+    ll
+}
+
+/// The solicited-node multicast address for `addr` (RFC 4291 §2.7.1) and the Ethernet multicast MAC
+/// for it (RFC 2464 §7): `ff02::1:ffxx:xxxx` and `33:33:ff:xx:xx:xx`.
+pub(crate) fn solicited_node(addr: &[u8; 16]) -> ([u8; 16], [u8; 6]) {
+    let mut ip = [0u8; 16];
+    ip[0] = 0xff; ip[1] = 0x02; ip[11] = 0x01; ip[12] = 0xff;
+    ip[13] = addr[13]; ip[14] = addr[14]; ip[15] = addr[15];
+    (ip, [0x33, 0x33, 0xff, addr[13], addr[14], addr[15]])
+}
+
+pub(crate) fn ipv6_str(addr: &[u8; 16]) -> String { std::net::Ipv6Addr::from(*addr).to_string() }
+
 pub(crate) fn udp_packet(src: &[u8; 4], dst: &[u8; 4], sport: u16, dport: u16, payload: &[u8]) -> Vec<u8> {
     let len = 8 + payload.len();
     let mut packet = Vec::with_capacity(len);

@@ -1513,6 +1513,59 @@ fn with_the_relay_switched_on_the_station_gives_up_its_own_dhcp() {
     assert_eq!(link.station().unwrap().lease, None);
 }
 
+/// An Ethernet IPv6 frame for the station's host side, as the guest's access point would send it.
+fn eth6(dst: &[u8; 6], src: &[u8; 6], sip: &[u8; 16], dip: &[u8; 16], body: &[u8]) -> Vec<u8> {
+    crate::net::packet::ethernet(dst, src, 0x86dd, &crate::net::packet::ipv6_packet(58, 255, sip, dip, body))
+}
+
+fn ra_body(flags: u8, preferred: u32, prefix: &[u8; 16]) -> Vec<u8> {
+    let mut m = vec![0u8; 48];
+    m[0] = 134; m[4] = 64;
+    m[16] = 3; m[17] = 4; m[18] = 64; m[19] = flags;
+    m[20..24].copy_from_slice(&86400u32.to_be_bytes());
+    m[24..28].copy_from_slice(&preferred.to_be_bytes());
+    m[32..48].copy_from_slice(prefix);
+    m
+}
+
+#[test]
+fn a_router_advertisement_configures_the_stations_ipv6_address() {
+    let (mut sta, _) = station_joins(None, "ssid=esp32sim", 2_000_000);
+    assert!(sta.lease.is_some());
+    // the default station MAC's EUI-64 token, and no SLAAC address before an RA
+    assert_eq!(sta.ip6_ll, [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x53, 0x54, 0xff, 0xfe, 0x41, 0, 1]);
+    assert_eq!(sta.ip6, None);
+    let ap_mac = [2, 0x53, 0x49, 0x4d, 0, 2];
+    let ap_ll = crate::net::packet::link_local(&ap_mac);
+    let prefix: [u8; 16] = [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    sta.host_rx(&eth6(&sta.cfg.mac, &ap_mac, &ap_ll, &sta.ip6_ll.clone(), &ra_body(0xc0, 14400, &prefix)), 3_000_000);
+    let slaac: [u8; 16] = [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0x53, 0x54, 0xff, 0xfe, 0x41, 0, 1];
+    assert_eq!(sta.ip6, Some(slaac), "the prefix with the MAC's token under it");
+    // a Neighbor Solicitation for it gets a Neighbor Advertisement back through the air
+    let guest_mac = [2, 0, 0, 0, 0, 9];
+    let guest_ll = crate::net::packet::link_local(&guest_mac);
+    let mut ns = vec![0u8; 24];
+    ns[0] = 135; ns[8..24].copy_from_slice(&slaac);
+    sta.host_rx(&eth6(&sta.cfg.mac, &guest_mac, &guest_ll, &crate::net::packet::solicited_node(&slaac).0, &ns), 3_100_000);
+    let sent = sta.take_sent();
+    let na = sent.iter().map(|(_, e)| e).find(|e| e[12..14] == [0x86, 0xdd]).expect("an IPv6 reply");
+    assert_eq!(na[54], 136);
+    assert_eq!(&na[54 + 8..54 + 24], &slaac);
+    assert_eq!(&na[6..12], &sta.cfg.mac, "from the station's MAC");
+    // and an echo to its link-local is answered
+    let echo = [128, 0, 0, 0, 0x12, 0x34, 0, 1];
+    sta.host_rx(&eth6(&sta.cfg.mac, &guest_mac, &guest_ll, &sta.ip6_ll.clone(), &echo), 3_200_000);
+    let sent = sta.take_sent();
+    assert_eq!(sent.last().unwrap().1[54], 129);
+    // an RA from a non-link-local source configures nothing, and losing host mode (the relay, where
+    // the gateway is the IPv6 client) gives the address up, as it gives up the lease
+    let other: [u8; 16] = [0xfd, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    sta.host_rx(&eth6(&sta.cfg.mac, &ap_mac, &[0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], &sta.ip6_ll.clone(), &ra_body(0xc0, 14400, &other)), 3_300_000);
+    assert_eq!(sta.ip6, Some(slaac));
+    sta.set_host(false);
+    assert_eq!(sta.ip6, None);
+}
+
 #[test]
 fn a_lease_of_0_s_is_taken_as_1_s() {
     // a server that leases for 0 s: the station renews twice a second, not in every round
