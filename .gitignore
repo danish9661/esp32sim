@@ -57,6 +57,10 @@ web/webble/demos/
 
 examples/hello_world-classic/.pio/
 examples/hello_world-classic/sdkconfig*
+examples/ble-tx-power-classic/build*/
+examples/ble-tx-power-classic/sdkconfig*
+!examples/ble-tx-power-classic/sdkconfig.defaults
+examples/ble-tx-power-classic/managed_components/
 examples/wifi-softap/build/
 examples/wifi-softap/sdkconfig
 examples/wifi-softap/sdkconfig.old

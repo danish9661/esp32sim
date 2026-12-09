@@ -55,6 +55,10 @@ pub struct TxPowerParams {
     pub init_aliases_scan: bool,
     pub bad_level_rc: u32,
     pub bad_type_rc: u32,
+    /// A CONN set with no matching live link: `ESP_FAIL` on the C3 family (its bt.c returns the
+    /// `ble_txpwr_set` failure as `ESP_FAIL`), `ESP_ERR_INVALID_ARG` on the classic ESP32 (its
+    /// bt.c maps every `ble_txpwr_set` failure to that, IDF v5.5.4 esp32/bt.c:1999).
+    pub conn_refused_rc: u32,
 }
 
 /// The virtual controller's BLE TX-power table, as `ble_txpwr_set`/`get` keep it in the guest
@@ -138,7 +142,7 @@ impl TxPower {
         }
         if enh_type == Self::CONN {
             if connected != Some(handle) {
-                return Self::FAIL;
+                return self.params.conn_refused_rc;
             }
             self.conn.insert(handle, level as u8);
         } else {
@@ -173,7 +177,7 @@ impl TxPower {
 
 impl Default for TxPower {
     fn default() -> Self {
-        Self::new(TxPowerParams { min_level: 0, max_level: 15, initial: 11, init_aliases_scan: false, bad_level_rc: Self::FAIL, bad_type_rc: Self::NOT_SUPPORTED })
+        Self::new(TxPowerParams { min_level: 0, max_level: 15, initial: 11, init_aliases_scan: false, bad_level_rc: Self::FAIL, bad_type_rc: Self::NOT_SUPPORTED, conn_refused_rc: Self::FAIL })
     }
 }
 
@@ -599,17 +603,26 @@ mod tests {
 
     #[test]
     fn tx_power_params_cover_c6_alias_and_level_floor_and_classic_errors() {
-        let mut c6 = TxPower::new(TxPowerParams { min_level: 3, max_level: 15, initial: 11, init_aliases_scan: true, bad_level_rc: TxPower::FAIL, bad_type_rc: TxPower::NOT_SUPPORTED });
+        let mut c6 = TxPower::new(TxPowerParams { min_level: 3, max_level: 15, initial: 11, init_aliases_scan: true, bad_level_rc: TxPower::FAIL, bad_type_rc: TxPower::NOT_SUPPORTED, conn_refused_rc: TxPower::FAIL });
         assert_eq!(c6.set_enhanced(3, 0, 6, true, None), 0, "C6 INIT");
         assert_eq!(c6.get_enhanced(2, 0, true, None), 6, "aliases onto SCAN");
         assert_eq!(c6.set_legacy(10, 3, true, None), 0);
         assert_eq!(c6.get_enhanced(3, 0, true, None), 3);
         assert_eq!(c6.set_legacy(9, 2, true, None), TxPower::FAIL, "below the C6 N15 floor");
-        let mut classic = TxPower::new(TxPowerParams { min_level: 0, max_level: 7, initial: 5, init_aliases_scan: false, bad_level_rc: 0x102, bad_type_rc: 0x102 });
+        let mut classic = TxPower::new(TxPowerParams { min_level: 0, max_level: 7, initial: 5, init_aliases_scan: false, bad_level_rc: 0x102, bad_type_rc: 0x102, conn_refused_rc: 0x102 });
         assert_eq!(classic.get_legacy(11, true, None), 5);
         assert_eq!(classic.set_legacy(9, 8, true, None), 0x102);
         assert_eq!(classic.set_legacy(99, 5, true, None), 0x102);
         assert_eq!(classic.set_legacy(9, 7, true, None), 0);
         assert_eq!(classic.get_legacy(9, true, None), 7);
+        // The `examples/ble-tx-power-classic` sequence: a CONN set before any
+        // connection is refused with the classic wrapper's ESP_ERR_INVALID_ARG
+        // (IDF v5.5.4 esp32/bt.c:1999 maps every ble_txpwr_set failure to it),
+        // not the C3 family's ESP_FAIL; on a live link the same set succeeds.
+        assert_eq!(classic.set_legacy(0, 5, true, None), 0x102, "CONN_HDL0 before connect");
+        assert_eq!(classic.get_legacy(0, true, None), TxPower::INVALID);
+        classic.on_link(Some(1));
+        assert_eq!(classic.set_legacy(1, 5, true, Some(1)), 0);
+        assert_eq!(classic.get_legacy(1, true, Some(1)), 5);
     }
 }

@@ -477,3 +477,40 @@ fn ble_tx_power_conn_c6_virtual() {
     tx_power_conn_run(env!("CARGO_BIN_EXE_esp32sim-c6"), &rom, "c6",
         &["--elf", "web/wasm/fw/public/c6-ble-tx-power-conn.elf", "--ble"]);
 }
+
+/// The `examples/ble-tx-power-classic` markers in classic virtual mode: levels
+/// 0..7 with P3 (5) untouched, every failure `ESP_ERR_INVALID_ARG` (258) as
+/// IDF v5.5.4's classic `esp32/bt.c` wrapper returns, CONN refused pre-connect.
+#[test]
+#[ignore = "needs the classic ESP32 rev300 mask ROM ELF fetched by CI; set ESP32SIM_ROM_DIR"]
+fn ble_tx_power_classic_virtual() {
+    let rom = common::rom("esp32_rev300").to_str().unwrap().to_owned();
+    const FW: &str = "web/wasm/fw/public";
+    let r = common::run(env!("CARGO_BIN_EXE_esp32sim"), &[
+        "--chip", "esp32", "--board", "none", "--rom", &rom, "--boot", "rom",
+        "--flash-mb", "4", "--no-dump",
+        "--bootloader", &format!("{FW}/ble-tx-power-classic-bootloader.bin"),
+        "--ptable", &format!("{FW}/ble-tx-power-classic-ptable.bin"),
+        "--app", &format!("{FW}/ble-tx-power-classic.bin"),
+        "--elf", &format!("{FW}/ble-tx-power-classic.symbols.elf"),
+        "--ble", "--max-seconds", "3",
+    ]);
+    for line in [
+        "txpwr-classic: pre-init get_default=255 get_adv=255",
+        "txpwr-classic: begin controller_status=2",
+        "txpwr-classic: initial get_default=5 get_adv=5 get_scan=5 get_conn0=255",
+        "txpwr-classic: legacy set_default=N0 rc=0 get_default=4 get_adv=4 get_scan=4 get_conn0=255",
+        "txpwr-classic: legacy set_adv=N12 rc=0 get_adv=0",
+        "txpwr-classic: legacy set_adv=P9 rc=0 get_adv=7",
+        "txpwr-classic: legacy set_adv=P3 rc=0 get_adv=5",
+        "txpwr-classic: legacy set_bad_type rc=258 get_bad_type=255",
+        "txpwr-classic: legacy set_adv_bad_level8 rc=258 get_adv=5",
+        "txpwr-classic: legacy set_adv_bad_level_neg1 rc=258 get_adv=5",
+        "txpwr-classic: legacy set_conn0=P3 rc=258 get_conn0=255",
+        "txpwr-classic: end controller_status=2",
+        "txpwr-classic: advertising name=esp32sim service=180f interval_units=160 channels=37,38,39",
+    ] {
+        assert!(r.stdout.contains(line), "missing `{line}`:\n{}", r.stdout);
+    }
+    assert!(!r.stdout.contains("Guru Meditation") && !r.stdout.contains("assert"), "{}", r.stdout);
+}
