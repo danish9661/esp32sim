@@ -296,7 +296,7 @@ onmessage = async (ev) => {
       postMessage({ radio154Done: m.id, ok: rc === 0, rc });
     }
     // The page as the USB host on the guest's USB-OTG port (docs/wasm.md, "USB"): one host
-    // request at a time through esp32sim_usb_* \u2014 attach the cable, VBUS/reset/suspend ops,
+    // request at a time through esp32sim_usb_* — attach the cable, VBUS/reset/suspend ops,
     // control and bulk transfers, then take the completion once the guest has run. Answered
     // by { usbDone: id, ok, rc, ... }: attach/portOp/control/bulkIn/bulkOut rc codes are the
     // ABI's (0 queued, 1 no host/no port, 2 bad arguments, 3 already attached or busy);

@@ -437,8 +437,8 @@ directly around `esp32sim_run`.
 On a chip with a USB-OTG device port (ESP32-S3, ESP32-P4, ESP32-S31) the page can be the USB
 host on the other end of the cable: `esp32sim_usb_attach` plugs the engine's virtual host
 (`esp_periph::usb_otg::UsbLink`, the same cable the CLI's `--usb-host` drives natively, MSC
-and CDC included) into the guest's port, and the page drives it one request at a time \u2014
-port operations, control transfers, bulk IN/OUT \u2014 collecting each completion after the guest
+and CDC included) into the guest's port, and the page drives it one request at a time —
+port operations, control transfers, bulk IN/OUT — collecting each completion after the guest
 has run. The guest answers as whatever firmware it runs: a TinyUSB CDC-ACM device (slave
 FIFO mode on the S3, buffer DMA on the P4) enumerates and echoes bulk data through this ABI
 exactly as it does under `--usb-host`:
@@ -455,7 +455,7 @@ exactly as it does under `--usb-host`:
 
 Enumeration is the page's job: VBUS on, wait for `port` bit 1, reset, then the chapter-9
 sequence (`GET_DESCRIPTOR` device at `mps` 8 first, re-read at the descriptor's
-`bMaxPacketSize0`, `SET_ADDRESS`, configuration and strings, `SET_CONFIGURATION`) \u2014 the
+`bMaxPacketSize0`, `SET_ADDRESS`, configuration and strings, `SET_CONFIGURATION`) — the
 descriptor parsing and timings in `esp_soc::usb_host` (`UsbHost::enumerate`) are the native
 reference for what a host sends. One request is in flight at a time: a second submit returns
 3 until the first completion is taken.
