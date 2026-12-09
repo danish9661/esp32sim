@@ -1,0 +1,100 @@
+{
+  "chip": "c3",
+  "script": "advertise2",
+  "board": "esp32c3",
+  "wasm": "target/wasm32-unknown-unknown/release/esp32sim_wasm.wasm",
+  "wasmSha256": "32d72cc4e62ea4c3a31bb665fc7c5ed9a6fba22e0da1efda3bca39236542f617",
+  "firmware": {
+    "rom": "19ac22e08707df926fb0cf4c54795d4067b983fae8635f396ded173a6d78fc3c",
+    "image": "bf72ed9eb88ad3a8f49d02c3d371f9ea34c90a8a303aeb9e324d8efd4a2a655a",
+    "elf": "9667dce7d32e5c9ff97c553eba63db8587d1797365841acb49e72a7c14f765d5",
+    "vfs": "d1683005a6f4022dab6889a7a4b5276f10364724d0d8770d504f379a276ea398"
+  },
+  "loads": {
+    "rom": 0,
+    "fw": 0,
+    "vfs": 0,
+    "ble": 0,
+    "boot": 0
+  },
+  "commands": [
+    [
+      "connect",
+      0
+    ],
+    [
+      "connect",
+      0
+    ],
+    [
+      "write 16 6869",
+      0
+    ],
+    [
+      "disconnect",
+      0
+    ],
+    [
+      "read 16",
+      0
+    ],
+    [
+      "disconnect",
+      0
+    ]
+  ],
+  "cpuHz": 160000000,
+  "slices": 157,
+  "runRc": 0,
+  "emulatedSeconds": 0.98125,
+  "insns": 157000000,
+  "stagesDone": 7,
+  "serialTail": "ESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0xddc\r\nload:0x403cbf10,len:0x9c8\r\nESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\nrst:0x1 (POWERON),boot:0xf (SPI_FAST_FLASH_BOOT)\r\nSPIWP:0xee\r\nmode:DIO, clock div:1\r\nload:0x3fcd5820,len:0xddc\r\nload:0x403cbf10,len:0x9c8\r\nload:0x40load:0x403ce710,len:0x2cb8\r\nentry 0x403cbf10\r\n3ce710,len:0x2cb8\r\nentry 0x403cbf10\r\nMPY2-BOOT\r\nMPY2-BOOT\r\nMPY2-ACTIVE True\r\nMPY2-ACTIVE True\r\nMPY2-ADVERTISING 16\r\nMPY2-ADVERTISING 16\r\nMPY2-CONNECTED 1\r\nMPY2-CONNECTED 1\r\nMPY2-CONNECTED 2\r\nMPY2-CONNECTED 2\r\nMPY2-GATTS-WRITE 6869\r\nMPY2-GATTS-WRITE 6869\r\nMPY2-DISCONNECTED 1\r\nMPY2-DISCONNECTED 1\r\nMPY2-IRQ-OTHER 4 (2, 16)\r\nMPY2-IRQ-OTHER 4 (2, 16)\r\nMPY2-DISCONNECTED 2\r\nMPY2-DISCONNECTED 2\r\n",
+  "serialBytes": 824,
+  "bleLineCount": 12,
+  "bleLines": [
+    "t=0.517754s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.531250s connected handle=0x0001 guest=peripheral",
+    "t=0.647754s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.650000s connected handle=0x0002 guest=peripheral",
+    "t=0.677754s unsupported HCI opcode=0x2022",
+    "t=0.807754s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.827754s unsupported HCI opcode=0x2022",
+    "t=0.843750s disconnected",
+    "t=0.857754s invalid ACL length or connection handle",
+    "t=0.937754s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.957754s read handle=0x0010 value=6869 text=\"hi\"",
+    "t=0.962500s disconnected"
+  ],
+  "bleLinesTail": [
+    "t=0.517754s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.531250s connected handle=0x0001 guest=peripheral",
+    "t=0.647754s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.650000s connected handle=0x0002 guest=peripheral",
+    "t=0.677754s unsupported HCI opcode=0x2022",
+    "t=0.807754s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.827754s unsupported HCI opcode=0x2022",
+    "t=0.843750s disconnected",
+    "t=0.857754s invalid ACL length or connection handle",
+    "t=0.937754s advertising name=\"MPY-Peer\" data=02010609094d50592d50656572",
+    "t=0.957754s read handle=0x0010 value=6869 text=\"hi\"",
+    "t=0.962500s disconnected"
+  ],
+  "logsTail": [],
+  "checks": {
+    "loads": true,
+    "boot": true,
+    "advertising": true,
+    "connected1": true,
+    "hostSawHandle1": true,
+    "connected2": true,
+    "hostSawHandle2": true,
+    "writeOnLink1": true,
+    "disconnected1": true,
+    "readOnLink2AfterDisc1": true,
+    "disconnected2": true,
+    "commandsOk": true,
+    "runClean": true
+  },
+  "allGreen": true
+}

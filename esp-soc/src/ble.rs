@@ -1,15 +1,16 @@
 //! A packet-level BLE controller and one virtual peer, independent of the guest CPU.
 //!
-//! Single-link model: the controller and the peer each hold at most one ACL link, always
-//! connection handle 1 (`HANDLE`). A second `connect` while a link is up is refused
+//! Multi-link model: the controller and the peer each hold up to `MAX_LINKS` (2) ACL
+//! links at once, handles allocated lowest-free from 1 (`HANDLE` is the first). A
+//! further `LE_Create_Connection` (or a peer `connect` with no handle free) is refused
 //! (`LE_Create_Connection` answers Command Status 0x0c; the peer's scripted `connect`
-//! queues until the link ends and advertising resumes), and the C3 full-mode link
-//! controller likewise holds one central `connection`. Simultaneous connections — and
-//! with them per-connection independence while both are up — are not modelled; guest
-//! firmware that opens a second link sees the first link's state, not a second handle.
-//! What is modelled is sequential independence: `Session::conn_link` reports
-//! `(handle, epoch)` with a fresh epoch per link, and the virtual TX-power slots keyed
-//! by it (`vhci::TxPower::on_link`) drop on every link change, observed or not.
+//! queues until a handle frees and advertising resumes). Each link keeps its own ACL
+//! reassembly, buffer credits and, in the peer, pending ATT request and peripheral
+//! value; disconnecting one leaves the other functional. `Session::conn_links` reports
+//! every live `(handle, epoch)` pair, the epoch fresh per link, and the virtual
+//! TX-power slots keyed by it (`vhci::TxPower::on_links`) drop per ended or re-epoched
+//! handle only, so the surviving link keeps its level. The C3 full-mode link
+//! controller still holds one central `connection` (out of scope here).
 mod opcodes;
 pub mod log;
 pub mod peer;
@@ -135,10 +136,13 @@ pub enum LinkEvent {
     Scan(bool),
     /// LE Set Scan Enable turned scanning off.
     ScanStopped,
-    Connected(bool),
-    Disconnected,
+    /// A link came up: (connection handle, guest is central).
+    Connected(u16, bool),
+    /// The link with this connection handle ended.
+    Disconnected(u16),
     Reset,
-    Data(u16, Vec<u8>),
+    /// ACL payload arrived on this connection handle: (handle, CID, payload).
+    Data(u16, u16, Vec<u8>),
     Invalid(LinkError),
     Unsupported(u16),
 }
@@ -150,16 +154,21 @@ pub enum LinkError {
 }
 pub enum LinkAction {
     Connect,
-    /// The peer ends the link with this HCI reason (0x13, Remote User Terminated Connection).
-    Disconnect(u8),
+    /// The peer ends this connection handle's link with this HCI reason (0x13, Remote
+    /// User Terminated Connection): (handle, reason).
+    Disconnect(u16, u8),
     Advertisement(Vec<u8>, bool),
-    Data(u16, Vec<u8>),
+    /// ACL payload for this connection handle: (handle, CID, payload).
+    Data(u16, u16, Vec<u8>),
     /// A device around the station (`peer::Nearby`) in the guest's scan: an LE Advertising Report,
     /// scannable and not connectable.
     Report { addr: [u8; 6], addr_type: u8, data: Vec<u8>, scan_response: Vec<u8>, rssi: i8, active: bool },
 }
 
 const HANDLE: u16 = 1;
+/// The most simultaneous ACL links the controller and peer model; handles are the
+/// lowest free values from `HANDLE` (1, then 2), reused once freed.
+pub const MAX_LINKS: usize = 2;
 /// The ACL data length and buffer count of LE Read Buffer Size.
 const ACL_DATA_MAX: usize = 0xfb;
 const ADDRESS: [u8; 6] = [1, 0, 0, 0x49, 0x53, 2];
@@ -177,16 +186,22 @@ pub struct Controller {
     advertising: bool,
     adv: Vec<u8>,
     scan_response: Vec<u8>,
-    connected: bool,
+    /// The live ACL links, in the order they came up; at most `MAX_LINKS`.
+    conns: Vec<Conn>,
     active_scan: bool,
-    fragments: Vec<u8>,
-    /// ACL packets the guest sent whose buffer credit waits for the peer (`LinkQueues::peer_busy`).
-    withheld: u16,
     random: u64,
     local_name: [u8; 248],
     default_link_policy: u16,
     /// LL Privacy's resolving list: the peers' identity addresses (type, address in HCI order).
     resolving: Vec<(u8, [u8; 6])>,
+}
+
+/// One live ACL link's controller-side state: its reassembly buffer and the ACL packets
+/// the guest sent whose buffer credit waits for the peer (`LinkQueues::peer_busy`).
+struct Conn {
+    handle: u16,
+    fragments: Vec<u8>,
+    withheld: u16,
 }
 
 impl Default for Controller { fn default() -> Self { Self::new(Link::default()) } }
@@ -199,10 +214,8 @@ impl Controller {
             advertising: false,
             adv: Vec::new(),
             scan_response: Vec::new(),
-            connected: false,
+            conns: Vec::new(),
             active_scan: false,
-            fragments: Vec::new(),
-            withheld: 0,
             random: 0x3253_5045_424c_4531,
             local_name: [0; 248],
             default_link_policy: 0,
@@ -229,7 +242,12 @@ impl Controller {
         self.event(0x0e, &p);
     }
     fn status(&mut self, op: u16, status: u8) { self.event(0x0f, &[status, 1, op as u8, (op >> 8) as u8]); }
-    fn l2cap(&mut self, cid: u16, pdu: &[u8]) {
+    /// The lowest free connection handle from `HANDLE`, `None` once `MAX_LINKS` links are up.
+    fn free_handle(&self) -> Option<u16> {
+        (HANDLE..HANDLE + MAX_LINKS as u16).find(|h| !self.conns.iter().any(|c| c.handle == *h))
+    }
+    fn live(&self, handle: u16) -> bool { self.conns.iter().any(|c| c.handle == handle) }
+    fn l2cap(&mut self, handle: u16, cid: u16, pdu: &[u8]) {
         let mut data = Vec::with_capacity(pdu.len() + 4);
         data.extend_from_slice(&(pdu.len() as u16).to_le_bytes());
         data.extend_from_slice(&cid.to_le_bytes());
@@ -237,31 +255,34 @@ impl Controller {
         // HCI ACL fragmentation (Core 5.4 Vol 4 Part E 5.4.2): the first fragment PB=2, the rest
         // PB=1, each within the ACL data length LE Read Buffer Size reports.
         for (i, part) in data.chunks(ACL_DATA_MAX).enumerate() {
-            let mut p = vec![2, HANDLE as u8, if i == 0 { 0x20 } else { 0x10 }];
+            let mut p = vec![2, handle as u8, ((handle >> 8) & 0xf) as u8 | if i == 0 { 0x20 } else { 0x10 }];
             p.extend_from_slice(&(part.len() as u16).to_le_bytes());
             p.extend_from_slice(part);
             self.packets.push_back(p);
             self.link.borrow_mut().guest_unread += 1;
         }
     }
-    fn completed(&mut self, count: u16) { self.event(0x13, &[1, HANDLE as u8, 0, count as u8, (count >> 8) as u8]); }
-    fn disconnected(&mut self, reason: u8) {
-        self.event(5, &[0, HANDLE as u8, 0, reason]);
-        self.connected = false;
-        self.fragments.clear();
-        // After Disconnection Complete the host counts the link's unacknowledged packets as flushed
-        // (Vol 4 Part E 4.3); a later credit for them would overcount its buffers.
-        self.withheld = 0;
-        self.emit(LinkEvent::Disconnected);
+    fn completed(&mut self, handle: u16, count: u16) { self.event(0x13, &[1, handle as u8, (handle >> 8) as u8, count as u8, (count >> 8) as u8]); }
+    fn disconnected(&mut self, handle: u16, reason: u8) {
+        self.event(5, &[0, handle as u8, (handle >> 8) as u8, reason]);
+        // Drop only this link's reassembly and withheld credits: after Disconnection
+        // Complete the host counts the link's unacknowledged packets as flushed (Vol 4
+        // Part E 4.3); a later credit for them would overcount its buffers. The other
+        // live link is untouched.
+        if let Some(i) = self.conns.iter().position(|c| c.handle == handle) { self.conns.remove(i); }
+        self.emit(LinkEvent::Disconnected(handle));
     }
-    fn connect(&mut self, guest_central: bool) {
-        self.connected = true;
+    /// Bring a link up on the lowest free handle; `None` at `MAX_LINKS` live links.
+    fn connect(&mut self, guest_central: bool) -> Option<u16> {
+        let handle = self.free_handle()?;
+        self.conns.push(Conn { handle, fragments: Vec::new(), withheld: 0 });
         self.advertising = false;
-        let mut e = vec![1, 0, HANDLE as u8, 0, if guest_central { 0 } else { 1 }, 0];
+        let mut e = vec![1, 0, handle as u8, (handle >> 8) as u8, if guest_central { 0 } else { 1 }, 0];
         e.extend_from_slice(&PEER);
         e.extend_from_slice(&[24, 0, 0, 0, 0xf4, 1, 0]);
         self.event(0x3e, &e);
-        self.emit(LinkEvent::Connected(guest_central));
+        self.emit(LinkEvent::Connected(handle, guest_central));
+        Some(handle)
     }
     fn advertisement(&mut self) { self.emit(LinkEvent::Advertising(self.adv.clone(), self.scan_response.clone())); }
     pub fn send(&mut self, packet: &[u8]) {
@@ -365,10 +386,8 @@ impl Controller {
             }
             RESET => {
                 self.advertising = false;
-                self.connected = false;
+                self.conns.clear();
                 self.emit(LinkEvent::Reset);
-                self.fragments.clear();
-                self.withheld = 0;
                 self.adv.clear();
                 self.scan_response.clear();
                 self.active_scan = false;
@@ -490,29 +509,33 @@ impl Controller {
                     self.status(op, 0x12);
                     return;
                 }
-                self.status(op, if self.connected { 0x0c } else { 0 });
-                if !self.connected { self.connect(true); }
+                // A second simultaneous link takes the next free handle; 0x0c only once
+                // `MAX_LINKS` links are up.
+                let full = self.free_handle().is_none();
+                self.status(op, if full { 0x0c } else { 0 });
+                if !full { self.connect(true); }
             }
             DISCONNECT => {
-                if !self.connected || word(p) != HANDLE {
+                let handle = word(p);
+                if !self.live(handle) {
                     self.status(op, 2);
                     return;
                 }
                 self.status(op, 0);
-                self.disconnected(p[2]);
+                self.disconnected(handle, p[2]);
             }
             LE_READ_CHANNEL_MAP => self.complete(op, &[0, p[0], p[1], 0xff, 0xff, 0xff, 0xff, 0x1f]),
             LE_READ_REMOTE_FEATURES => {
                 self.status(op, 0);
-                self.event(0x3e, &[4, 0, HANDLE as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                self.event(0x3e, &[4, 0, p[0], p[1], 0, 0, 0, 0, 0, 0, 0, 0]);
             }
             READ_REMOTE_VERSION => {
                 self.status(op, 0);
-                self.event(0x0c, &[0, HANDLE as u8, 0, 8, 0xff, 0xff, 0, 0]);
+                self.event(0x0c, &[0, p[0], p[1], 8, 0xff, 0xff, 0, 0]);
             }
             LE_CONNECTION_UPDATE => {
                 self.status(op, 0);
-                let mut e = vec![3, 0, HANDLE as u8, 0];
+                let mut e = vec![3, 0, p[0], p[1]];
                 e.extend_from_slice(&p[2..4]);
                 e.extend_from_slice(&p[6..10]);
                 self.event(0x3e, &e);
@@ -613,29 +636,31 @@ impl Controller {
     }
     fn acl(&mut self, packet: &[u8]) {
         let header = word(&packet[1..]);
-        if packet.len() != 5 + word(&packet[3..]) as usize || header & 0xfff != HANDLE || !self.connected {
+        let handle = header & 0xfff;
+        if packet.len() != 5 + word(&packet[3..]) as usize || !self.live(handle) {
             self.emit(LinkEvent::Invalid(LinkError::AclLength));
             return;
         }
         let boundary = (header >> 12) & 3;
+        let i = self.conns.iter().position(|c| c.handle == handle).unwrap();
         if boundary == 0 || boundary == 2 {
-            self.fragments.clear();
-        } else if boundary != 1 || self.fragments.is_empty() {
+            self.conns[i].fragments.clear();
+        } else if boundary != 1 || self.conns[i].fragments.is_empty() {
             self.emit(LinkEvent::Invalid(LinkError::AclContinuation));
             return;
         }
-        self.fragments.extend_from_slice(&packet[5..]);
-        if self.link.borrow().peer_busy { self.withheld = self.withheld.saturating_add(1); } else { self.completed(1); }
-        if self.fragments.len() < 4 { return; }
-        let len = word(&self.fragments) as usize;
-        if len > 517 || self.fragments.len() > len + 4 {
-            self.fragments.clear();
+        self.conns[i].fragments.extend_from_slice(&packet[5..]);
+        if self.link.borrow().peer_busy { self.conns[i].withheld = self.conns[i].withheld.saturating_add(1); } else { self.completed(handle, 1); }
+        if self.conns[i].fragments.len() < 4 { return; }
+        let len = word(&self.conns[i].fragments) as usize;
+        if len > 517 || self.conns[i].fragments.len() > len + 4 {
+            self.conns[i].fragments.clear();
             self.emit(LinkEvent::Invalid(LinkError::L2capLength));
             return;
         }
-        if self.fragments.len() < len + 4 { return; }
-        let data = std::mem::take(&mut self.fragments);
-        self.emit(LinkEvent::Data(word(&data[2..]), data[4..].to_vec()));
+        if self.conns[i].fragments.len() < len + 4 { return; }
+        let data = std::mem::take(&mut self.conns[i].fragments);
+        self.emit(LinkEvent::Data(handle, word(&data[2..]), data[4..].to_vec()));
     }
 }
 impl HciController for Controller {
@@ -651,8 +676,8 @@ impl HciController for Controller {
             let action = self.link.borrow_mut().to_controller.pop_front();
             let Some(action) = action else { break };
             match action {
-                LinkAction::Connect if self.advertising && !self.connected => self.connect(false),
-                LinkAction::Disconnect(reason) if self.connected => self.disconnected(reason),
+                LinkAction::Connect if self.advertising => { self.connect(false); }
+                LinkAction::Disconnect(handle, reason) if self.live(handle) => self.disconnected(handle, reason),
                 LinkAction::Advertisement(data, active) => {
                     let mut e = vec![2, 1, 0, 0];
                     e.extend_from_slice(&PEER);
@@ -665,7 +690,7 @@ impl HciController for Controller {
                         self.event(0x3e, &e);
                     }
                 }
-                LinkAction::Data(cid, pdu) if self.connected => self.l2cap(cid, &pdu),
+                LinkAction::Data(handle, cid, pdu) if self.live(handle) => self.l2cap(handle, cid, &pdu),
                 LinkAction::Report { addr, addr_type, data, scan_response, rssi, active } => {
                     // LE Advertising Report (Bluetooth Core 5.4, Vol 4 Part E 7.7.65.2): ADV_SCAN_IND
                     // (0x02, scannable, not connectable: Vol 6 Part B 2.3.1.4), and for an active scan
@@ -684,13 +709,18 @@ impl HciController for Controller {
                 _ => {}
             }
         }
-        if self.withheld > 0 && !self.link.borrow().peer_busy {
-            let count = std::mem::take(&mut self.withheld);
-            self.completed(count);
+        if !self.link.borrow().peer_busy {
+            for i in 0..self.conns.len() {
+                if self.conns[i].withheld > 0 {
+                    let count = std::mem::take(&mut self.conns[i].withheld);
+                    let handle = self.conns[i].handle;
+                    self.completed(handle, count);
+                }
+            }
         }
     }
     fn next_deadline(&self) -> Option<u64> {
         let link = self.link.borrow();
-        (!link.to_controller.is_empty() || (self.withheld > 0 && !link.peer_busy)).then_some(self.cycles)
+        (!link.to_controller.is_empty() || (self.conns.iter().any(|c| c.withheld > 0) && !link.peer_busy)).then_some(self.cycles)
     }
 }

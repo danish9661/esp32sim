@@ -461,13 +461,14 @@ pub fn intercept(cpu: &mut Cpu, bus: &mut SocBus) -> bool {
         }
         Hook::PowerGet | Hook::PowerSet | Hook::PowerGetEnhanced | Hook::PowerSetEnhanced => {
             let ready = bus.ble.status != 0;
-            let connected = bus.ble.session.conn_handle();
-            bus.ble.tx_power.on_link(bus.ble.session.conn_link());
+            let connected = bus.ble.session.conn_handles();
+            let links = bus.ble.session.conn_links();
+            bus.ble.tx_power.on_links(&links);
             result = match hook {
-                Hook::PowerGet => bus.ble.tx_power.get_legacy(arg, ready, connected),
-                Hook::PowerSet => bus.ble.tx_power.set_legacy(arg, cpu.x[11], ready, connected),
-                Hook::PowerGetEnhanced => bus.ble.tx_power.get_enhanced(arg, cpu.x[11] as u16, ready, connected),
-                _ => bus.ble.tx_power.set_enhanced(arg, cpu.x[11] as u16, cpu.x[12], ready, connected),
+                Hook::PowerGet => bus.ble.tx_power.get_legacy(arg, ready, &connected),
+                Hook::PowerSet => bus.ble.tx_power.set_legacy(arg, cpu.x[11], ready, &connected),
+                Hook::PowerGetEnhanced => bus.ble.tx_power.get_enhanced(arg, cpu.x[11] as u16, ready, &connected),
+                _ => bus.ble.tx_power.set_enhanced(arg, cpu.x[11] as u16, cpu.x[12], ready, &connected),
             };
         }
     }

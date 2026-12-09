@@ -354,34 +354,48 @@ fn att_response(opcode: u8) -> bool { matches!(opcode, 0x01 | 0x03 | 0x05 | 0x07
 /// client may have only one outstanding (Vol 3 Part F 3.3.2).
 fn att_request(opcode: u8) -> bool { opcode & 0x40 == 0 && opcode != 0x1e && opcode & 1 == 0 }
 
+/// One live link's peer-side state: which side is central, the ATT request outstanding
+/// toward the guest (scripted central) or the raw session untouched by it, the peripheral
+/// value a guest central reads and writes, and the guest's side of a raw session (its
+/// request awaiting the host's answer, and whether its indication awaits confirmation;
+/// Core 5.4 Vol 3 Part F 3.3.2). A raw session (`raw`) sends the host's PDU unchanged and
+/// owns this link's ATT until the link ends.
+struct PeerLink {
+    handle: u16,
+    epoch: u64,
+    guest_central: bool,
+    pending: Option<Request>,
+    discovery_start: u16,
+    value: Vec<u8>,
+    raw: bool,
+    guest_request: Option<u8>,
+    guest_indication: bool,
+}
+impl PeerLink {
+    fn new(handle: u16, epoch: u64, guest_central: bool) -> Self {
+        Self { handle, epoch, guest_central, pending: None, discovery_start: 1, value: vec![100], raw: false, guest_request: None, guest_indication: false }
+    }
+}
+
 pub struct Peer {
     link: Link,
     log: Vec<String>,
     commands: VecDeque<Command>,
     advertising: bool,
-    connected: bool,
+    /// The live links, in the order they came up (at most `MAX_LINKS`). Scripted and raw
+    /// ATT commands address the lowest-handle peer-central link among them
+    /// (`script_target`); guest-central links are served per handle as a peripheral.
+    live: Vec<PeerLink>,
     /// How many links this peer has brought up, never reset within a `Session` (kept across a
-    /// guest reset, `Session::reset`): the epoch `Session::conn_link` reports, so a fresh link
+    /// guest reset, `Session::reset`): the epoch `Session::conn_links` reports, so a fresh link
     /// is told apart from the last one even when both reuse handle 1 and no caller observed
     /// the disconnect between them.
     links: u64,
     connecting: bool,
-    guest_central: bool,
-    pending: Option<Request>,
-    discovery_start: u16,
-    value: Vec<u8>,
-    /// A raw ATT session on this link: `att` sent a PDU, and the guest's ATT goes to its host
-    /// unchanged instead of to the scripted central. It owns the link's ATT and ends with it.
-    raw: bool,
     /// A host takes the raw ATT events (`Session::take_att`, `claim_att`). Until one does, they
     /// are `att-rx` lines in the log, so a script's exchange is visible and never congests the guest.
     host: bool,
     att_rx: AttRx,
-    /// The guest's side of ATT in a raw session: its request the host has yet to answer, and
-    /// whether an indication of its waits for the host's confirmation (Core 5.4 Vol 3 Part F
-    /// 3.3.2). They are independent of the host's own request outstanding (`pending`).
-    guest_request: Option<u8>,
-    guest_indication: bool,
     /// The devices around (`set_nearby`), and the guest's scan, active or passive, while it runs.
     nearby: Vec<Nearby>,
     scanning: Option<bool>,
@@ -396,23 +410,24 @@ impl Peer {
             log: Vec::new(),
             commands: VecDeque::new(),
             advertising: false,
-            connected: false,
+            live: Vec::new(),
             links: 0,
             connecting: false,
-            guest_central: false,
-            pending: None,
-            discovery_start: 1,
-            value: vec![100],
-            raw: false,
             host: false,
             att_rx: AttRx::default(),
-            guest_request: None,
-            guest_indication: false,
             nearby: Vec::new(),
             scanning: None,
             held: false,
         }
     }
+    fn link_of(&self, handle: u16) -> Option<&PeerLink> { self.live.iter().find(|l| l.handle == handle) }
+    fn link_of_mut(&mut self, handle: u16) -> Option<&mut PeerLink> { self.live.iter_mut().find(|l| l.handle == handle) }
+    /// The link scripted and raw ATT commands address: the lowest-handle live link the
+    /// peer itself brought up (peer is central). `None` when no such link is up — none
+    /// up, or every live link is a guest-central one the peer serves per handle.
+    fn script_target(&self) -> Option<u16> { self.live.iter().filter(|l| !l.guest_central).map(|l| l.handle).min() }
+    /// The lowest live handle of any link, `None` when none is up.
+    fn lowest_live(&self) -> Option<u16> { self.live.iter().map(|l| l.handle).min() }
     /// The devices around, replacing the ones there were; a running scan hears the new list at once.
     pub fn set_nearby(&mut self, list: Vec<Nearby>) {
         self.nearby = list;
@@ -435,20 +450,29 @@ impl Peer {
         let command = command.parse()?;
         if matches!(command, Command::CentralStop | Command::ReadUuid(..)) { return Err("central-stop/read-uuid requires full BLE".into()) }
         if command == Command::Disconnect {
-            if !self.connected { return Err("disconnect requires a connection".into()) }
-            // Remote User Terminated Connection. The request in flight and the raw session's
-            // queued PDUs end with the link, as at the guest's disconnect (`link_ended`).
-            self.commands.retain(|c| !matches!(c, Command::Att(_)));
-            self.pending = None;
-            self.link.borrow_mut().to_controller.push_back(LinkAction::Disconnect(0x13));
+            // Remote User Terminated Connection (0x13) on the scripted link when there is
+            // one, else the lowest live link; the other live link, if any, is untouched.
+            // A raw session on the disconnected link ends with it (`link_ended`); its
+            // queued PDUs go now, as at the guest's disconnect.
+            let Some(handle) = self.script_target().or_else(|| self.lowest_live()) else {
+                return Err("disconnect requires a connection".into());
+            };
+            if self.link_of(handle).is_some_and(|l| l.raw) { self.commands.retain(|c| !matches!(c, Command::Att(_))); }
+            if let Some(link) = self.link_of_mut(handle) { link.pending = None; }
+            self.link.borrow_mut().to_controller.push_back(LinkAction::Disconnect(handle, 0x13));
             return Ok(());
         }
         if let Command::Att(p) = &command {
-            if self.connected && self.guest_central { return Err("raw ATT requires the guest as peripheral".into()) }
+            if self.script_target().is_none() && !self.live.is_empty() {
+                return Err("raw ATT requires the guest as peripheral".into());
+            }
             // A response to the guest's request or a confirmation of its indication answers the
             // guest's side of ATT: it neither waits for nor holds up the host's own request.
             if let Some(&opcode) = p.first().filter(|&&o| o == 0x1e || att_response(o)) { return self.answer_guest(opcode, p) }
-        } else if command != Command::Connect && (self.raw || self.commands.iter().any(|c| matches!(c, Command::Att(_)))) {
+        } else if command != Command::Connect
+            && (self.script_target().is_some_and(|h| self.link_of(h).is_some_and(|l| l.raw))
+                || self.commands.iter().any(|c| matches!(c, Command::Att(_))))
+        {
             // One owner per link: scripted ATT would take the raw host's responses and wait forever.
             return Err("the raw ATT session owns this link's ATT until the link ends".into());
         }
@@ -459,17 +483,17 @@ impl Peer {
     }
     fn run_commands(&mut self) {
         self.held = false;
-        while self.pending.is_none() {
-            let Some(command) = self.commands.front() else { break };
+        while let Some(command) = self.commands.front() {
             if matches!(command, Command::Connect) {
-                if !self.advertising || self.connected { break; }
+                if !self.advertising || self.connecting || self.live.len() >= MAX_LINKS { break; }
                 self.link.borrow_mut().to_controller.push_back(LinkAction::Connect);
                 self.advertising = false;
                 self.connecting = true;
                 self.commands.pop_front();
                 break;
             }
-            if !self.connected || self.guest_central { break; }
+            let Some(handle) = self.script_target() else { break };
+            if self.link_of(handle).is_some_and(|l| l.pending.is_some()) { break; }
             // A scripted step's PDU fits ATT's default MTU (23): one ACL packet.
             let len = if let Command::Att(p) = command { p.len() } else { 23 };
             if self.to_guest() + acl_packets(len) > ACL_TO_GUEST_MAX {
@@ -479,27 +503,30 @@ impl Peer {
             match self.commands.pop_front().unwrap() {
                 Command::Connect | Command::CentralStop | Command::Disconnect | Command::ReadUuid(..) => unreachable!(),
                 Command::Att(p) => {
-                    self.raw = true;
+                    let raw_pending = p.first().is_some_and(|&o| att_request(o));
+                    if let Some(link) = self.link_of_mut(handle) {
+                        link.raw = true;
+                        if raw_pending { link.pending = Some(Request::Raw); }
+                    }
                     self.update_busy();
-                    if p.first().is_some_and(|&o| att_request(o)) { self.pending = Some(Request::Raw); }
-                    self.att(&p);
+                    self.att(handle, &p);
                 }
-                Command::Discover => self.discover(Request::Services, 1),
-                Command::Read(handle) => {
-                    self.pending = Some(Request::Read(handle));
-                    self.att(&att_read(handle));
+                Command::Discover => self.discover(handle, Request::Services, 1),
+                Command::Read(handle_attr) => {
+                    if let Some(link) = self.link_of_mut(handle) { link.pending = Some(Request::Read(handle_attr)); }
+                    self.att(handle, &att_read(handle_attr));
                 }
-                Command::Write(handle, value) => {
-                    self.pending = Some(Request::Write(handle));
-                    let mut p = vec![0x12, handle as u8, (handle >> 8) as u8];
+                Command::Write(handle_attr, value) => {
+                    if let Some(link) = self.link_of_mut(handle) { link.pending = Some(Request::Write(handle_attr)); }
+                    let mut p = vec![0x12, handle_attr as u8, (handle_attr >> 8) as u8];
                     p.extend(value);
-                    self.att(&p);
+                    self.att(handle, &p);
                 }
-                Command::WriteCmd(handle, value) => {
-                    let mut p = vec![0x52, handle as u8, (handle >> 8) as u8];
+                Command::WriteCmd(handle_attr, value) => {
+                    let mut p = vec![0x52, handle_attr as u8, (handle_attr >> 8) as u8];
                     p.extend(value);
-                    self.att(&p);
-                    self.log.push(format!("write command handle=0x{handle:04x}"));
+                    self.att(handle, &p);
+                    self.log.push(format!("write command handle=0x{handle_attr:04x}"));
                 }
             }
         }
@@ -508,29 +535,34 @@ impl Peer {
     /// outstanding: a confirmation (its opcode alone, Core 5.4 Vol 3 Part F 3.4.7.3) of the
     /// guest's indication, or the response or Error Response to the guest's request (3.3.2).
     fn answer_guest(&mut self, opcode: u8, p: &[u8]) -> Result<(), String> {
-        if !(self.raw && self.connected) { return Err("raw ATT has nothing of the guest's to answer".into()) }
+        // The raw session's link is the scripted (peer-central) one it was opened on.
+        let Some(handle) = self.live.iter().filter(|l| l.raw).map(|l| l.handle).min() else {
+            return Err("raw ATT has nothing of the guest's to answer".into());
+        };
         if opcode == 0x1e {
             if p.len() != 1 { return Err("a Handle Value Confirmation is its opcode alone".into()) }
-            if !std::mem::take(&mut self.guest_indication) { return Err("no indication of the guest's waits for confirmation".into()) }
+            let Some(link) = self.link_of_mut(handle) else { return Err("raw ATT has nothing of the guest's to answer".into()) };
+            if !std::mem::take(&mut link.guest_indication) { return Err("no indication of the guest's waits for confirmation".into()) }
         } else {
-            let Some(request) = self.guest_request else { return Err("no ATT request of the guest's waits for an answer".into()) };
+            let Some(link) = self.link_of_mut(handle) else { return Err("raw ATT has nothing of the guest's to answer".into()) };
+            let Some(request) = link.guest_request else { return Err("no ATT request of the guest's waits for an answer".into()) };
             if opcode != 0x01 && opcode != request.wrapping_add(1) {
                 return Err(format!("ATT opcode 0x{opcode:02x} does not answer the guest's request 0x{request:02x}"));
             }
-            self.guest_request = None;
+            link.guest_request = None;
         }
-        self.att(p);
+        self.att(handle, p);
         Ok(())
     }
     /// The ACL packets on their way to the guest: those the controller holds that it has not read,
     /// and those of the PDUs the controller has yet to take.
     fn to_guest(&self) -> usize {
         let link = self.link.borrow();
-        let sent: usize = link.to_controller.iter().map(|a| if let LinkAction::Data(_, p) = a { acl_packets(p.len()) } else { 0 }).sum();
+        let sent: usize = link.to_controller.iter().map(|a| if let LinkAction::Data(_, _, p) = a { acl_packets(p.len()) } else { 0 }).sum();
         link.guest_unread + sent
     }
-    fn att(&mut self, pdu: &[u8]) { self.l2cap(4, pdu); }
-    fn l2cap(&mut self, cid: u16, pdu: &[u8]) { self.link.borrow_mut().to_controller.push_back(LinkAction::Data(cid, pdu.to_vec())); }
+    fn att(&mut self, handle: u16, pdu: &[u8]) { self.l2cap(handle, 4, pdu); }
+    fn l2cap(&mut self, handle: u16, cid: u16, pdu: &[u8]) { self.link.borrow_mut().to_controller.push_back(LinkAction::Data(handle, cid, pdu.to_vec())); }
     fn poll(&mut self) {
         loop {
             let event = self.link.borrow_mut().to_peer.pop_front();
@@ -548,26 +580,27 @@ impl Peer {
                     self.report_nearby(active);
                 }
                 LinkEvent::ScanStopped => self.scanning = None,
-                LinkEvent::Connected(central) => {
+                LinkEvent::Connected(handle, central) => {
                     self.connecting = false;
-                    self.connected = true;
                     self.links = self.links.wrapping_add(1);
+                    let epoch = self.links;
                     self.advertising = false;
-                    self.guest_central = central;
+                    self.live.push(PeerLink::new(handle, epoch, central));
                     self.log.push(format!(
-                        "connected handle=0x{HANDLE:04x} guest={}",
+                        "connected handle=0x{handle:04x} guest={}",
                         if central { "central" } else { "peripheral" }
                     ));
                 }
-                LinkEvent::Disconnected => self.link_ended(true),
+                LinkEvent::Disconnected(handle) => self.link_ended(handle, true),
                 LinkEvent::Reset => {
                     self.advertising = false;
-                    self.link_ended(self.connected);
+                    let handles: Vec<u16> = self.live.iter().map(|l| l.handle).collect();
+                    for handle in handles { self.link_ended(handle, true); }
                 }
-                LinkEvent::Data(cid, p) => match cid {
-                    4 => self.receive_att(&p),
-                    5 if p.len() >= 4 && p[0] == 0x12 => self.l2cap(5, &[0x13, p[1], 2, 0, 0, 0]),
-                    6 => self.l2cap(6, &[5, 5]),
+                LinkEvent::Data(handle, cid, p) => match cid {
+                    4 => self.receive_att(handle, &p),
+                    5 if p.len() >= 4 && p[0] == 0x12 => self.l2cap(handle, 5, &[0x13, p[1], 2, 0, 0, 0]),
+                    6 => self.l2cap(handle, 6, &[5, 5]),
                     _ => self.log.push(format!("unsupported L2CAP cid=0x{cid:04x}")),
                 },
                 LinkEvent::Invalid(reason) => self.log.push(
@@ -586,20 +619,22 @@ impl Peer {
         // What waited for the guest to read goes out as it reads.
         if self.held { self.run_commands(); }
     }
-    fn discover(&mut self, kind: Request, start: u16) {
-        self.pending = Some(kind);
-        self.discovery_start = start;
+    fn discover(&mut self, handle: u16, kind: Request, start: u16) {
+        if let Some(link) = self.link_of_mut(handle) {
+            link.pending = Some(kind);
+            link.discovery_start = start;
+        }
         let p = match kind {
             Request::Characteristics => read_by_type(start, u16::MAX),
             Request::Services => vec![0x10, start as u8, (start >> 8) as u8, 0xff, 0xff, 0, 0x28],
             _ => vec![4, start as u8, (start >> 8) as u8, 0xff, 0xff],
         };
-        self.att(&p);
+        self.att(handle, &p);
     }
-    fn discovery_next(&mut self, kind: Request) {
+    fn discovery_next(&mut self, handle: u16, kind: Request) {
         match kind {
-            Request::Services => self.discover(Request::Characteristics, 1),
-            Request::Characteristics => self.discover(Request::Descriptors, 1),
+            Request::Services => self.discover(handle, Request::Characteristics, 1),
+            Request::Characteristics => self.discover(handle, Request::Descriptors, 1),
             Request::Descriptors => self.log.push("discovery complete".into()),
             _ => {}
         }
@@ -608,14 +643,11 @@ impl Peer {
     /// (`Session::reset`). The requests outstanding in both directions end with it, and so does
     /// a raw session: its queued PDUs go, while a queued `connect` and scripted commands wait for
     /// the next link as before. The raw host learns of the end after the events it has not taken.
-    fn link_ended(&mut self, was_up: bool) {
-        self.connecting = false;
-        self.connected = false;
-        self.pending = None;
-        self.guest_request = None;
-        self.guest_indication = false;
+    fn link_ended(&mut self, handle: u16, was_up: bool) {
+        let Some(i) = self.live.iter().position(|l| l.handle == handle) else { return };
+        let ended = self.live.remove(i);
         if was_up { self.log.push("disconnected".into()); }
-        if !std::mem::take(&mut self.raw) { return }
+        if !ended.raw { return }
         self.commands.retain(|c| !matches!(c, Command::Att(_)));
         if self.host { self.att_rx.end(); } else { self.log.push("att-rx disconnected".into()); }
         self.update_busy();
@@ -626,30 +658,34 @@ impl Peer {
     }
     /// Only a raw session's link waits on the raw events: a scripted link's packets never queue
     /// there, so a backlog of ended links holds none of its credits.
-    fn update_busy(&mut self) { self.link.borrow_mut().peer_busy = self.raw && self.att_rx.full(); }
+    fn update_busy(&mut self) { self.link.borrow_mut().peer_busy = self.live.iter().any(|l| l.raw) && self.att_rx.full(); }
     /// The oldest raw ATT event; taking one can release the guest's withheld ACL credits.
     pub fn take_att(&mut self) -> Option<AttEvent> {
         let event = self.att_rx.take();
         self.update_busy();
         event
     }
-    fn receive_att(&mut self, p: &[u8]) {
+    fn receive_att(&mut self, handle: u16, p: &[u8]) {
         if p.is_empty() {
             self.log.push("empty ATT packet".into());
             return;
         }
-        if self.raw {
+        let Some(i) = self.live.iter().position(|l| l.handle == handle) else {
+            self.log.push(format!("unsolicited ATT {}", hex(p)));
+            return;
+        };
+        if self.live[i].raw {
             // Everything goes to the external client unchanged: it answers the guest's requests,
             // confirms indications, and sees errors such as Insufficient Authentication as sent.
             let opcode = p[0];
-            if att_response(opcode) && self.pending == Some(Request::Raw) { self.pending = None; }
-            if att_request(opcode) { self.guest_request = Some(opcode); }
-            if opcode == 0x1d { self.guest_indication = true; }
+            if att_response(opcode) && self.live[i].pending == Some(Request::Raw) { self.live[i].pending = None; }
+            if att_request(opcode) { self.live[i].guest_request = Some(opcode); }
+            if opcode == 0x1d { self.live[i].guest_indication = true; }
             self.raw_pdu(p);
             return;
         }
         if p[0] == 2 && p.len() == 3 {
-            self.att(&[3, 23, 0]);
+            self.att(handle, &[3, 23, 0]);
             return;
         }
         if p[0] == 0x1b || p[0] == 0x1d {
@@ -661,20 +697,20 @@ impl Peer {
                     String::from_utf8_lossy(&p[3..])
                 ));
             }
-            if p[0] == 0x1d { self.att(&[0x1e]); }
+            if p[0] == 0x1d { self.att(handle, &[0x1e]); }
             return;
         }
-        if self.guest_central {
-            self.peripheral_att(p);
+        if self.live[i].guest_central {
+            self.peripheral_att(handle, p);
             return;
         }
-        let Some(kind) = self.pending.take() else {
+        let Some(kind) = self.live[i].pending.take() else {
             self.log.push(format!("unsolicited ATT {}", hex(p)));
             return;
         };
         if p[0] == 1 && p.len() == 5 {
             if p[4] == 0x0a && matches!(kind, Request::Services | Request::Characteristics | Request::Descriptors) {
-                self.discovery_next(kind);
+                self.discovery_next(handle, kind);
             } else {
                 self.log.push(format!(
                     "ATT error request=0x{:02x} handle=0x{:04x} error=0x{:02x}",
@@ -686,12 +722,12 @@ impl Peer {
             return;
         }
         match kind {
-            Request::Read(handle) if p[0] == 0x0b => self.log.push(format!(
-                "read handle=0x{handle:04x} value={} text={:?}",
+            Request::Read(attr) if p[0] == 0x0b => self.log.push(format!(
+                "read handle=0x{attr:04x} value={} text={:?}",
                 hex(&p[1..]),
                 String::from_utf8_lossy(&p[1..])
             )),
-            Request::Write(handle) if p == [0x13] => self.log.push(format!("write complete handle=0x{handle:04x}")),
+            Request::Write(attr) if p == [0x13] => self.log.push(format!("write complete handle=0x{attr:04x}")),
             Request::Services | Request::Characteristics | Request::Descriptors => {
                 let expected = match kind {
                     Request::Services => 0x11,
@@ -721,10 +757,11 @@ impl Peer {
                     return;
                 }
                 let mut last = 0;
+                let start = self.live[i].discovery_start;
                 for item in p[2..].chunks_exact(size) {
-                    let handle = word(item);
-                    let end = if kind == Request::Services { word(&item[2..]) } else { handle };
-                    if handle < self.discovery_start || handle <= last || end < handle {
+                    let attr = word(item);
+                    let end = if kind == Request::Services { word(&item[2..]) } else { attr };
+                    if attr < start || attr <= last || end < attr {
                         self.log.push("invalid non-progressing ATT discovery handles".into());
                         return;
                     }
@@ -748,14 +785,15 @@ impl Peer {
                     }
                 }
                 if last == u16::MAX {
-                    self.discovery_next(kind);
-                } else { self.discover(kind, last + 1); }
+                    self.discovery_next(handle, kind);
+                } else { self.discover(handle, kind, last + 1); }
             }
             _ => self.log.push(format!("unexpected ATT response {}", hex(p))),
         }
     }
-    fn peripheral_att(&mut self, p: &[u8]) {
+    fn peripheral_att(&mut self, handle: u16, p: &[u8]) {
         let error = |code, handle, reason| vec![1, code, handle as u8, (handle >> 8) as u8, reason];
+        let i = self.live.iter().position(|l| l.handle == handle).unwrap();
         let response = match p[0] {
             0x10 if p.len() == 7 && word(&p[5..]) == 0x2800 => {
                 if word(&p[1..]) == 1 && word(&p[3..]) >= 1 {
@@ -769,9 +807,9 @@ impl Peer {
             }
             4 if p.len() == 5 => {
                 let mut response = vec![5, 1];
-                for (handle, kind) in [(1u16, 0x2800u16), (2, 0x2803), (3, 0x2a19)] {
-                    if (word(&p[1..])..=word(&p[3..])).contains(&handle) {
-                        response.extend_from_slice(&handle.to_le_bytes());
+                for (attr, kind) in [(1u16, 0x2800u16), (2, 0x2803), (3, 0x2a19)] {
+                    if (word(&p[1..])..=word(&p[3..])).contains(&attr) {
+                        response.extend_from_slice(&attr.to_le_bytes());
                         response.extend_from_slice(&kind.to_le_bytes());
                     }
                 }
@@ -781,17 +819,17 @@ impl Peer {
             }
             0x0a if p.len() == 3 && word(&p[1..]) == 3 => {
                 let mut r = vec![0x0b];
-                r.extend_from_slice(&self.value);
+                r.extend_from_slice(&self.live[i].value.clone());
                 r
             }
             0x12 | 0x52 if p.len() >= 3 && word(&p[1..]) == 3 => {
-                self.value = p[3..].to_vec();
+                self.live[i].value = p[3..].to_vec();
                 if p[0] == 0x52 { return; }
                 vec![0x13]
             }
             _ => error(p[0], if p.len() >= 3 { word(&p[1..]) } else { 0 }, 0x0a),
         };
-        self.att(&response);
+        self.att(handle, &response);
     }
 }
 
@@ -826,8 +864,8 @@ impl Session {
     /// over, the devices as they are not the chip's; queued commands go, as before. HCI forwarding
     /// stays installed across a reset, but both H4 queues are dropped with the controller.
     pub fn reset(&mut self) {
-        let up = self.peer.connected;
-        self.peer.link_ended(up);
+        let handles: Vec<u16> = self.peer.live.iter().map(|l| l.handle).collect();
+        for handle in handles { self.peer.link_ended(handle, true); }
         self.controller.reset();
         let link = self.peer.link.clone();
         let old = std::mem::replace(&mut self.peer, Peer::new(link));
@@ -939,7 +977,7 @@ impl Session {
         Ok(())
     }
     pub fn pending_commands(&self) -> usize {
-        self.peer.commands.len() + usize::from(self.peer.pending.is_some()) + usize::from(self.peer.connecting)
+        self.peer.commands.len() + self.peer.live.iter().filter(|l| l.pending.is_some()).count() + usize::from(self.peer.connecting)
     }
     pub fn drain_log(&mut self) -> Vec<String> { std::mem::take(&mut self.peer.log) }
     /// Make the caller the host of the raw ATT events: from now on they wait for it instead of
@@ -966,15 +1004,29 @@ impl Session {
         }
         self.advance_to(self.cycles);
     }
-    pub fn is_connected(&self) -> bool { self.peer.connected }
-    /// The live link's connection handle: the one handle the peer assigns
-    /// (`HANDLE`, 1) while a link is up, `None` when it is not.
-    pub fn conn_handle(&self) -> Option<u16> { self.peer.connected.then_some(HANDLE) }
-    /// The live link as `(handle, epoch)`: the epoch counts the links this session has brought
-    /// up (`Peer::links`), so two successive links reusing handle 1 still differ — what
-    /// `TxPower::on_link` keys its drop-on-link-change by, including a disconnect and
-    /// reconnect no TX-power call happened between.
-    pub fn conn_link(&self) -> Option<(u16, u64)> { self.peer.connected.then_some((HANDLE, self.peer.links)) }
+    pub fn is_connected(&self) -> bool { !self.peer.live.is_empty() }
+    /// The live links' connection handles, lowest first; empty when none is up.
+    pub fn conn_handles(&self) -> Vec<u16> {
+        let mut handles: Vec<u16> = self.peer.live.iter().map(|l| l.handle).collect();
+        handles.sort_unstable();
+        handles
+    }
+    /// Every live link as `(handle, epoch)`, lowest handle first: the epoch counts the
+    /// links this session has brought up (`Peer::links`), so two successive links reusing
+    /// a handle still differ — what `TxPower::on_links` keys its per-handle
+    /// drop-on-link-change by, including a disconnect and reconnect no TX-power call
+    /// happened between. A surviving link keeps its epoch (and TX slot) while another ends.
+    pub fn conn_links(&self) -> Vec<(u16, u64)> {
+        let mut links: Vec<(u16, u64)> = self.peer.live.iter().map(|l| (l.handle, l.epoch)).collect();
+        links.sort_unstable();
+        links
+    }
+    /// The lowest live link's connection handle, `None` when none is up. Kept for
+    /// single-link callers; `conn_handles` is the multi-link form.
+    pub fn conn_handle(&self) -> Option<u16> { self.conn_handles().into_iter().next() }
+    /// The lowest live link as `(handle, epoch)`. Kept for single-link callers;
+    /// `conn_links` is the multi-link form.
+    pub fn conn_link(&self) -> Option<(u16, u64)> { self.conn_links().into_iter().next() }
     /// `Peer::set_nearby`, then what it sent goes out.
     pub fn set_nearby(&mut self, list: Vec<Nearby>) {
         self.peer.set_nearby(list);
@@ -994,6 +1046,24 @@ mod tests {
         let mut packet = vec![2, 1, 0x20, (p.len() + 4) as u8, 0, p.len() as u8, 0, 4, 0];
         packet.extend_from_slice(p);
         c.send(&packet);
+    }
+    /// One ACL packet from the guest on `handle` (ATT CID 4, first fragment).
+    fn acl_on(c: &mut Session, handle: u16, p: &[u8]) {
+        let mut packet = vec![2, handle as u8, ((handle >> 8) & 0xf) as u8 | 0x20, (p.len() + 4) as u8, 0, p.len() as u8, 0, 4, 0];
+        packet.extend_from_slice(p);
+        c.send(&packet);
+    }
+    /// LE_Create_Connection to the virtual peer (25-byte parameters, window = peer addr):
+    /// the packets the guest gets (Command Status, then LE Connection Complete if accepted).
+    fn guest_connect(c: &mut Session) -> Vec<Vec<u8>> {
+        let mut p = [0u8; 25];
+        p[6..12].copy_from_slice(&PEER);
+        cmd(c, 0x200d, &p);
+        std::iter::from_fn(|| c.pop_packet()).collect()
+    }
+    /// The (handle, ATT PDU) of every ACL packet the guest gets, in order.
+    fn guest_acl_packets(c: &mut Session) -> Vec<(u16, Vec<u8>)> {
+        std::iter::from_fn(|| c.pop_packet()).filter(|p| p[0] == 2).map(|p| (word(&p[1..]) & 0xfff, p[9..].to_vec())).collect()
     }
     const ACL_DATA_MAX_TEST: usize = 251;
     fn connect(c: &mut Session) {
@@ -1023,55 +1093,181 @@ mod tests {
         assert_eq!(c.conn_handle(), None);
     }
     /// The `Session` + `TxPower` pair the VHCI/C6 hooks drive (`vhci::intercept`,
-    /// esp32c6's `ble::intercept`): each TX-power call first syncs `on_link` from
-    /// `conn_link`. The peer model is single-link — one handle (1), a second `connect`
-    /// while up only queues — so link independence here is sequential: a fresh link
-    /// (new epoch, same handle 1) starts at the DEFAULT fallback and the previous
-    /// link's level is gone, even when the disconnect between them was observed by no
-    /// TX-power call.
+    /// esp32c6's `ble::intercept`): each TX-power call first syncs `on_links` from
+    /// `conn_links` and passes `conn_handles`. Sequential independence (one link at a
+    /// time): a fresh link (new epoch, handle 1 reused) starts at the DEFAULT fallback
+    /// and the previous link's level is gone, even when the disconnect between them was
+    /// observed by no TX-power call. Simultaneous independence is proved separately by
+    /// `conn_tx_power_slots_are_independent_across_two_simultaneous_links`.
     #[test]
     fn conn_tx_power_drops_the_previous_link_even_if_the_disconnect_goes_unobserved() {
         use super::super::vhci::TxPower;
         let mut c = Session::default();
         let mut tx = TxPower::default();
         // DEFAULT = 7, distinct from the seeded 11 and from every CONN level below.
-        assert_eq!(tx.set_enhanced(0, 0, 7, true, None), 0);
+        assert_eq!(tx.set_enhanced(0, 0, 7, true, &[]), 0);
         connect(&mut c);
-        tx.on_link(c.conn_link());
+        tx.on_links(&c.conn_links());
         assert_eq!(c.conn_handle(), Some(1));
-        assert_eq!(tx.get_enhanced(4, 1, true, Some(1)), 7, "unset CONN reads DEFAULT");
-        assert_eq!(tx.set_enhanced(4, 1, 10, true, Some(1)), 0);
-        assert_eq!(tx.get_legacy(1, true, Some(1)), 10, "legacy CONN_HDL1 shares the slot");
-        // A second connect while the link is up queues behind it: same live link, no new
-        // epoch, the slot untouched — two simultaneous links do not exist in this model.
+        assert_eq!(tx.get_enhanced(4, 1, true, &[1]), 7, "unset CONN reads DEFAULT");
+        assert_eq!(tx.set_enhanced(4, 1, 10, true, &[1]), 0);
+        assert_eq!(tx.get_legacy(1, true, &[1]), 10, "legacy CONN_HDL1 shares the slot");
+        // A second scripted connect while not advertising queues behind the link: same
+        // live link, no new epoch, the slot untouched.
         c.command("connect").unwrap();
-        tx.on_link(c.conn_link());
+        tx.on_links(&c.conn_links());
         assert_eq!(c.conn_handle(), Some(1));
-        assert_eq!(tx.get_enhanced(4, 1, true, Some(1)), 10, "still the first link");
-        assert_eq!(tx.get_enhanced(4, 2, true, Some(1)), TxPower::INVALID, "no second handle");
+        assert_eq!(tx.get_enhanced(4, 1, true, &[1]), 10, "still the first link");
         // Disconnect and reconnect (the queued connect fires on the next advertising)
         // with no TX-power call in between: the epoch alone tells the links apart.
         c.command("disconnect").unwrap();
         cmd(&mut c, 0x200a, &[1]);
         while c.pop_packet().is_some() {}
         assert!(c.is_connected());
-        tx.on_link(c.conn_link());
-        assert_eq!(tx.get_enhanced(4, 1, true, Some(1)), 7, "the new link does not inherit P10");
-        assert_eq!(tx.set_enhanced(4, 1, 12, true, Some(1)), 0);
-        assert_eq!(tx.get_enhanced(4, 1, true, Some(1)), 12);
-        assert_eq!(tx.get_legacy(1, true, Some(1)), 12);
+        tx.on_links(&c.conn_links());
+        assert_eq!(tx.get_enhanced(4, 1, true, &[1]), 7, "the new link does not inherit P10");
+        assert_eq!(tx.set_enhanced(4, 1, 12, true, &[1]), 0);
+        assert_eq!(tx.get_enhanced(4, 1, true, &[1]), 12);
+        assert_eq!(tx.get_legacy(1, true, &[1]), 12);
         // An observed disconnect refuses the slot again.
         c.command("disconnect").unwrap();
-        tx.on_link(c.conn_link());
-        assert_eq!(tx.get_enhanced(4, 1, true, c.conn_handle()), TxPower::INVALID);
-        assert_eq!(tx.set_enhanced(4, 1, 9, true, c.conn_handle()), TxPower::FAIL);
+        tx.on_links(&c.conn_links());
+        let none: Vec<u16> = Vec::new();
+        assert_eq!(tx.get_enhanced(4, 1, true, &c.conn_handles()), TxPower::INVALID);
+        assert_eq!(tx.set_enhanced(4, 1, 9, true, &none), TxPower::FAIL);
         // A guest reset (which `Ble::reset`/deinit pairs with `TxPower::reset`) reseeds.
         c.reset();
         tx.reset();
         connect(&mut c);
-        tx.on_link(c.conn_link());
-        assert_eq!(tx.get_enhanced(4, 1, true, c.conn_handle()), 11, "seeded DEFAULT after reset");
+        tx.on_links(&c.conn_links());
+        assert_eq!(tx.get_enhanced(4, 1, true, &[1]), 11, "seeded DEFAULT after reset");
     }
+
+    /// Two simultaneous guest-central links: handles 1 and 2, per-handle ACL routing and
+    /// peripheral values, an HCI disconnect of handle 1 leaving handle 2 functional, and
+    /// a third connect refused (0x0c) only once both handles are taken. The reconnect
+    /// reuses handle 1 at a new epoch.
+    #[test]
+    fn two_guest_central_links_route_acl_per_handle_and_disconnect_independently() {
+        let mut c = Session::default();
+        let first = guest_connect(&mut c);
+        let second = guest_connect(&mut c);
+        let complete = |packets: &[Vec<u8>]| packets.iter().find(|p| p[1] == 0x3e && p[3] == 1).expect("LE Connection Complete").clone();
+        assert_eq!(complete(&first)[5..7], [1, 0], "first link handle 1");
+        assert_eq!(complete(&second)[5..7], [2, 0], "second link handle 2");
+        assert_eq!(c.conn_handles(), [1, 2]);
+        assert_eq!(c.conn_links(), [(1, 1), (2, 2)]);
+        assert_eq!(guest_connect(&mut c), [[4, 15, 4, 0x0c, 1, 0x0d, 0x20]], "a third link is refused 0x0c");
+        // Each handle carries its own peripheral value: write 42 on handle 1 only.
+        acl_on(&mut c, 1, &[0x12, 3, 0, 42]);
+        assert_eq!(guest_acl_packets(&mut c), [(1, vec![0x13])]);
+        acl_on(&mut c, 2, &[0x0a, 3, 0]);
+        assert_eq!(guest_acl_packets(&mut c), [(2, vec![0x0b, 100])], "handle 2 kept its own value");
+        acl_on(&mut c, 1, &[0x0a, 3, 0]);
+        assert_eq!(guest_acl_packets(&mut c), [(1, vec![0x0b, 42])], "handle 1 read its write");
+        // HCI Disconnect of handle 1 only: status, then Disconnection Complete for 1.
+        cmd(&mut c, 0x0406, &[1, 0, 0x13]);
+        let packets: Vec<_> = std::iter::from_fn(|| c.pop_packet()).collect();
+        assert_eq!(packets, [[4, 15, 4, 0, 1, 6, 4], [4, 5, 4, 0, 1, 0, 0x13]], "handle 1 disconnect only");
+        assert_eq!(c.conn_handles(), [2]);
+        assert_eq!(c.conn_links(), [(2, 2)], "handle 2 keeps its epoch");
+        assert!(c.drain_log().iter().any(|l| l == "disconnected"));
+        // ACL for the dead handle is invalid; handle 2 still answers.
+        acl_on(&mut c, 1, &[0x0a, 3, 0]);
+        assert!(c.drain_log().iter().any(|l| l.contains("invalid ACL")));
+        acl_on(&mut c, 2, &[0x12, 3, 0, 7]);
+        assert_eq!(guest_acl_packets(&mut c), [(2, vec![0x13])], "handle 2 still functional");
+        // A new guest connect reuses the freed handle 1 at a fresh epoch; handle 2's
+        // value is untouched.
+        let third = guest_connect(&mut c);
+        assert_eq!(complete(&third)[5..7], [1, 0], "freed handle reused");
+        assert_eq!(c.conn_links(), [(1, 3), (2, 2)]);
+        acl_on(&mut c, 1, &[0x0a, 3, 0]);
+        assert_eq!(guest_acl_packets(&mut c), [(1, vec![0x0b, 100])], "the reused handle is a fresh link");
+        acl_on(&mut c, 2, &[0x0a, 3, 0]);
+        assert_eq!(guest_acl_packets(&mut c), [(2, vec![0x0b, 7])]);
+    }
+
+    /// TX-power CONN slots with both links live: each handle takes and keeps its own
+    /// level, legacy CONN_HDL2 is handle 2, a dead handle is refused, and disconnecting
+    /// handle 1 does not drop handle 2's slot. A reconnected handle 1 (new epoch) starts
+    /// at DEFAULT while handle 2's level survives.
+    #[test]
+    fn conn_tx_power_slots_are_independent_across_two_simultaneous_links() {
+        use super::super::vhci::TxPower;
+        let mut c = Session::default();
+        let mut tx = TxPower::default();
+        assert_eq!(tx.set_enhanced(0, 0, 7, true, &[]), 0, "DEFAULT = 7");
+        guest_connect(&mut c);
+        guest_connect(&mut c);
+        // The hook sequence: sync the live set, then call with all live handles.
+        tx.on_links(&c.conn_links());
+        let both = c.conn_handles();
+        assert_eq!(both, [1, 2]);
+        assert_eq!(tx.get_enhanced(4, 1, true, &both), 7, "unset CONN 1 reads DEFAULT");
+        assert_eq!(tx.get_enhanced(4, 2, true, &both), 7, "unset CONN 2 reads DEFAULT");
+        assert_eq!(tx.set_enhanced(4, 1, 10, true, &both), 0);
+        assert_eq!(tx.set_enhanced(4, 2, 13, true, &both), 0);
+        assert_eq!(tx.get_enhanced(4, 1, true, &both), 10);
+        assert_eq!(tx.get_enhanced(4, 2, true, &both), 13, "second handle keeps its own level");
+        assert_eq!(tx.get_legacy(2, true, &both), 13, "legacy CONN_HDL2 is handle 2");
+        assert_eq!(tx.set_legacy(1, 9, true, &both), 0);
+        assert_eq!(tx.get_enhanced(4, 1, true, &both), 9, "legacy and enhanced share handle 1");
+        assert_eq!(tx.get_enhanced(4, 2, true, &both), 13);
+        assert_eq!(tx.set_enhanced(4, 3, 11, true, &both), TxPower::FAIL, "no third handle");
+        assert_eq!(tx.get_enhanced(4, 3, true, &both), TxPower::INVALID);
+        // Disconnect handle 1 (guest HCI); handle 2's slot must survive the sync.
+        cmd(&mut c, 0x0406, &[1, 0, 0x13]);
+        while c.pop_packet().is_some() {}
+        tx.on_links(&c.conn_links());
+        let only2 = c.conn_handles();
+        assert_eq!(only2, [2]);
+        assert_eq!(tx.get_enhanced(4, 2, true, &only2), 13, "handle 2 keeps P13 across handle 1's disconnect");
+        assert_eq!(tx.get_enhanced(4, 1, true, &only2), TxPower::INVALID, "handle 1 is gone");
+        assert_eq!(tx.set_enhanced(4, 1, 11, true, &only2), TxPower::FAIL);
+        // Reconnect: handle 1 returns at a new epoch, at DEFAULT; handle 2 untouched.
+        guest_connect(&mut c);
+        tx.on_links(&c.conn_links());
+        let both = c.conn_handles();
+        assert_eq!(both, [1, 2]);
+        assert_eq!(tx.get_enhanced(4, 1, true, &both), 7, "reconnected handle 1 does not inherit P9");
+        assert_eq!(tx.get_enhanced(4, 2, true, &both), 13, "handle 2 still P13");
+        assert_eq!(tx.set_enhanced(4, 1, 8, true, &both), 0);
+        assert_eq!(tx.get_enhanced(4, 1, true, &both), 8);
+        assert_eq!(tx.get_enhanced(4, 2, true, &both), 13);
+    }
+
+    /// Two peer-initiated (scripted) links: the guest advertises again after the first
+    /// `connect`, the second `connect` takes handle 2, scripted ATT addresses the
+    /// lowest peer-central link, and the scripted `disconnect` ends only that one.
+    #[test]
+    fn two_peer_initiated_links_take_handles_1_and_2_and_disconnect_independently() {
+        let mut c = Session::default();
+        cmd(&mut c, 0x200a, &[1]);
+        c.command("connect").unwrap();
+        assert_eq!(c.conn_handles(), [1]);
+        // Re-advertise while connected (a second advertising instance), connect again.
+        cmd(&mut c, 0x200a, &[1]);
+        c.command("connect").unwrap();
+        while c.pop_packet().is_some() {}
+        assert_eq!(c.conn_handles(), [1, 2]);
+        assert_eq!(c.conn_links(), [(1, 1), (2, 2)]);
+        let log = c.drain_log();
+        assert!(log.iter().any(|l| l == "connected handle=0x0001 guest=peripheral"), "{log:?}");
+        assert!(log.iter().any(|l| l == "connected handle=0x0002 guest=peripheral"), "{log:?}");
+        // A scripted read goes to link 1 (the script target), answers logged from it.
+        c.command("read 3").unwrap();
+        assert_eq!(guest_acl_packets(&mut c), [(1, vec![0x0a, 3, 0])]);
+        acl_on(&mut c, 1, &[0x0b, 0x2a]);
+        assert!(c.drain_log().iter().any(|l| l.starts_with("read handle=0x0003 value=2a")));
+        // The scripted disconnect ends link 1 only; reads then address link 2.
+        c.command("disconnect").unwrap();
+        while c.pop_packet().is_some() {}
+        assert_eq!(c.conn_handles(), [2]);
+        c.command("read 3").unwrap();
+        assert_eq!(guest_acl_packets(&mut c), [(2, vec![0x0a, 3, 0])], "handle 2 is the script target now");
+    }
+
     #[test]
     fn br_edr_inquiry_and_connection_have_minimum_hci_events() {
         let mut c = Session::default();
@@ -1650,7 +1846,7 @@ mod tests {
                 if cycles >= 100 {
                     let mut link = self.link.borrow_mut();
                     while let Some(action) = link.to_controller.pop_front() {
-                        if matches!(action, LinkAction::Connect) { link.to_peer.push_back(LinkEvent::Connected(false)); }
+                        if matches!(action, LinkAction::Connect) { link.to_peer.push_back(LinkEvent::Connected(1, false)); }
                     }
                 }
             }
@@ -1671,10 +1867,10 @@ mod tests {
         c.command("read 3").unwrap();
         c.command("write 3 01").unwrap();
         assert_eq!(c.pending_commands(), 2);
-        link.borrow_mut().to_peer.push_back(LinkEvent::Data(4, vec![0x0b, 42]));
+        link.borrow_mut().to_peer.push_back(LinkEvent::Data(1, 4, vec![0x0b, 42]));
         c.advance_to(101);
         assert_eq!(c.pending_commands(), 1);
-        link.borrow_mut().to_peer.push_back(LinkEvent::Data(4, vec![0x13]));
+        link.borrow_mut().to_peer.push_back(LinkEvent::Data(1, 4, vec![0x13]));
         c.advance_to(102);
         assert_eq!(c.pending_commands(), 0);
         c.command("read 3").unwrap();
@@ -1730,7 +1926,7 @@ mod tests {
         acl(&mut c, &[1, 8, 3, 0, 0x0a]);
         acl(&mut c, &[5, 1, 4, 0, 2, 0x29]);
         acl(&mut c, &[1, 4, 5, 0, 0x0a]);
-        assert!(c.peer.pending.is_none());
+        assert!(c.peer.live.iter().all(|l| l.pending.is_none()));
         assert!(c.peer.log.iter().any(|s| s.contains("uuid=180f")));
         c.command("read 3").unwrap();
 
@@ -1771,7 +1967,7 @@ mod tests {
         c.command("discover").unwrap();
         while c.pop_packet().is_some() {}
         acl(&mut c, &[0x11, 6, 2, 0, 1, 0, 0x0f, 0x18]);
-        assert!(c.peer.pending.is_none());
+        assert!(c.peer.live.iter().all(|l| l.pending.is_none()));
         assert!(c.drain_log().iter().any(|s| s.contains("non-progressing")));
         assert_eq!(std::iter::from_fn(|| c.pop_packet()).count(), 1, "only ACL credit, no repeated discovery request");
     }
@@ -1812,7 +2008,7 @@ mod tests {
         assert_eq!(&c.pop_packet().unwrap()[9..], &[0x12, 3, 0, 42]);
         assert!(c.pop_packet().is_none());
         acl(&mut c, &[0x13]);
-        assert!(c.peer.pending.is_none());
+        assert!(c.peer.live.iter().all(|l| l.pending.is_none()));
         assert!(c.peer.commands.is_empty());
     }
 
@@ -1842,10 +2038,10 @@ mod tests {
                     let action = self.link.borrow_mut().to_controller.pop_front();
                     let Some(action) = action else { break };
                     let event = match action {
-                        LinkAction::Connect => LinkEvent::Connected(false),
-                        LinkAction::Data(4, p) => {
+                        LinkAction::Connect => LinkEvent::Connected(1, false),
+                        LinkAction::Data(_, 4, p) => {
                             assert_eq!(p, [0x0a, 3, 0]);
-                            LinkEvent::Data(4, vec![0x0b, 42])
+                            LinkEvent::Data(1, 4, vec![0x0b, 42])
                         }
                         _ => panic!("unexpected link action"),
                     };
@@ -1865,7 +2061,7 @@ mod tests {
         assert_eq!(c.controller.next_deadline(), None);
         c.reset();
         assert_eq!(c.controller.next_deadline(), Some(100));
-        assert!(!c.peer.connected);
+        assert!(!c.is_connected());
         assert!(c.peer.commands.is_empty());
     }
     /// One LE Advertising Report: (kind, address type, address in HCI order, data, rssi).
