@@ -182,7 +182,7 @@ pub unsafe extern "C" fn esp32sim_usb_naks(e: *const Emu) -> u32 {
 pub unsafe extern "C" fn esp32sim_usb_ptr(e: *const Emu) -> *const u8 {
     if e.is_null() { return std::ptr::null(); }
     // SAFETY: the caller supplies the same guarantees this function advertises.
-    unsafe { &*e }.usb_taken.as_ref().and_then(|t| (!t.data.is_empty()).then(|| t.data.as_ptr())).unwrap_or(std::ptr::null())
+    unsafe { &*e }.usb_taken.as_ref().and_then(|t| (!t.data.is_empty()).then_some(t.data.as_ptr())).unwrap_or(std::ptr::null())
 }
 
 /// Data length of the last taken completion; 0 when nothing was taken.

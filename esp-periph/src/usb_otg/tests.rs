@@ -264,8 +264,8 @@ impl Bench {
             let chunk = (self.slave_in_rest.len() as u32).min(mps) as usize;
             if chunk as u32 > self.rd(in_reg(ep, reg::DTXFSTS)) * 4 { break; }
             let mut padded = self.slave_in_rest[..chunk].to_vec();
-            while padded.len() % 4 != 0 { padded.push(0); }
-            for w in padded.chunks_exact(4) { self.dfifo_wr(ep, u32::from_le_bytes(w.try_into().unwrap())); }
+            while !padded.len().is_multiple_of(4) { padded.push(0); }
+            for w in padded.as_chunks::<4>().0 { self.dfifo_wr(ep, u32::from_le_bytes(*w)); }
             self.slave_in_rest.drain(..chunk);
             written += chunk;
         }
