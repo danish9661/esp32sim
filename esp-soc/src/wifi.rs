@@ -980,6 +980,9 @@ impl VirtualAp {
             // protected management frames were negotiated)
             let mut kd = Vec::new();
             if self.wpa.rsn_ie.is_empty() { kd.extend_from_slice(RSN_IE); } else { kd.extend_from_slice(&self.wpa.rsn_ie); }
+            // the RSNXE must accompany it: the supplicant refuses a message 3 whose RSNXE
+            // differs from the beacon's (`wpa_supplicant_validate_ie`, IDF 5.5.4 wpa.c)
+            kd.extend_from_slice(&self.rsnxe());
             kd.extend_from_slice(&[0xdd, 22, 0x00, 0x0f, 0xac, 0x01, 0x01, 0x00]);   // GTK KDE, key id 1
             kd.extend_from_slice(&self.wpa.gtk);
             if self.wpa.pmf {

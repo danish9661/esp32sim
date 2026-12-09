@@ -475,21 +475,31 @@ impl SaeAp {
             _ => return Err(STATUS_GROUP_UNSUPPORTED),
         };
         let plen = c.prime_len;
+        if msg.len() < 2 + 3 * plen { return Err(STATUS_UNSPECIFIED); }
         // Hunting-and-pecking commit-scalar follows the optional anti-clogging token; this
-        // authenticator never asks for one (hostapd's threshold 0), so a token is skipped
-        // by taking the scalar and element from the end of the fixed part.
-        let (scalar_at, elem_at) = if h2e || msg.len() <= 2 + 3 * plen {
-            (2, 2 + plen)
-        } else {
-            (msg.len() - 2 * plen, msg.len() - plen)
+        // authenticator never asks for one (hostapd's threshold 0), so a token only appears
+        // if a peer sends one unasked. Guest frames here also carry the MAC's 4-byte FCS
+        // slot after the body, so length alone cannot locate the scalar: try the no-token
+        // layout first (scalar and element where they belong, trailing bytes ignored) and
+        // fall back to the token layout (scalar and element at the end of the message).
+        let parse_at = |at: usize| -> Option<(Bn, Pt)> {
+            let scalar = bn_from_be(&msg[at..at + plen]);
+            if bn_is_zero(&scalar) || f_eq(&scalar, &[1]) || bn_cmp(&scalar, &c.order) != std::cmp::Ordering::Less { return None; }
+            let element = pt_from_bytes(&c, &msg[at + plen..at + 3 * plen])?;
+            Some((scalar, element))
         };
-        if msg.len() < elem_at + 2 * plen { return Err(STATUS_UNSPECIFIED); }
-        let peer_scalar_bytes = &msg[scalar_at..scalar_at + plen];
-        let peer_scalar = bn_from_be(peer_scalar_bytes);
-        if bn_is_zero(&peer_scalar) || f_eq(&peer_scalar, &[1]) || bn_cmp(&peer_scalar, &c.order) != std::cmp::Ordering::Less {
-            return Err(STATUS_UNSPECIFIED);
-        }
-        let peer_element = pt_from_bytes(&c, &msg[elem_at..elem_at + 2 * plen]).ok_or(STATUS_UNSPECIFIED)?;
+        let (scalar_at, peer_scalar, peer_element) = match parse_at(2) {
+            Some((scalar, element)) => (2, scalar, element),
+            None if !h2e && msg.len() > 2 + 3 * plen => {
+                let at = msg.len() - 3 * plen;
+                match parse_at(at) {
+                    Some((scalar, element)) => (at, scalar, element),
+                    None => return Err(STATUS_UNSPECIFIED),
+                }
+            }
+            None => return Err(STATUS_UNSPECIFIED),
+        };
+        let elem_at = scalar_at + plen;
         // Trailing extension elements (H2E): password identifier, rejected groups.
         let mut pw_id: Option<Vec<u8>> = None;
         let mut rejected: Vec<u8> = Vec::new();
@@ -537,7 +547,7 @@ impl SaeAp {
         self.prime_len = plen;
         self.own_scalar = bn_to_be(&own_scalar, plen);
         self.own_element = pt_bytes(&c, &own_element);
-        self.peer_scalar = peer_scalar_bytes.to_vec();
+        self.peer_scalar = bn_to_be(&peer_scalar, plen);
         self.peer_element = pt_bytes(&c, &peer_element);
         self.peer_rejected = rejected;
         self.password_id = pw_id;
