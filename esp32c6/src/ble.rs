@@ -99,7 +99,7 @@ impl Ble {
         // SCAN in bt.c (`esp32c6/bt.c:1505`), failures ESP_FAIL/`ESP_ERR_NOT_SUPPORTED`.
         next.tx_power = esp_soc::ble::vhci::TxPower::new(esp_soc::ble::vhci::TxPowerParams {
             min_level: 3, max_level: 15, initial: 11, init_aliases_scan: true,
-            bad_level_rc: u32::MAX, bad_type_rc: 0x106,
+            bad_level_rc: u32::MAX, bad_type_rc: 0x106, conn_refused_rc: u32::MAX,
         });
         for name in [
             "npl_freertos_funcs_init",
