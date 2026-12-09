@@ -808,6 +808,13 @@ pub struct Session {
     forward: Option<super::ForwardingQueue>,
     /// 0 = plain external controller, 1 = Bluedroid compatibility (built-in command answers).
     forward_mode: u32,
+    /// The link an external controller has brought up, as `(handle, epoch)`, observed from
+    /// the HCI events delivered to the guest (`pop_packet`): the `TxPower` hooks key CONN
+    /// slots by it while forwarding, where the built-in peer never connects. The epoch
+    /// counts forwarded links (`forwarded_links`), so a reconnect reusing a handle still
+    /// drops the previous link's slot.
+    forwarded: Option<(u16, u64)>,
+    forwarded_links: u64,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -817,7 +824,7 @@ impl Default for Session {
 }
 impl Session {
     pub fn new(controller: Box<dyn HciController>, link: Link) -> Self {
-        Self { controller, peer: Peer::new(link.clone()), cycles: 0, link, forward: None, forward_mode: 0 }
+        Self { controller, peer: Peer::new(link.clone()), cycles: 0, link, forward: None, forward_mode: 0, forwarded: None, forwarded_links: 0 }
     }
     /// A guest reset (a reboot, or the controller's deinit): the controller and the peer start
     /// over. A link it ends ends as any other (`Peer::link_ended`): a `disconnected` line, and
@@ -837,6 +844,7 @@ impl Session {
         self.peer.host = old.host;
         self.peer.att_rx = old.att_rx;
         self.peer.update_busy();
+        self.forwarded = None;
         self.cycles = 0;
         if let Some(queue) = self.forward.clone() {
             self.controller = Box::new(super::ForwardingController::new(queue, self.forward_mode == 1));
@@ -860,6 +868,7 @@ impl Session {
     pub fn stop_forwarding(&mut self) {
         if self.forward.take().is_some() {
             self.forward_mode = 0;
+            self.forwarded = None;
             self.controller = Box::new(Controller::new(self.link.clone()));
         }
     }
@@ -927,7 +936,45 @@ impl Session {
     }
     pub fn pop_packet(&mut self) -> Option<Vec<u8>> {
         self.advance_to(self.cycles);
-        self.controller.poll_h4()
+        let packet = self.controller.poll_h4();
+        // While forwarding, the external controller owns the link: note the
+        // connection events it delivers to the guest, so the VHCI TX-power
+        // hooks see the live handle (and its end) instead of the built-in
+        // peer's never-connected state. Only packets actually delivered count.
+        if self.forward.is_some() {
+            if let Some(packet) = packet.as_ref() {
+                self.observe_forwarded(packet);
+            }
+        }
+        packet
+    }
+    fn observe_forwarded(&mut self, packet: &[u8]) {
+        if packet.len() < 4 || packet[0] != 4 {
+            return;
+        }
+        // H4 event: type, code, parameter length, parameters. LE Connection
+        // Complete (0x3e subevent 1) and LE Enhanced Connection Complete
+        // (subevent 10) carry status then the handle; Connection Complete
+        // (0x03) carries status then the handle; Disconnection Complete
+        // (0x05) carries status, handle, reason.
+        let (status_at, handle_at) = match packet[1] {
+            0x3e if packet.len() >= 7 && matches!(packet[3], 1 | 10) => (4, 5),
+            0x03 if packet.len() >= 6 => (3, 4),
+            0x05 if packet.len() >= 6 => (3, 4),
+            _ => return,
+        };
+        if packet[1] != 0x05 && packet[status_at] != 0 {
+            return;
+        }
+        let handle = u16::from_le_bytes([packet[handle_at], packet[handle_at + 1]]);
+        if packet[1] == 0x05 {
+            if self.forwarded.is_some_and(|(live, _)| live == handle) {
+                self.forwarded = None;
+            }
+        } else {
+            self.forwarded_links = self.forwarded_links.wrapping_add(1);
+            self.forwarded = Some((handle, self.forwarded_links));
+        }
     }
     /// Give the peer a command (`Command`), refused with the reason. It runs at once or waits in
     /// the queue: for the connection, behind the request outstanding, or while the guest has
@@ -968,13 +1015,26 @@ impl Session {
     }
     pub fn is_connected(&self) -> bool { self.peer.connected }
     /// The live link's connection handle: the one handle the peer assigns
-    /// (`HANDLE`, 1) while a link is up, `None` when it is not.
-    pub fn conn_handle(&self) -> Option<u16> { self.peer.connected.then_some(HANDLE) }
+    /// (`HANDLE`, 1) while a link is up, `None` when it is not. While HCI
+    /// forwarding is on, the handle is the external controller's, from the
+    /// connection events delivered to the guest (`observe_forwarded`).
+    pub fn conn_handle(&self) -> Option<u16> {
+        if self.forward.is_some() {
+            return self.forwarded.map(|(handle, _)| handle);
+        }
+        self.peer.connected.then_some(HANDLE)
+    }
     /// The live link as `(handle, epoch)`: the epoch counts the links this session has brought
     /// up (`Peer::links`), so two successive links reusing handle 1 still differ — what
     /// `TxPower::on_link` keys its drop-on-link-change by, including a disconnect and
-    /// reconnect no TX-power call happened between.
-    pub fn conn_link(&self) -> Option<(u16, u64)> { self.peer.connected.then_some((HANDLE, self.peer.links)) }
+    /// reconnect no TX-power call happened between. While forwarding, the epoch counts
+    /// the forwarded links instead.
+    pub fn conn_link(&self) -> Option<(u16, u64)> {
+        if self.forward.is_some() {
+            return self.forwarded;
+        }
+        self.peer.connected.then_some((HANDLE, self.peer.links))
+    }
     /// `Peer::set_nearby`, then what it sent goes out.
     pub fn set_nearby(&mut self, list: Vec<Nearby>) {
         self.peer.set_nearby(list);
@@ -1021,6 +1081,60 @@ mod tests {
         assert_eq!(c.conn_link(), Some((1, 2)), "a fresh link, same handle, new epoch");
         c.reset();
         assert_eq!(c.conn_handle(), None);
+    }
+    /// Forwarded (plain/compat) links: the external controller's Connection
+    /// Complete events delivered to the guest are the live link the TX-power
+    /// hooks key by — the built-in peer never connects while forwarding, so
+    /// without observing them a live CONN set was refused as if no link were
+    /// up (`examples/ble-tx-power-classic-conn` in plain mode: the guest saw
+    /// `conn_handle=1` yet every CONN set read rc=258/get=255). The handle is
+    /// the external controller's own (here 1, as the page responder and
+    /// Bumble allocate), a disconnect ends it, and a reconnect reusing the
+    /// handle reports a new epoch.
+    #[test]
+    fn forwarded_connection_events_drive_the_live_handle_for_tx_power() {
+        use super::super::vhci::{TxPower, TxPowerParams};
+        let le_complete = |handle: u16| {
+            vec![4, 0x3e, 19, 1, 0, handle as u8, (handle >> 8) as u8, 1, 0, 2, 0, 0, 0x49, 0x53, 2, 24, 0, 0, 0xf4, 1, 0]
+        };
+        let disconnect_complete = |handle: u16| vec![4, 0x05, 4, 0, handle as u8, (handle >> 8) as u8, 0x13];
+        // Classic ESP32 params (esp32/src/ble.rs): levels 0..7, P3 seed,
+        // every failure ESP_ERR_INVALID_ARG (0x102, IDF v5.5.4 esp32/bt.c:1999).
+        let mut tx = TxPower::new(TxPowerParams { min_level: 0, max_level: 7, initial: 5, init_aliases_scan: false, bad_level_rc: 0x102, bad_type_rc: 0x102, conn_refused_rc: 0x102 });
+        assert_eq!(tx.set_legacy(11, 3, true, None), 0, "DEFAULT=N3, the fixture's fallback");
+        for mode in [0u32, 1] {
+            tx.reset();
+            assert_eq!(tx.set_legacy(11, 3, true, None), 0);
+            let mut c = Session::default();
+            c.forward_hci_mode(mode);
+            assert_eq!(c.conn_handle(), None, "mode {mode}: queued is not delivered");
+            c.push_hci(&le_complete(1)).unwrap();
+            assert_eq!(c.conn_handle(), None, "mode {mode}: pushed but not yet delivered to the guest");
+            let _ = c.pop_packet();
+            assert_eq!(c.conn_handle(), Some(1), "mode {mode}: delivered Connection Complete is live");
+            let epoch = c.conn_link();
+            tx.on_link(epoch);
+            assert_eq!(tx.get_legacy(1, true, c.conn_handle()), 3, "mode {mode}: unset CONN reads DEFAULT");
+            assert_eq!(tx.set_legacy(1, 6, true, c.conn_handle()), 0, "mode {mode}: live CONN set succeeds");
+            assert_eq!(tx.set_legacy(2, 5, true, c.conn_handle()), 0x102, "mode {mode}: wrong handle refused");
+            assert_eq!(tx.get_legacy(2, true, c.conn_handle()), TxPower::INVALID);
+            assert_eq!(tx.set_legacy(1, 8, true, c.conn_handle()), 0x102, "mode {mode}: bad level refused");
+            assert_eq!(tx.get_legacy(1, true, c.conn_handle()), 6);
+            c.push_hci(&disconnect_complete(1)).unwrap();
+            let _ = c.pop_packet();
+            assert_eq!(c.conn_handle(), None, "mode {mode}: delivered Disconnection Complete ends it");
+            tx.on_link(c.conn_link());
+            assert_eq!(tx.get_legacy(1, true, c.conn_handle()), TxPower::INVALID);
+            assert_eq!(tx.set_legacy(1, 5, true, c.conn_handle()), 0x102);
+            c.push_hci(&le_complete(1)).unwrap();
+            let _ = c.pop_packet();
+            assert_eq!(c.conn_handle(), Some(1));
+            assert_ne!(c.conn_link(), epoch, "mode {mode}: reconnect is a new epoch");
+            tx.on_link(c.conn_link());
+            assert_eq!(tx.get_legacy(1, true, c.conn_handle()), 3, "mode {mode}: reconnect does not inherit the old level");
+            c.reset();
+            assert_eq!(c.conn_handle(), None, "mode {mode}: a guest reset ends the forwarded link");
+        }
     }
     /// The `Session` + `TxPower` pair the VHCI/C6 hooks drive (`vhci::intercept`,
     /// esp32c6's `ble::intercept`): each TX-power call first syncs `on_link` from

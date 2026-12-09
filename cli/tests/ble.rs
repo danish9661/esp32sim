@@ -514,3 +514,53 @@ fn ble_tx_power_classic_virtual() {
     }
     assert!(!r.stdout.contains("Guru Meditation") && !r.stdout.contains("assert"), "{}", r.stdout);
 }
+
+/// The `examples/ble-tx-power-classic-conn` markers in classic virtual mode on a
+/// scripted connect/disconnect/reconnect: the live handle (1, from the GATTS
+/// connect event's `conn_handle`) sets and reads back, a wrong handle and bad
+/// levels refuse with `ESP_ERR_INVALID_ARG` (258, IDF v5.5.4 classic
+/// `esp32/bt.c:1999`), an unset live slot reads the DEFAULT fallback (N3, set
+/// pre-connect), and after disconnect the slot reads 255/refuses until a
+/// reconnect reads the fallback again. The same markers hold in WASM plain
+/// and compat forwarded modes (the page responder/Bumble-style harness).
+#[test]
+#[ignore = "needs the classic ESP32 rev300 mask ROM ELF fetched by CI; set ESP32SIM_ROM_DIR"]
+fn ble_tx_power_classic_conn_virtual() {
+    let rom = common::rom("esp32_rev300").to_str().unwrap().to_owned();
+    const FW: &str = "web/wasm/fw/public";
+    let script = common::tmp("ble-tx-power-classic-conn-script.txt");
+    std::fs::write(&script, "0.5 ble connect\n2.5 ble disconnect\n3.5 ble connect\n").unwrap();
+    let script = script.to_str().unwrap().to_owned();
+    let r = common::run(env!("CARGO_BIN_EXE_esp32sim"), &[
+        "--chip", "esp32", "--board", "none", "--rom", &rom, "--boot", "rom",
+        "--flash-mb", "4", "--no-dump",
+        "--bootloader", &format!("{FW}/ble-tx-power-classic-conn-bootloader.bin"),
+        "--ptable", &format!("{FW}/ble-tx-power-classic-conn-ptable.bin"),
+        "--app", &format!("{FW}/ble-tx-power-classic-conn.bin"),
+        "--elf", &format!("{FW}/ble-tx-power-classic-conn.symbols.elf"),
+        "--ble", "--script", &script, "--max-seconds", "6",
+    ]);
+    for line in [
+        "txpwr-classic-conn: begin controller_status=2",
+        "txpwr-classic-conn: pre-connect get_default=5 get_conn1=255",
+        "txpwr-classic-conn: pre-connect set_default=N3 rc=0 get_default=3 get_conn1=255",
+        "txpwr-classic-conn: pre-connect set_conn1=P6 rc=258 get_conn1=255",
+        "txpwr-classic-conn: advertising name=esp32sim service=180f interval_units=160 channels=37,38,39",
+        "txpwr-classic-conn: connect n=1 conn_id=0 conn_handle=1",
+        "txpwr-classic-conn: fresh get_conn=3 get_default=3",
+        "txpwr-classic-conn: set_conn=P6 rc=0 get_conn=6 get_default=3",
+        "txpwr-classic-conn: set_wrong_conn=2=P3 rc=258 get_wrong_conn=255 get_conn=6",
+        "txpwr-classic-conn: set_conn_bad_level8 rc=258 get_conn=6",
+        "txpwr-classic-conn: set_conn_bad_level_neg1 rc=258 get_conn=6",
+        "txpwr-classic-conn: set_conn=P9 rc=0 get_conn=7",
+        "txpwr-classic-conn: disconnected conn_id=0 reason=19",
+        "txpwr-classic-conn: after-disconnect get_conn=255 get_default=3",
+        "txpwr-classic-conn: after-disconnect set_conn=P3 rc=258 get_conn=255",
+        "txpwr-classic-conn: connect n=2 conn_id=0 conn_handle=1",
+    ] {
+        assert!(r.stdout.contains(line), "missing `{line}`:\n{}", r.stdout);
+    }
+    // The reconnect's fresh slot reads the DEFAULT fallback (3), not the P9 the first link set.
+    assert_eq!(r.stdout.matches("txpwr-classic-conn: fresh get_conn=3 get_default=3").count(), 2, "{}", r.stdout);
+    assert!(!r.stdout.contains("Guru Meditation") && !r.stdout.contains("assert"), "{}", r.stdout);
+}
