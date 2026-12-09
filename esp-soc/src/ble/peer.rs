@@ -360,6 +360,11 @@ pub struct Peer {
     commands: VecDeque<Command>,
     advertising: bool,
     connected: bool,
+    /// How many links this peer has brought up, never reset within a `Session` (kept across a
+    /// guest reset, `Session::reset`): the epoch `Session::conn_link` reports, so a fresh link
+    /// is told apart from the last one even when both reuse handle 1 and no caller observed
+    /// the disconnect between them.
+    links: u64,
     connecting: bool,
     guest_central: bool,
     pending: Option<Request>,
@@ -392,6 +397,7 @@ impl Peer {
             commands: VecDeque::new(),
             advertising: false,
             connected: false,
+            links: 0,
             connecting: false,
             guest_central: false,
             pending: None,
@@ -545,6 +551,7 @@ impl Peer {
                 LinkEvent::Connected(central) => {
                     self.connecting = false;
                     self.connected = true;
+                    self.links = self.links.wrapping_add(1);
                     self.advertising = false;
                     self.guest_central = central;
                     self.log.push(format!(
@@ -825,6 +832,7 @@ impl Session {
         let link = self.peer.link.clone();
         let old = std::mem::replace(&mut self.peer, Peer::new(link));
         self.peer.nearby = old.nearby;
+        self.peer.links = old.links;
         self.peer.log = old.log;
         self.peer.host = old.host;
         self.peer.att_rx = old.att_rx;
@@ -962,6 +970,11 @@ impl Session {
     /// The live link's connection handle: the one handle the peer assigns
     /// (`HANDLE`, 1) while a link is up, `None` when it is not.
     pub fn conn_handle(&self) -> Option<u16> { self.peer.connected.then_some(HANDLE) }
+    /// The live link as `(handle, epoch)`: the epoch counts the links this session has brought
+    /// up (`Peer::links`), so two successive links reusing handle 1 still differ — what
+    /// `TxPower::on_link` keys its drop-on-link-change by, including a disconnect and
+    /// reconnect no TX-power call happened between.
+    pub fn conn_link(&self) -> Option<(u16, u64)> { self.peer.connected.then_some((HANDLE, self.peer.links)) }
     /// `Peer::set_nearby`, then what it sent goes out.
     pub fn set_nearby(&mut self, list: Vec<Nearby>) {
         self.peer.set_nearby(list);
@@ -992,18 +1005,72 @@ mod tests {
     fn conn_handle_is_the_peer_handle_only_while_connected() {
         // What the virtual VHCI/C6 TX-power hooks key CONN slots by: no handle before
         // the scripted connect, handle 1 on the link, none again after disconnect,
-        // and a fresh link reports the same handle 1 (`TxPower::on_link` drops the
-        // previous link's slots when the observed handle changes through None).
+        // and a fresh link reports the same handle 1 — at a new epoch (`conn_link`),
+        // which is what `TxPower::on_link` drops the previous link's slots by.
         let mut c = Session::default();
         assert_eq!(c.conn_handle(), None);
+        assert_eq!(c.conn_link(), None);
         connect(&mut c);
         assert_eq!(c.conn_handle(), Some(1));
+        assert_eq!(c.conn_link(), Some((1, 1)));
         c.command("disconnect").unwrap();
         assert_eq!(c.conn_handle(), None);
+        assert_eq!(c.conn_link(), None);
         connect(&mut c);
         assert_eq!(c.conn_handle(), Some(1));
+        assert_eq!(c.conn_link(), Some((1, 2)), "a fresh link, same handle, new epoch");
         c.reset();
         assert_eq!(c.conn_handle(), None);
+    }
+    /// The `Session` + `TxPower` pair the VHCI/C6 hooks drive (`vhci::intercept`,
+    /// esp32c6's `ble::intercept`): each TX-power call first syncs `on_link` from
+    /// `conn_link`. The peer model is single-link — one handle (1), a second `connect`
+    /// while up only queues — so link independence here is sequential: a fresh link
+    /// (new epoch, same handle 1) starts at the DEFAULT fallback and the previous
+    /// link's level is gone, even when the disconnect between them was observed by no
+    /// TX-power call.
+    #[test]
+    fn conn_tx_power_drops_the_previous_link_even_if_the_disconnect_goes_unobserved() {
+        use super::super::vhci::TxPower;
+        let mut c = Session::default();
+        let mut tx = TxPower::default();
+        // DEFAULT = 7, distinct from the seeded 11 and from every CONN level below.
+        assert_eq!(tx.set_enhanced(0, 0, 7, true, None), 0);
+        connect(&mut c);
+        tx.on_link(c.conn_link());
+        assert_eq!(c.conn_handle(), Some(1));
+        assert_eq!(tx.get_enhanced(4, 1, true, Some(1)), 7, "unset CONN reads DEFAULT");
+        assert_eq!(tx.set_enhanced(4, 1, 10, true, Some(1)), 0);
+        assert_eq!(tx.get_legacy(1, true, Some(1)), 10, "legacy CONN_HDL1 shares the slot");
+        // A second connect while the link is up queues behind it: same live link, no new
+        // epoch, the slot untouched — two simultaneous links do not exist in this model.
+        c.command("connect").unwrap();
+        tx.on_link(c.conn_link());
+        assert_eq!(c.conn_handle(), Some(1));
+        assert_eq!(tx.get_enhanced(4, 1, true, Some(1)), 10, "still the first link");
+        assert_eq!(tx.get_enhanced(4, 2, true, Some(1)), TxPower::INVALID, "no second handle");
+        // Disconnect and reconnect (the queued connect fires on the next advertising)
+        // with no TX-power call in between: the epoch alone tells the links apart.
+        c.command("disconnect").unwrap();
+        cmd(&mut c, 0x200a, &[1]);
+        while c.pop_packet().is_some() {}
+        assert!(c.is_connected());
+        tx.on_link(c.conn_link());
+        assert_eq!(tx.get_enhanced(4, 1, true, Some(1)), 7, "the new link does not inherit P10");
+        assert_eq!(tx.set_enhanced(4, 1, 12, true, Some(1)), 0);
+        assert_eq!(tx.get_enhanced(4, 1, true, Some(1)), 12);
+        assert_eq!(tx.get_legacy(1, true, Some(1)), 12);
+        // An observed disconnect refuses the slot again.
+        c.command("disconnect").unwrap();
+        tx.on_link(c.conn_link());
+        assert_eq!(tx.get_enhanced(4, 1, true, c.conn_handle()), TxPower::INVALID);
+        assert_eq!(tx.set_enhanced(4, 1, 9, true, c.conn_handle()), TxPower::FAIL);
+        // A guest reset (which `Ble::reset`/deinit pairs with `TxPower::reset`) reseeds.
+        c.reset();
+        tx.reset();
+        connect(&mut c);
+        tx.on_link(c.conn_link());
+        assert_eq!(tx.get_enhanced(4, 1, true, c.conn_handle()), 11, "seeded DEFAULT after reset");
     }
     #[test]
     fn br_edr_inquiry_and_connection_have_minimum_hci_events() {

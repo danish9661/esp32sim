@@ -1792,3 +1792,31 @@ green; `ble-hci-bumble-plain-proof` exit 0 for c3/s3/c6/esp32;
 **Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 4,842,767 bytes, SHA-256
 `79e208303ded4a82631181b4b459ace93b54c04d2629867f186c5da50e2ec954`, 125 exports;
 `wasm/openhw-bridge-exports.json` refreshed.
+
+## 33. Two-link CONN TX power: single-link model, epoch-keyed drop (2026-12-09)
+
+**Option B taken — two simultaneous links are impossible in the model by
+construction, so no two-live-link guest proof exists to run.** Evidence:
+`esp-soc/src/ble.rs` holds one `HANDLE` (1) and one `connected: bool` per side (a
+second `LE_Create_Connection` gets status 0x0c, ACL off handle 1 is invalid, a
+scripted second `connect` queues until the link ends); `peer.rs` holds one
+`connected: bool`/`pending` and `Session::conn_handle` is a single `Option<u16>`;
+the C3 full-mode `ble_lc.rs` holds one central `connection`
+(`Option<Connection>`, "central is already connected"). Both VHCI TX-power hooks
+(Xtensa `vhci.rs`, C6 `ble.rs`) pass that single live handle to `TxPower`.
+Integrator limit: guest firmware opening a second simultaneous link gets no second
+handle (queued/refused above), in virtual and in C3-full modes alike.
+
+**Bug found and fixed while strengthening the unit evidence:** `TxPower::on_link`
+dropped CONN slots only when the *observed handle* changed. Handles are always 1,
+so a disconnect+reconnect with no TX-power call in between (the
+`ble-tx-power-conn` fixture always probes while down, masking it) kept the previous
+link's level. `Session::conn_link()` now reports `(handle, epoch)` — the epoch
+counts links brought up and survives `Session::reset` — and both hooks pass it to
+`on_link`, which drops on any `(handle, epoch)` change. Regression coverage: a
+peer-level Session+TxPower test (link up → unset reads DEFAULT fallback → set P10
+→ second connect queues, slot untouched → disconnect+reconnect unobserved → new
+link reads fallback, set P12 → disconnect refuses → reset reseeds) plus the
+`vhci.rs` sequence extended (unobserved reconnect, handle-2 set then handle-1
+returns at fallback, no per-handle resurrection). No firmware rebuilt; no WASM
+/WIFI surface changed.

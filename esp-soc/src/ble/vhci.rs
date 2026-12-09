@@ -70,13 +70,17 @@ pub struct TxPowerParams {
 /// default on the real controller (`examples/ble-tx-power-conn` in C3 full mode: a set for
 /// handle 2 while handle 1 is up fails and reads 255, and a reconnected handle 1 reads the
 /// DEFAULT fallback again, not the level the previous link set). `on_link` drops every
-/// connection slot when the live handle changes, so no stale level survives a disconnect.
+/// connection slot when the live link changes, by `(handle, epoch)` (`Session::conn_link`),
+/// so no stale level survives a disconnect — not even a disconnect and reconnect, both
+/// reusing handle 1, that no TX-power call happened between. The peer model is single-link
+/// (handle always 1; see the `ble` module doc), so simultaneous-link independence is not
+/// modelled: a link change is the only independence there is to keep.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TxPower {
     params: TxPowerParams,
     slots: [Option<u8>; 4],
     conn: HashMap<u16, u8>,
-    link: Option<u16>,
+    link: Option<(u16, u64)>,
 }
 
 impl TxPower {
@@ -99,9 +103,10 @@ impl TxPower {
         self.conn.clear();
         self.link = None;
     }
-    /// The link observed at a TX-power call: when its handle differs from the last one seen
-    /// (a disconnect, or a new link), every per-connection level goes, as on the controller.
-    pub fn on_link(&mut self, connected: Option<u16>) {
+    /// The link observed at a TX-power call, as `(handle, epoch)` (`Session::conn_link`):
+    /// when it differs from the last one seen (a disconnect, or a new link — a new epoch
+    /// even under a reused handle), every per-connection level goes, as on the controller.
+    pub fn on_link(&mut self, connected: Option<(u16, u64)>) {
         if self.link != connected {
             self.conn.clear();
             self.link = connected;
@@ -500,7 +505,8 @@ pub fn intercept<C: Core, B: VhciBus>(cpu: &mut C, bus: &mut B, redirect: impl F
         Hook::PowerGet | Hook::PowerSet | Hook::PowerGetEnhanced | Hook::PowerSetEnhanced => {
             let ready = bus.ble().status != 0;
             let connected = bus.ble().session.conn_handle();
-            bus.ble().tx_power.on_link(connected);
+            let link = bus.ble().session.conn_link();
+            bus.ble().tx_power.on_link(link);
             let (arg1, arg2) = (cpu.arg(bus, 1), cpu.arg(bus, 2));
             result = match hook {
                 Hook::PowerGet => bus.ble().tx_power.get_legacy(arg, ready, connected),
@@ -566,7 +572,7 @@ mod tests {
         // An established link (handle 1, as `examples/ble-tx-power-conn` records on the real
         // C3 controller) takes and reports its connection power, by enhanced and legacy
         // (CONN_HDL1 == 1) alike; an unset live slot reads the DEFAULT fallback (7 here).
-        tx.on_link(Some(1));
+        tx.on_link(Some((1, 1)));
         assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 7, "unset CONN reads DEFAULT");
         assert_eq!(tx.set_enhanced(4, 1, 10, ready, Some(1)), 0);
         assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 10);
@@ -583,15 +589,27 @@ mod tests {
         tx.on_link(None);
         assert_eq!(tx.get_enhanced(4, 1, ready, None), TxPower::INVALID);
         assert_eq!(tx.set_enhanced(4, 1, 11, ready, None), TxPower::FAIL);
-        // Reconnect (same handle): the previous link's level is gone, DEFAULT fallback again.
-        tx.on_link(Some(1));
+        // Reconnect (same handle, new epoch, as `Session::conn_link` reports it): the
+        // previous link's level is gone, DEFAULT fallback again.
+        tx.on_link(Some((1, 2)));
         assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 7, "reconnect does not inherit the old link's level");
         assert_eq!(tx.get_legacy(1, ready, Some(1)), 7);
-        // A different live handle likewise starts from DEFAULT, independent of the old one.
+        // A disconnect and reconnect no TX-power call happened between (same handle, only
+        // the epoch moves) likewise drops the slot: the epoch, not the handle, is the key.
         assert_eq!(tx.set_enhanced(4, 1, 10, ready, Some(1)), 0);
-        tx.on_link(Some(2));
+        tx.on_link(Some((1, 3)));
+        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 7, "an unobserved disconnect drops the slot too");
+        // A different live handle likewise starts from DEFAULT, independent of the old one,
+        // and the old handle's level is gone (not kept per handle) when it comes back.
+        assert_eq!(tx.set_enhanced(4, 1, 10, ready, Some(1)), 0);
+        tx.on_link(Some((2, 4)));
         assert_eq!(tx.get_enhanced(4, 2, ready, Some(2)), 7, "second handle starts at DEFAULT");
         assert_eq!(tx.get_enhanced(4, 1, ready, Some(2)), TxPower::INVALID, "previous handle is not live");
+        assert_eq!(tx.set_enhanced(4, 2, 13, ready, Some(2)), 0);
+        assert_eq!(tx.get_enhanced(4, 2, ready, Some(2)), 13);
+        tx.on_link(Some((1, 5)));
+        assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 7, "handle 1 does not resurrect its dropped level");
+        assert_eq!(tx.get_enhanced(4, 2, ready, Some(1)), TxPower::INVALID, "handle 2 is not live any more");
         tx.reset();
         assert_eq!(tx.get_legacy(11, ready, conn), 11, "reset restores the seeded default");
         assert_eq!(tx.get_enhanced(4, 1, ready, Some(1)), 11);
