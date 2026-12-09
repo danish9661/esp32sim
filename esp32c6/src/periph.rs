@@ -37,6 +37,9 @@ pub mod src {
     pub const MCPWM0: usize = 61;
     // IDF v5.5.4 components/soc/esp32c6/include/soc/interrupts.h, ETS_PCNT_INTR_SOURCE.
     pub const PCNT: usize = 62;
+    // INTMTX_CORE0_CAN0/CAN1_INTR_MAP_REG at +0xb8/+0xbc (IDF v5.5.4
+    // soc/esp32c6/register/soc/interrupt_matrix_reg.h; ETS_TWAI0/1_INTR_SOURCE 46/47).
+    pub const TWAI0: usize = 46; pub const TWAI1: usize = 47;
     // IDF v5.5.4 components/soc/esp32c6/include/soc/interrupts.h:83-85.
     pub const PARLIO: usize = 63;
     // IDF v5.5.3 components/soc/esp32c6/include/soc/interrupts.h:86, ETS_SLC0_INTR_SOURCE.
@@ -382,6 +385,9 @@ pub struct Peripherals {
     pub mcpwm: Mcpwm,
     /// PCNT at 0x6001_2000 (IDF v5.5.4 soc/esp32c6/register/soc/reg_base.h DR_REG_PCNT_BASE).
     pub pcnt: esp_periph::Pcnt,
+    /// TWAI0/TWAI1 at DR_REG_TWAI0_BASE 0x6000B000 / DR_REG_TWAI1_BASE 0x6000D000 (IDF v5.5.4
+    /// soc/esp32c6/register/soc/reg_base.h:24-26; SOC_TWAI_CONTROLLER_NUM 2).
+    pub twai: [esp_periph::Twai; 2],
     /// Boxed: these devices are cold unless firmware configures them.
     pub optional: Box<OptionalPeripherals>,
     /// SPI command or I2S RX pending, refreshed only when either changes.
@@ -411,6 +417,8 @@ device_set! { Peripherals; inline always; clock: (clock) CPU_HZ, [(ClockDomain::
     0x10 "INTMTX" (intmtx) => [];
     0x14 "MCPWM" optional (mcpwm) => [src::MCPWM0];
     0x12 "PCNT" (pcnt) => [src::PCNT];
+    0x0b "TWAI0" (twai[0]) => [src::TWAI0];
+    0x0d "TWAI1" (twai[1]) => [src::TWAI1];
     // three channels; the model numbers its sources out 0..4 then in 0..4
     0x80 "GDMA" (gdma) => [src::DMA_OUT_CH0, src::DMA_OUT_CH0 + 1, src::DMA_OUT_CH0 + 2, NO_SOURCE, NO_SOURCE, src::DMA_IN_CH0, src::DMA_IN_CH0 + 1, src::DMA_IN_CH0 + 2, NO_SOURCE, NO_SOURCE];
     0x81 "SPI2" (spi2) => [src::GPSPI2];
@@ -465,7 +473,7 @@ impl Peripherals {
         Peripherals {
             adc: esp_periph::sar_adc::SarAdc::new(true, CPU_HZ),
             uart: [Uart::new(UartLayout::C6), Uart::new(UartLayout::C6)], usb: UsbSerialJtag::new(CPU_HZ), systimer: Systimer::new(),
-            timg: [TimerGroup::with_wdt_int_bit(1), TimerGroup::with_wdt_int_bit(1)], gpio: { let mut g = Gpio::new(); g.func_out_sel.fill(128); g }, io_mux: RegRam::new(), i2c: esp_periph::i2c::I2c::new(), ledc: Ledc::new(LedcLayout::C6), mcpwm: Mcpwm::new(87, 8), pcnt: esp_periph::Pcnt::new(esp_periph::PcntLayout::C6),
+            timg: [TimerGroup::with_wdt_int_bit(1), TimerGroup::with_wdt_int_bit(1)], gpio: { let mut g = Gpio::new(); g.func_out_sel.fill(128); g }, io_mux: RegRam::new(), i2c: esp_periph::i2c::I2c::new(), ledc: Ledc::new(LedcLayout::C6), mcpwm: Mcpwm::new(87, 8), pcnt: esp_periph::Pcnt::new(esp_periph::PcntLayout::C6), twai: [esp_periph::Twai::new(false), esp_periph::Twai::new(false)],
             efuse: efuse_c6(mac, 0, 1, 1, 0, 3),
             spi0: SpiMemC6({ let mut s = SpiMem::new(false); s.has_psram = false; s }),
             spi1: SpiMemC6({ let mut s = SpiMem::new(true); s.has_psram = false; s }),   // no PSRAM on the C6

@@ -51,6 +51,8 @@ pub const SRC_USB_SERIAL_JTAG: usize = 96;
 /// components/soc/esp32s3/include/soc/interrupts.h:48, :54).
 pub const SRC_SDIO_HOST: usize = 30;
 pub const SRC_USB_OTG: usize = 38;
+/// ETS_TWAI_INTR_SOURCE (IDF v5.5.4 components/soc/esp32s3/include/soc/interrupts.h:53).
+pub const SRC_TWAI: usize = 37;
 pub const NUM_SOURCES: usize = 99;
 
 pub const CPU_HZ: u64 = 240_000_000;
@@ -84,6 +86,10 @@ pub use crate::wifi::WifiMac;
 // ------------------------------------------------------------------ PCNT (pulse counter)
 /// Four units on matrix signals 33 + 4*unit .. 36 + 4*unit (`esp_periph::pcnt`).
 pub use esp_periph::{Pcnt, PcntLayout};
+
+/// The TWAI (CAN 2.0B) controller at DR_REG_TWAI_BASE 0x6002B000 (IDF v5.5.4
+/// components/soc/esp32s3/register/soc/reg_base.h:45; SOC_TWAI_CONTROLLER_NUM 1).
+pub use esp_periph::Twai;
 
 // ------------------------------------------------------------------ LCD_CAM (camera side)
 /// LCD_CAM captures sensor frames through GDMA trigger 5 while CAM_START is set.
@@ -269,6 +275,7 @@ pub struct Peripherals {
     /// (IDF v5.5.5 components/soc/esp32s3/register/soc/reg_base.h:39; v4.4.8 soc.h:74).
     pub spi3: GpSpi,
     pub pcnt: Pcnt,
+    pub twai: Twai,
     pub wifi: WifiMac,
     pub fe: FeIq,
     pub aes: Aes,
@@ -347,6 +354,7 @@ device_set! { Peripherals; clock: (clock) CPU_HZ, [(ClockDomain::Systimer, 15), 
     0x24 "SPI2" (spi2) => [SRC_SPI2];
     0x25 "SPI3" (spi3) => [SRC_SPI3];
     0x17 "PCNT" (pcnt) => [SRC_PCNT];
+    0x2b "TWAI" (twai) => [SRC_TWAI];
     0x33 "WIFI_MAC" (wifi) => [SRC_WIFI_MAC];
     0x34 "WIFI_MAC" alias (wifi) delta 0x1000 => [];
     // block 0x35 is the MAC's third block for a few registers (TSF, interrupts) and WDEV otherwise
@@ -386,7 +394,7 @@ impl Peripherals {
             usb: UsbSerialJtag::new(CPU_HZ), uart: [Uart::new(UartLayout::S3), Uart::new(UartLayout::S3), Uart::new(UartLayout::S3)], systimer: Systimer::new(),
             timg: [TimerGroup::new(), TimerGroup::new()], intmatrix: IntMatrix::new(), gpio: Gpio::new(), ledc: Ledc::new(LedcLayout::S3), mcpwm: [Mcpwm::new(160, 9), Mcpwm::new(166, 9)], rtc: RtcCntl::new(),
             efuse: Efuse::new(mac), system: SystemRegs::new(0x30), extmem: Extmem::new(), spi0: SpiMem::new(false), spi1: SpiMem::new(true),
-            i2c: [crate::i2c::I2c::new(), crate::i2c::I2c::new()], lcd_cam: LcdCam::new(), spi2: GpSpi::new().diverting_dma_rx(), spi3: GpSpi::with_host(3).diverting_dma_rx(), pcnt: Pcnt::new(PcntLayout::S3), wifi: WifiMac::new(CPU_HZ), fe: FeIq { word: 0 },
+            i2c: [crate::i2c::I2c::new(), crate::i2c::I2c::new()], lcd_cam: LcdCam::new(), spi2: GpSpi::new().diverting_dma_rx(), spi3: GpSpi::with_host(3).diverting_dma_rx(), pcnt: Pcnt::new(PcntLayout::S3), twai: Twai::new(false), wifi: WifiMac::new(CPU_HZ), fe: FeIq { word: 0 },
             aes: Aes::new(), rsa: Rsa::new(), sha: Sha::new(), wdev: Wdev::new(), i2c_mst: I2cMst::new(), gdma: Gdma::new(), i2s0: I2s::new(CPU_HZ), i2s1: I2s::new(CPU_HZ), rmt: Rmt::new(CPU_HZ),
             io_mux: RegRam::new(), misc: Misc::new(), fake_reads: std::env::var("ESP_EMU_FAKE_READ").ok().map(|v| v.split(',').filter_map(|e| { let mut p = e.split(':'); let a = u32::from_str_radix(p.next()?.trim_start_matches("0x"), 16).ok()?; let o = u32::from_str_radix(p.next().unwrap_or("0").trim_start_matches("0x"), 16).ok()?; let m = u32::from_str_radix(p.next().unwrap_or("ffffffff").trim_start_matches("0x"), 16).ok()?; Some((a, (o, m))) }).collect()).unwrap_or_default(),
             clock: Self::new_clock(),

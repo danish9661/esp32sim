@@ -28,6 +28,9 @@ pub mod src {
     pub const LEDC: usize = 52;
     /// IDF v5.5.4 components/soc/esp32p4/include/soc/interrupts.h, ETS_PCNT_INTR_SOURCE.
     pub const PCNT: usize = 111;
+    /// INTERRUPT_CORE0_CAN0/1/2_INT_MAP_REG (IDF v5.5.4
+    /// soc/esp32p4/register/hw_ver1/soc/interrupt_core0_reg.h; ETS_TWAI0/1/2_INTR_SOURCE 40-42).
+    pub const TWAI0: usize = 40; pub const TWAI1: usize = 41; pub const TWAI2: usize = 42;
     /// ETS_PWM0_INTR_SOURCE, ETS_PWM1_INTR_SOURCE (same header).
     pub const PWM0: usize = 38;
     pub const I2S1: usize = 28;
@@ -571,6 +574,10 @@ pub struct Peripherals {
     /// PCNT at 0x500C_9000 (IDF v5.5.4 soc/esp32p4/register/hw_ver3/soc/reg_base.h DR_REG_PCNT_BASE;
     /// hw_ver1 has the same registers).
     pub pcnt: esp_periph::Pcnt,
+    /// TWAI0/1/2 at DR_REG_TWAI0/1/2_BASE 0x500D_7000/8000/9000 (IDF v5.5.4
+    /// soc/esp32p4/register/hw_ver1/soc/reg_base.h:103-105, the same hw_ver3;
+    /// SOC_TWAI_CONTROLLER_NUM 3).
+    pub twai: [esp_periph::Twai; 3],
     /// MCPWM0/1 at 0x500C_0000/1000 (reg_base.h DR_REG_MCPWM0_BASE/MCPWM1_BASE; register/hw_ver3 and
     /// hw_ver1 soc/mcpwm_reg.h have the S3's offsets), output signals PWM0_CH0_A_PAD_OUT_IDX 89 and
     /// PWM1_CH0_A_PAD_OUT_IDX 95 (gpio_sig_map.h); their clock is PERI_CLK_CTRL20's (`mcpwm_clock`).
@@ -622,6 +629,9 @@ device_set! { Peripherals; clock: (clock) CPU_HZ, [(ClockDomain::Xtal, 9), (Cloc
     0x500d2 "USB_SERIAL_JTAG" (usb) => [src::USB_SERIAL_JTAG];
     0x500d3 "LEDC" (ledc) => [src::LEDC];
     0x500c9 "PCNT" optional (pcnt) => [src::PCNT];
+    0x500d7 "TWAI0" (twai[0]) => [src::TWAI0];
+    0x500d8 "TWAI1" (twai[1]) => [src::TWAI1];
+    0x500d9 "TWAI2" (twai[2]) => [src::TWAI2];
     0x500c0 "MCPWM0" optional (mcpwm[0]) => [src::PWM0];
     0x500c1 "MCPWM1" optional (mcpwm[1]) => [src::PWM0 + 1];
     0x500d6 "INTMTX" (intmtx) => [];
@@ -681,7 +691,7 @@ impl Peripherals {
             spi0: MspiCache(flash_controller(false)), psram0: MspiCache(RegRam::new()), spi1: flash_controller(true), psram1: psram_controller(),
             sha: Sha::new(), intmtx: IntMatrix::new(), clic: Clic::default(), cache: Cache::new(), hp_sys: HpSys::default(), hp_clkrst: HpClkRst::new(),
             lp: LpAon::new(), ana_mst: AnaMst::default(), assist_debug: AssistDebug::default(), rng: Rng::new(),
-            spi2: GpSpi::new(), i2c1: esp_periph::i2c::I2c::new(), axi_dma: AxiDma::new(), ahb_dma: AhbDma::new(), i2s1: esp_periph::I2s::new_v2_p4(CPU_HZ), ledc: Ledc::new(LedcLayout::P4), pcnt: esp_periph::Pcnt::new(esp_periph::PcntLayout::P4), mcpwm: [Self::new_mcpwm(89), Self::new_mcpwm(95)],
+            spi2: GpSpi::new(), i2c1: esp_periph::i2c::I2c::new(), axi_dma: AxiDma::new(), ahb_dma: AhbDma::new(), i2s1: esp_periph::I2s::new_v2_p4(CPU_HZ), ledc: Ledc::new(LedcLayout::P4), pcnt: esp_periph::Pcnt::new(esp_periph::PcntLayout::P4), twai: [esp_periph::Twai::new(false), esp_periph::Twai::new(false), esp_periph::Twai::new(false)], mcpwm: [Self::new_mcpwm(89), Self::new_mcpwm(95)],
             misc: Misc::new(), spi_exec: false, psram_exec: false, clock: Self::new_clock(), cycle_base: 0, last_status: [0; 4],
         }
     }

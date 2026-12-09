@@ -24,6 +24,8 @@ pub mod src {
     pub const APB_CTRL: usize = 14; pub const GPIO: usize = 16; pub const SPI2: usize = 19;
     pub const UART0: usize = 21; pub const UART1: usize = 22; pub const LEDC: usize = 23;
     pub const EFUSE: usize = 24; pub const USB_SERIAL_JTAG: usize = 26; pub const RTC_CORE: usize = 27;
+    // INTERRUPT_CORE0_CAN_INT_MAP_REG at +0x64 (IDF v5.5.4 soc/esp32c3/register/soc/interrupt_core0_reg.h).
+    pub const TWAI: usize = 25;
     pub const RMT: usize = 28; pub const I2C_EXT0: usize = 29;
     pub const TG0_T0: usize = 32; pub const TG0_WDT: usize = 33;
     pub const TG1_T0: usize = 34; pub const TG1_WDT: usize = 35;
@@ -170,6 +172,9 @@ pub struct Peripherals {
     pub aes: Aes,
     pub rsa: Rsa,
     pub rng: Rng,
+    /// The TWAI controller at DR_REG_TWAI_BASE 0x6002B000 (IDF v5.5.4
+    /// components/soc/esp32c3/register/soc/reg_base.h:43; SOC_TWAI_CONTROLLER_NUM 1).
+    pub twai: esp_periph::Twai,
     /// register RAM behind unmodelled blocks, first-touch logging, pc attribution
     pub misc: Misc,
     pub spi_exec: bool,
@@ -226,6 +231,7 @@ device_set! { Peripherals; inline always; clock: (clock) CPU_HZ, [(ClockDomain::
     0x3c "RSA" (rsa) => [src::RSA];
     // three channels; out and in interrupts of a channel share one source
     0x3f "GDMA" (gdma) => [src::DMA_CH0, src::DMA_CH1, src::DMA_CH2, NO_SOURCE, NO_SOURCE, src::DMA_CH0, src::DMA_CH1, src::DMA_CH2, NO_SOURCE, NO_SOURCE];
+    0x2b "TWAI" (twai) => [src::TWAI];
     0x2d "I2S" optional (i2s0) => [src::I2S];
     0x43 "USB_SERIAL_JTAG" (usb) => [src::USB_SERIAL_JTAG];
     0xc0 "SYSTEM" (system) => [src::FROM_CPU0, src::FROM_CPU0 + 1, src::FROM_CPU0 + 2, src::FROM_CPU0 + 3];
@@ -291,7 +297,7 @@ impl Peripherals {
             spi0: { let mut s = SpiMem::new(false); s.has_psram = false; s },
             spi1: { let mut s = SpiMem::new(true); s.has_psram = false; s },   // the C3 has no PSRAM
             gdma: esp_periph::gdma::GdmaAhb::new(esp_periph::gdma::AhbLayout::C3, esp_periph::DMA_ADDR_BASE),
-            sha: Sha::new(), aes: Aes::new(), rsa: Rsa::new(), rng: Rng::new(),
+            sha: Sha::new(), aes: Aes::new(), rsa: Rsa::new(), rng: Rng::new(), twai: esp_periph::Twai::new(false),
             misc: {
                 let mut m = Misc::new();
                 // IDF v5.5.5 soc/esp32c3/register/soc/syscon_reg.h reset.
