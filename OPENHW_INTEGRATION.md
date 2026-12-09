@@ -1651,3 +1651,82 @@ test result was taken from the interrupted run.)
 `2ee852c90949bb635a2bc1119391a9c49ef4984c65ea72772763b7e6c07bb3af`, 125 exports
 (unchanged surface; TX-power/security are internal model fixes).
 `wasm/openhw-bridge-exports.json` refreshed.
+
+## 32. Classic Bluedroid in plain mode: root cause (2026-12-09, branch `fix/classic-plain`)
+
+Supersedes the "classic still stops after `0x2008`/`0x2009`" limit in §30/§31.
+No Rust or WASM changed (artifact above, `2ee852c9…`, unchanged): the engine
+plain path was never dropping packets. The stall was caused by the *answers*
+the two page-side responders gave to Read Local Extended Features (`0x1004`),
+which classic Bluedroid validates during controller bring-up.
+
+Mode mapping (verified in `wasm/openhw-probe/ble-hci-runner.mjs:4-9`): frontend
+1 = external, WASM ABI `esp32sim_ble_forward_mode` 1 = plain / 2 = compat,
+esp-soc `Session::forward_hci_mode` (`esp-soc/src/ble/peer.rs:846-850`) 0 =
+plain / 1 = compat. `0x2008`/`0x2009` are LE Set Advertising Data /
+LE Set Scan Response Data (`esp-soc/src/ble/opcodes.rs:39-40`); the command
+the guest never reached in plain mode was LE Set Advertising Enable
+`0x200a=01` (`010a200101`), and in compat mode it also sends, in order,
+`0x200a=00`, `0x2008`, `0x2009`, `0x200a=00`, `0x2006` (LE Set Advertising
+Parameters), `0x200a=00`, `0x200a=01` — 39 HCI commands total.
+
+Byte-level evidence (classic fixture `wasm/openhw-probe/fw/esp32-ble-server/`,
+direct-WASM runner, same guest in every run):
+
+| Responder (plain mode unless stated) | Guest behaviour |
+| --- | --- |
+| Compat mode 2 (built-in answers, §18 ground truth) | 39 commands, reaches `0x200a=01`, GATT read/write pass (`ble-hci-classic-proof.mjs`) |
+| Plain + exact clone of the built-in controller's answers (page-side JS replay of `esp-soc/src/ble.rs` `Controller::hci`) | Identical 39-command sequence, advertising enable reached. Plain forwarding and the classic VHCI glue (`esp32/src/ble.rs`, `esp-soc/src/ble/vhci.rs` Poll/Send) deliver every packet — hypotheses (a)/(c) excluded |
+| Plain + the repo's minimal page responder as found | 26 commands, stops after `0x2008`/`0x2009`, no `0x200a` ever (the §18 symptom) |
+| Plain + exact clone except `0x1004` page 1 features `[2,0,…]` → `[0,0,…]` (single field) | Reproduces the 26-command stall exactly; guest also skips the LE bring-up reads (`0x200f/0x2002/0x201c/0x2003/0x202a/0x2001/0x2029/0x202e`) |
+| Plain + real Bumble 0.0.231 as previously configured (wire dump) | Guest reset-loops HCI bring-up: 22-command cycles ending `0x2029` then `0x0c03` (Reset), 37 cycles in 45 s, never advertises. Every command was answered (813 Command Completes) — Bumble was not leaving a command unanswered |
+| Plain + exact clone except `0x1004` max_page_number `1 → 3` with a successful all-zero page 2 (Bumble's native shape, single field) | Reproduces the reset loop (cycles end after `0x2029`, then `0x0c03`) |
+| Plain + exact clone with *all* other Bumble differing fields combined (`0x1009` BD_ADDR, `0x201c` supported states, `0x2003` bit 0, `0x202a` size 8), `0x1004` kept at the ESP32 values | Advertising enable reached — those fields are not the cause |
+
+Root cause (case (b), external-controller answers): Bluedroid's init reads
+`0x1004` pages while `page_number <= max_page_number` and checks the feature
+bytes. The built-in controller reports max page 1, page 0 features
+`[0,0,0,0,0x40,0,0,0x80]`, page 1 features `[2,0,0,0,0,0,0,0]`, and status
+`0x12` for page > 1 (`esp-soc/src/ble.rs:411-423`). The minimal page responder
+answered page 1 with a copy of page 0 (byte 0 `0x00` instead of `0x02`), and
+Bumble's native controller answers max page 3 with different page-0 bits
+(`0x60` vs `0x40`) and a successful zero page 2. Either mismatch makes
+Bluedroid abandon/restart bring-up before advertising enable. No answer was
+faked in the engine: plain mode still answers nothing locally
+(`plain_external_mode_zero_never_answers_locally_even_across_reset`,
+`esp-soc/src/ble/peer.rs:1024-1050`, `bleLines: []` in the evidences below).
+
+Fixes (harness responders only, matching the values a real ESP32 controller
+reports to Bluedroid on the same chip):
+
+- `wasm/openhw-probe/ble-hci-controller.mjs`: `0x1004` is now page-aware
+  (ESP32 values above); `0x201c` LE Read Supported States and `0x080f`
+  Write Default Link Policy are now answered instead of Unknown HCI Command
+  (both also reset-looped classic init once `0x1004` was fixed).
+- `wasm/openhw-probe/ble-hci-bumble-peer.py`: `0x1004` is shimmed page-aware
+  to the same ESP32 values alongside the existing capability shims (all other
+  Bumble/BLE behaviour unchanged).
+
+Result: `ble-hci-classic-plain-proof.mjs` (new; plain mode + page responder)
+passes advertising/connection/GATT read/write with the same 43-packet count
+as compat, and real Bumble in plain mode now completes the full classic flow
+(`ble-hci-bumble-proof.mjs esp32`: advertisement, connection, SC pairing with
+LTK handshake and HCI Encryption Change, encrypted GATT read/write,
+disconnect; `wasm/openhw-esp32-ble-hci-bumble-evidence.json` `allGreen:true`).
+`esp32` is now in the default chip list of `ble-hci-bumble-plain-proof.mjs`
+(C3/S3/C6 wire bytes unchanged: 849/1110, 849/1110, 845/1095). Compat mode 2
+remains available and unchanged.
+
+Remaining limit: plain mode requires an external controller that reports
+ESP32-compatible `0x1004` extended-features (and answers `0x201c`/`0x080f`)
+for classic Bluedroid; a generic controller presenting different capability
+values (stock Bumble defaults) will still make this guest reset-loop its
+bring-up. That is a guest/controller compatibility property, not an H4
+forwarding gap. `ble-hci-gatt-proof.mjs` still fails `smpJustWorksCompleted`
+identically with and without this change (pre-existing, §30).
+
+Checks: classic proof compat and plain both green; Bumble plain proof
+c3/s3/c6/esp32 green; `ble-hci-proof`, `ble-hci-acl-proof`,
+`ble-hci-latency-proof`, `ble-hci-tcp-backend-proof`, `ble-hci-tcp-proof`
+green (unchanged responder users); `cargo test -p esp-soc ble` green (no Rust
+changed). No push.

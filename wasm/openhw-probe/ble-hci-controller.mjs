@@ -26,6 +26,7 @@ const COMMANDS = (() => {
     0x202a: [0, 10],                                    // LE Read Resolving List Size
     0x2015: [0, 1, 0, 0xff, 0xff, 0xff, 0xff, 0x1f],   // LE Read Channel Map
     0x1405: [0, 1, 0, 0xc4],                            // Read RSSI
+    0x201c: [0, 0xff, 0x07, 0, 0, 0, 0, 0, 0],          // LE Read Supported States (built-in controller's value; unknown-command here reset-loops classic Bluedroid init, §32)
   };
   const commands = Array(65).fill(0);
   for (const [octet, bits] of [[0, 0x20], [2, 0x80], [5, 0xd0], [7, 0xab], [10, 0xf0], [14, 0xf8],
@@ -40,7 +41,7 @@ const COMMANDS = (() => {
 // answering success for an opcode the host does not know makes this NimBLE build
 // restart during start-up.
 const OK_COMMANDS = new Set([
-  0x0c01, 0x0c03, 0x0c13, 0x0c14, 0x0c16, 0x0c18, 0x0c1a, 0x0c24, 0x0c2f,
+  0x080f, 0x0c01, 0x0c03, 0x0c13, 0x0c14, 0x0c16, 0x0c18, 0x0c1a, 0x0c24, 0x0c2f,
   0x0c31, 0x0c33, 0x0c45, 0x0c56, 0x0c5b, 0x0c63, 0x0c6d, 0x0c7a, 0x1002,
   0x2001, 0x2005, 0x2006, 0x2008, 0x2009, 0x200a, 0x200b, 0x200c, 0x200e, 0x2010, 0x2011,
   0x2012, 0x2014, 0x2027, 0x2028, 0x2029, 0x202d, 0x202e, 0x204e, 0xfc82,
@@ -53,7 +54,18 @@ export function answer(packet) {
   if (packet[0] !== 1 || packet.length < 4 || packet.length !== 4 + packet[3]) return [];
   const op = opcode(packet), p = packet.slice(4);
   if (op === 0x0C13) localName = [...p, ...Array(248 - p.length).fill(0)].slice(0, 248);
-  if (op === 0x1004) return [commandComplete(op, [0, p[0], 1, 0, 0, 0, 0, 0x40, 0, 0, 0x80])];
+  if (op === 0x1004) {
+    // Read Local Extended Features is page-dependent: match the built-in
+    // controller (esp-soc/src/ble.rs READ_LOCAL_EXTENDED_FEATURES): max page
+    // is 1, page 1 features are [2,0,...], and page > 1 is an Invalid HCI
+    // Command Parameters error. Answering page 1 with a copy of page 0 makes
+    // classic Bluedroid skip its LE bring-up and stall after 0x2008/0x2009
+    // without ever sending LE Set Advertising Enable (see
+    // OPENHW_INTEGRATION.md §32; ble-hci-classic-plain-proof.mjs).
+    if (p[0] > 1) return [commandComplete(op, [0x12])];
+    const feats = p[0] === 0 ? [0, 0, 0, 0, 0x40, 0, 0, 0x80] : [2, 0, 0, 0, 0, 0, 0, 0];
+    return [commandComplete(op, [0, p[0], 1, ...feats])];
+  }
   let params = COMMANDS[op];
   if (op === 0x0C14) params = [0, ...localName];
   if (op === 0x200d) return [commandStatus(op)];   // LE Create Connection

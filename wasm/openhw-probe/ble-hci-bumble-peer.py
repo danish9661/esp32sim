@@ -200,6 +200,28 @@ async def main():
     fixed('on_hci_le_read_buffer_size_command', [0, 0xfb, 0, 8])
     fixed('on_hci_le_read_local_supported_features_command', [0, 0x41, 0, 0, 0, 0, 0, 0, 0])
 
+    # Read Local Extended Features (0x1004) is page-dependent, so it cannot use
+    # fixed(): report the ESP32 controller's pages (max page 1; page > 1 is an
+    # Invalid HCI Command Parameters error, as esp-soc's built-in controller
+    # answers). Bumble's native reply claims max page 3 with an all-zero page 2
+    # and different page-0 feature bits; classic Bluedroid rejects that
+    # capability set during init and reset-loops its HCI bring-up instead of
+    # ever enabling advertising. The other fixed() responses above already
+    # match the built-in controller's values for the same reason.
+    def read_extended_features(self, command):
+        page = getattr(command, 'page_number', 0)
+        if page == 0:
+            params = [0, 0, 1, 0, 0, 0, 0, 0x40, 0, 0, 0x80]
+        elif page == 1:
+            params = [0, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0]
+        else:
+            params = [0x12]
+        self.send_hci_packet(hci.HCI_Command_Complete_Event(
+            num_hci_command_packets=1, command_opcode=0x1004,
+            return_parameters=hci.HCI_GenericReturnParameters(data=bytes(params))))
+        return None
+    controller.on_hci_read_local_extended_features_command = read_extended_features.__get__(controller, Controller)
+
     # Keep the controller's link-layer address at the public address the phone
     # connected to. If we let the guest's LE Set Random Address change it,
     # Bumble's LocalLink cannot find the connection for subsequent ACL traffic
