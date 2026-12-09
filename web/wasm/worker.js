@@ -49,9 +49,37 @@ function drainRadio154() {
     postMessage({ radio154: buf, radio154Ch: ch }, [buf]);
   }
 }
+// The guest's TWAI/CAN controllers (docs/wasm.md): frames a controller starts sending are
+// posted as { can: [{ ctrl, id, ext, rtr, fd, brs, len, data }] } after each run slice
+// (data is the payload byte array, len its length), and { op: 'can', id, ctrl, canId,
+// flags, data } puts one frame on that controller's bus, answered by
+// { canDone: id, ok, rc }: rc 0 taken, 1 no such controller, 2 a bad frame (over-length,
+// identifier out of range, or an FD frame on a classic controller), 3 offered but the
+// controller did not take it (in reset mode, filtered, or RX FIFO full — likewise not
+// logged). flags: 1 extended ID, 2 remote frame, 4 CAN FD, 8 bit-rate switch; the
+// booleans ext/rtr/fd/brs are accepted instead of flags. ctrl defaults to 0.
+function drainCan() {
+  if (!emu || !wasm.esp32sim_can_take) return;
+  const n = wasm.esp32sim_can_take(emu);
+  if (!n) return;
+  const frames = [];
+  for (let i = 0; i < n; i++) {
+    const p = wasm.esp32sim_can_ptr(emu, i), len = wasm.esp32sim_can_len(emu, i);
+    const flags = wasm.esp32sim_can_flags(emu, i);
+    frames.push({
+      ctrl: wasm.esp32sim_can_ctrl(emu, i),
+      id: wasm.esp32sim_can_id(emu, i),
+      ext: !!(flags & 1), rtr: !!(flags & 2), fd: !!(flags & 4), brs: !!(flags & 8),
+      len,
+      data: [...mem().subarray(p, p + len)],
+    });
+  }
+  postMessage({ can: frames });
+}
 function drain() {
   if (bleVirtual) drainBle();
   drainRadio154();
+  drainCan();
   const n = wasm.esp32sim_out_take(emu);
   for (let i = 0; i < n; i++) {
     const kind = wasm.esp32sim_out_kind(emu, i), p = wasm.esp32sim_out_ptr(emu, i), len = wasm.esp32sim_out_len(emu, i);
@@ -294,6 +322,21 @@ onmessage = async (ev) => {
         else if (rc === 2) postMessage({ log: '[worker] radio154: frame must be a 3..=125-byte PSDU without FCS' });
       }
       postMessage({ radio154Done: m.id, ok: rc === 0, rc });
+    }
+    else if (m.op === 'can') {
+      const ctrl = m.ctrl === undefined ? 0 : Math.max(0, m.ctrl | 0);
+      const flags = m.flags === undefined
+        ? (m.ext ? 1 : 0) | (m.rtr ? 2 : 0) | (m.fd ? 4 : 0) | (m.brs ? 8 : 0)
+        : Math.max(0, m.flags | 0);
+      let rc = 1;
+      if (!emu || !wasm.esp32sim_can_receive) postMessage({ log: '[worker] can: no emulator with a TWAI controller' });
+      else {
+        const data = new Uint8Array(m.data || new ArrayBuffer(0));
+        rc = withBytes(data, (p, n) => wasm.esp32sim_can_receive(emu, ctrl, p, n, Math.max(0, m.canId | 0), flags));
+        if (rc === 1) postMessage({ log: `[worker] can: this emulator has no TWAI controller ${ctrl}` });
+        else if (rc === 2) postMessage({ log: '[worker] can: bad frame (length, identifier range, or FD on a classic controller)' });
+      }
+      postMessage({ canDone: m.id, ok: rc === 0, rc });
     }
   } catch (err) { postMessage({ log: '[worker] ' + (err && err.stack || err) }); running = false; if (m.op === 'start' || m.op === 'net-start') postMessage({ started: false, error: err.message || String(err) }); else postMessage({ stopped: 1 }); }
 };

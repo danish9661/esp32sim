@@ -491,6 +491,58 @@ for them); to be a virtual Thread node instead, synthesise the peer's frames in 
 and inject them the same way. Deterministic hosts may skip the worker and call the ABI
 directly around `esp32sim_run`.
 
+## CAN frames (ESP32 TWAI)
+
+CAN 2.0B frames with the page, for firmware using the TWAI controllers: the page acts as
+a virtual CAN peer (answer OBD-II requests, inject faults), or pumps frames between two
+emulators in one page (a SocketCAN gateway can sit behind the same seam). The guest side
+is the register model in `esp-periph/src/twai.rs` (IDF v5.5.4 `twai_ll`/`twai_hal_v1`
+semantics): both IDF drivers work unmodified, loopback/self-test and listen-only included.
+Controllers per chip: classic ESP32, ESP32-C3 and ESP32-S3 have TWAI0; the ESP32-C6 has
+TWAI0/TWAI1; the ESP32-P4 has TWAI0/TWAI1/TWAI2. The P4+C6 co-simulation and the ESP32-S31
+have no CAN ABI yet (the S31's bases are unverified against its IDF v6.1 headers). All
+mounted controllers are classic CAN: data frames carry 0..=8 bytes. CAN FD frames
+(FDF/BRS, up to 64 bytes) are part of the wire shape below and are refused on a classic
+controller (rc 2); they become injectable when an FD controller (C5/S31) mounts.
+
+C ABI (all `#[no_mangle] extern "C"`, mirroring the 802.15.4 set):
+
+| Export | Meaning |
+| --- | --- |
+| `esp32sim_can_receive(e, ctrl, ptr, len, id, flags)` | Put one frame on controller `ctrl`'s bus (0-based). `ptr`/`len` are the data bytes (ignored for a remote frame; `ptr` may be null only when `len` is 0 or the frame is remote); `id` is the 11-bit standard or 29-bit extended identifier per `flags`. Returns 0 offered and taken; 1 no such controller; 2 bad arguments (null emulator/pointer, `len` over 64, identifier out of range, or an FD frame / over-8-byte frame on a classic controller); 3 offered but the controller did not take it — in reset mode, filtered out by its acceptance filter, or RX FIFO full. |
+| `esp32sim_can_take(e)` | Drain the frames the guest's controllers started sending since the last call (loopback/self-reception frames never appear: they are received by their own controller), oldest first per controller, controllers in order; returns their count. Replaces the previous batch. |
+| `esp32sim_can_ptr(e, index)` | Pointer to a drained frame's data bytes; null for a bad index. Valid until the next `can_take` or emulator deletion. |
+| `esp32sim_can_len(e, index)` | Data length of a drained frame; zero for a bad index. |
+| `esp32sim_can_ctrl(e, index)` | The controller a drained frame was sent on: pump it back with the same `ctrl`. Zero for a bad index (also controller 0 — check the index against the `can_take` count first). |
+| `esp32sim_can_id(e, index)` | The identifier of a drained frame; zero for a bad index. |
+| `esp32sim_can_flags(e, index)` | The `flags` bitmask of a drained frame; zero for a bad index. |
+
+`flags` bitmask (in and out): 1 = extended (29-bit) ID, 2 = remote frame (RTR; `len` is
+the requested length), 4 = CAN FD frame (FDF), 8 = bit-rate switch (BRS). Unknown bits
+are ignored. A frame starts on the bus at the cycle it is injected: the guest's interrupt
+is raised before the call returns, so drain the TX batch and copy the bytes after each run
+slice, before the next take replaces it. Transmission completes instantly in the model
+(the virtual bus always ACKs), so a guest transmitting with nothing connected still
+succeeds — an acknowledgement error can only be synthesised by the host dropping frames.
+
+The worker mirrors the 802.15.4 ops: `{ op: 'can', id, ctrl, canId, flags, data }`
+injects one frame (`ctrl` optional, default 0; `data` an ArrayBuffer/Uint8Array of the
+payload bytes; `flags` optional — the booleans `ext`/`rtr`/`fd`/`brs` may be sent
+instead) and answers `{ canDone: id, ok, rc }` with the ABI's return code; 1 and 2 also
+post the reason as `{ log }`, while 3 is only in the answer (a controller in reset mode
+or a filtered-out frame is normal). Every frame a controller starts sending is posted
+after the run slice that started it as one message
+`{ can: [{ ctrl, id, ext, rtr, fd, brs, len, data }] }` (frame objects carry the
+`flags` bits as booleans; `data` is a plain byte array of length `len`), only when the
+batch is non-empty. To pump two emulators, forward each worker's `can` frames to the
+other worker as `can` ops with `ctrl`/`canId`/`flags` set from the frame object
+(`flags = (ext?1:0)|(rtr?2:0)|(fd?4:0)|(brs?8:0)`); to bridge a real bus, translate the
+same objects to/from SocketCAN in the page or gateway and inject them identically.
+Deterministic hosts may skip the worker and call the ABI directly around
+`esp32sim_run`; `wasm/openhw-probe/twai-two-instance-proof.mjs` pumps two C6s that way
+(OBD-II request/response plus a crafted extended-ID frame). The host-bridge experiment
+(`esp32sim_new_bridge`) does not carry CAN: frames enter only through this ABI.
+
 ## NAT through the page
 
 The other way to give the guest the real network keeps `VirtualNet` and its NAT in the emulator

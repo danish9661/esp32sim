@@ -18,12 +18,14 @@ mod network;
 mod ethernet;
 mod espnow;
 mod radio154;
+mod can;
 mod nat;
 mod ble;
 pub use ble::*;
 pub use espnow::*;
 pub use ethernet::*;
 pub use radio154::*;
+pub use can::*;
 pub use nat::*;
 mod s3;
 #[cfg(target_arch = "wasm32")]
@@ -62,6 +64,9 @@ pub struct Emu {
     /// 802.15.4 PSDUs the C6 guest started sending (with the channel each started on),
     /// last taken by `esp32sim_radio154_take`.
     radio154_out: Vec<(u8, Vec<u8>)>,
+    /// TWAI frames the guest's controllers started sending (with the controller index),
+    /// last taken by `esp32sim_can_take`.
+    can_out: Vec<(u32, esp_periph::CanFrame)>,
     ble_out: String,
     /// H4 packets the guest sent while BLE HCI forwarding was on, last taken by
     /// `esp32sim_ble_hci_take`. Each is kept as a separate index for the ptr/len pair.
@@ -296,7 +301,7 @@ unsafe fn new_impl(board: *const u8, board_len: usize, flash_mb: u32, psram_mb: 
     Box::into_raw(Box::new(Emu {
         m,
         bridge: bridge_state,
-        out: Vec::new(), ethernet_out: Vec::new(), espnow_out: Vec::new(), radio154_out: Vec::new(), ble_out: String::new(), hci_tx: Vec::new(), ble_forward: 0, nat: None, nat_out: Vec::new(), nat_left: Vec::new(), netmon: false,
+        out: Vec::new(), ethernet_out: Vec::new(), espnow_out: Vec::new(), radio154_out: Vec::new(), can_out: Vec::new(), ble_out: String::new(), hci_tx: Vec::new(), ble_forward: 0, nat: None, nat_out: Vec::new(), nat_left: Vec::new(), netmon: false,
         booted: false, rom_loaded: false,
         #[cfg(target_arch = "wasm32")]
         jit: BrowserJit::default(),

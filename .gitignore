@@ -20,6 +20,9 @@ examples/hello_world-c3/managed_components/
 examples/hello_world-c6/build/
 examples/hello_world-c6/sdkconfig*
 examples/hello_world-c6/managed_components/
+examples/twai-loopback/build/
+examples/twai-loopback/sdkconfig*
+examples/twai-loopback/managed_components/
 examples/mosaico-board/build/
 examples/mosaico-board/sdkconfig
 examples/mosaico-board/sdkconfig.old

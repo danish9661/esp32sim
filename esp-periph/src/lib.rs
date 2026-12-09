@@ -38,6 +38,7 @@ pub mod intmtx;
 pub mod clic;
 pub mod sdmmc;
 pub mod usb_otg;
+pub mod twai;
 
 pub use device::{Device, WriteEffect};
 pub use mmio::{DeviceSet, Dispatch, Misc, NO_SOURCE};
@@ -62,6 +63,7 @@ pub use gdma::{read_desc, DmaDesc, Gdma, GdmaInCh, GdmaOutCh, DMA_ADDR_BASE, GDM
 pub use i2s::I2s;
 pub use rmt::{Rmt, RmtTxCh, RMT_MEM_WORDS};
 pub use gpspi::{GpSpi, GpSpiTransfer};
+pub use twai::{CanFrame, Twai};
 pub use rng::Rng;
 
 /// Clocks the shared IP is specified against; the CPU clock differs per chip and is a parameter.

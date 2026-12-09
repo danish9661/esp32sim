@@ -51,6 +51,8 @@ const SRC_UART0: usize = 34;
 const SRC_UART1: usize = 35;
 const SRC_UART2: usize = 36;
 const SRC_RTC_CORE: usize = 46;
+/// DPORT_PRO_CAN_INT_MAP_REG at +0x1b8 (IDF v5.5.4 register/soc/dport_reg.h; ETS_TWAI_INTR_SOURCE 45).
+const SRC_CAN: usize = 45;
 // IDF v5.5.4 interrupts.h:75,79: edge sources 58/62; source 57 is ETS_TIMER2.
 const SRC_TG0_T0_EDGE: usize = 58;
 const SRC_TG1_T0_EDGE: usize = 62;
@@ -830,6 +832,9 @@ pub struct Peripherals {
     pub rmt: ClassicRmt,
     /// PCNT at 0x3FF5_7000, eight units (IDF v5.5.4 soc/esp32/register/soc/reg_base.h DR_REG_PCNT_BASE).
     pub pcnt: esp_periph::Pcnt,
+    /// TWAI at DR_REG_CAN_BASE 0x3FF6_B000 (IDF v5.5.4 soc/esp32/register/soc/reg_base.h:55;
+    /// SOC_TWAI_CONTROLLER_NUM 1, the classic BTR0 fields with the IER brp_div bit).
+    pub twai: esp_periph::Twai,
     /// MCPWM0/1 at 0x3FF5_E000 and 0x3FF6_C000 (reg_base.h DR_REG_PWM0_BASE/PWM1_BASE; soc/mcpwm_reg.h has
     /// the S3's offsets), output signals PWM0_OUT0A_IDX 32 and PWM1_OUT0A_IDX 108 (gpio_sig_map.h), clocked
     /// from PLL_F160M (include/soc/clk_tree_defs.h MCPWM_TIMER_CLK_SRC_DEFAULT) and gated by DPORT
@@ -883,6 +888,7 @@ device_set! { Peripherals; clock: (clock) CPU_HZ, [(ClockDomain::RtcSlow, 1600)]
     0x53 "I2C0" (i2c[0]) => [SRC_I2C0];
     0x56 "RMT" (rmt) => [SRC_RMT];
     0x57 "PCNT" optional (pcnt) => [SRC_PCNT];
+    0x6b "TWAI" (twai) => [SRC_CAN];
     0x5e "MCPWM0" optional (mcpwm[0]) => [SRC_PWM0];
     0x6c "MCPWM1" optional (mcpwm[1]) => [SRC_PWM0 + 1];
     0x59 "LEDC" (ledc) => [SRC_LEDC];
@@ -936,6 +942,7 @@ impl Peripherals {
             ledc: ClassicLedc::new(),
             rmt: ClassicRmt::new(),
             pcnt: esp_periph::Pcnt::new(esp_periph::PcntLayout::Classic),
+            twai: esp_periph::Twai::new(true),
             mcpwm: [esp_periph::Mcpwm::new(32, 9), esp_periph::Mcpwm::new(108, 9)],
             rtc: ClassicRtc::new(),
             efuse: ClassicEfuse::new(mac),
@@ -996,6 +1003,7 @@ impl Peripherals {
             0x5a => "EFUSE",
             0x5f => "TIMG0",
             0x60 => "TIMG1",
+            0x6b => "TWAI",
             0x6e => "UART2",
             _ => "?",
         }
