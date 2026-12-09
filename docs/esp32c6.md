@@ -255,8 +255,19 @@ pending table (`Ieee802154::set_frame_pending` / `set_frame_pending_ext`, empty 
 nothing changes until a host sets an entry — in a guest that table is driver memory, filled
 through `esp_ieee802154_add_pending_addr` / OpenThread's source-match entries). What the
 synthesized fallback does *not* reproduce from a real OpenThread generator: the destination
-addressing, the CSL and link-metric header IEs it generates, and secured ACKs. Received
-header IEs are not echoed either — the generator builds fresh IEs rather than copying the
+addressing and the CSL and link-metric header IEs it generates. Its security is narrower
+than a guest ACK's: for a *secured* version-2 request (level 5, key-id mode 1, nonzero
+key id — `TxFrame::GenerateEnhAck`'s and `enh_ack_set_security_addr_and_key`'s own
+preconditions, IDF 5.5.4) the fallback goes out secured only when `tx_security_en` is
+still programmed at the turnaround with an offset that fits the synthesised frame, and
+is withheld entirely otherwise — IDF's generator-failure path, where nothing is sent and
+the frame is handed up. The frame counter is the one parameter the model cannot read
+(OT's `s_mac_frame_counter` is guest SRAM, incremented by the generator itself): the
+fallback uses the last counter observed on a secured TX/enhanced-ACK fetch plus one
+(0 before any, OT's init value), so a guest-side counter jump the model never sees
+(`otLinkRawSetMacFrameCounter`, a restore) makes the synthesised counter lag the guest's;
+a guest that generates its own ACK — the normal OpenThread case — never reaches the
+fallback. Received header IEs are not echoed either — the generator builds fresh IEs rather than copying the
 request's, a timestamp IE included. The ACK leaves through the same host
 path as a data frame — the round is cut at its first cycle — so a lock-stepped medium sees it
 in time for the sender's ACK wait. The two radio timers count microseconds to their thresholds.

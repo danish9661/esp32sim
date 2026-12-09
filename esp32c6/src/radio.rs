@@ -44,8 +44,11 @@
 //!   the synthesised enhanced ACK (below) goes out instead — a deviation from IDF, where a
 //!   failed or absent generator sends nothing and the received frame is handed up without
 //!   an ACK — so a guest that never generates one keeps the behaviour this model has
-//!   always had. A notify after the ACK has started fetches nothing: exactly one ACK goes
-//!   on the air per received AR frame.
+//!   always had, with one narrowing: for a *secured* version-2 request the fallback goes
+//!   out secured only when the programmed TX security still stands at the turnaround and
+//!   fits the synthesised frame (`synth_secured_ack`), and otherwise sends nothing at
+//!   all, which is exactly IDF's generator-failure path. A notify after the ACK has
+//!   started fetches nothing: exactly one ACK goes on the air per received AR frame.
 //! - **stop** during a frame raises `RX_ABORT` (reason `RX_STOP`); during a TX, `TX_ABORT`
 //!   (reason `TX_STOP`) — abort events fire only for the reasons the driver enabled in
 //!   `RX_ABORT_EVENT_EN` / `TX_ABORT_EVENT_EN` (it enables `TX_ACK_TIMEOUT`, `TX_ACK_COEX_BREAK`
@@ -83,7 +86,12 @@
 //! enhanced ACK and writes `ENHACK_GENERATE_DONE_NOTIFY`, its frame replaces the synthesised
 //! one (above), secured or not; the synthesised ACK is only the fallback, and what it does not reproduce
 //! from a real OpenThread generator is the destination addressing and the CSL/link-metric
-//! header IEs. Received header IEs are not echoed in the synthesised ACK: IDF's generator
+//! header IEs. Its security is the narrow case above: a secured request (level 5, key-id
+//! mode 1, nonzero key id — `GenerateEnhAck`'s and `enh_ack_set_security_addr_and_key`'s
+//! own preconditions) with TX security still programmed for a frame of this shape gets a
+//! secured fallback (counter: last observed secured-TX counter + 1, because OT's
+//! `s_mac_frame_counter` is guest SRAM the model cannot read; see `synth_secured_ack`),
+//! and any other secured request gets no fallback ACK at all. Received header IEs are not echoed in the synthesised ACK: IDF's generator
 //! callback builds fresh IEs rather than copying the request's, timestamp IE included. The timing lines above are the plain ACK's;
 //! an enhanced ACK with header IEs is longer by the termination IE and takes that much
 //! longer on the air — a guest frame by its own length.
@@ -301,6 +309,13 @@ pub struct MacHeader {
     pub version: u8, pub seq: u8,
     pub dst_pan: Option<u16>, pub dst_short: Option<u16>, pub dst_ext: Option<[u8; 8]>,
     pub src_pan: Option<u16>, pub src_short: Option<u16>, pub src_ext: Option<[u8; 8]>,
+    /// Auxiliary security header, when `security_enabled` and it parses: security level
+    /// (aux bits 0-2), key-id mode (bits 3-4) and, for mode 1, the key-id byte after the
+    /// frame counter. `sec_ok` is false when the header does not parse that far (the
+    /// header itself still parsed; only the security fields are absent). The synthesised
+    /// fallback ACK reads these to decide whether a secured ACK is required and buildable
+    /// (see `synth_secured_ack`); nothing else consumes them.
+    pub sec_ok: bool, pub sec_level: u8, pub sec_key_id_mode: u8, pub sec_key_id: u8,
 }
 
 /// Parse the frame control field and the addresses (on-air byte order, least significant
@@ -346,6 +361,7 @@ pub fn parse_header(f: &[u8]) -> Option<MacHeader> {
             }
         }
         if h.src_pan.is_none() { h.src_pan = h.dst_pan; }
+        fill_sec_fields(&mut h, f, i);
         return Some(h);
     }
     if dst_mode != 0 {
@@ -360,7 +376,23 @@ pub fn parse_header(f: &[u8]) -> Option<MacHeader> {
             _ => {}
         }
     }
+    fill_sec_fields(&mut h, f, i);
     Some(h)
+}
+
+/// The auxiliary security header at `at` (just past the addresses), if a secured frame
+/// carries one there: level/key-id mode from the security-control byte and, for key-id
+/// mode 1, the key-id byte after the (possibly suppressed) frame counter.
+fn fill_sec_fields(h: &mut MacHeader, f: &[u8], at: usize) {
+    if !h.security_enabled { return; }
+    let Some(&aux) = f.get(at) else { return };
+    h.sec_level = aux & 0x07;
+    h.sec_key_id_mode = (aux >> 3) & 0x03;
+    h.sec_ok = true;
+    if h.sec_key_id_mode == 1 {
+        let kid_at = at + 1 + if aux & 0x20 != 0 { 0 } else { 4 };
+        match f.get(kid_at) { Some(&kid) => h.sec_key_id = kid, None => h.sec_ok = false }
+    }
 }
 
 /// What the TX security engine needs from a frame: where its payload starts, the
@@ -476,6 +508,25 @@ pub struct Ieee802154 {
     enhack_pending: bool,
     /// `ack_frame` holds the guest's generated frame, not the synthesised ACK
     enhack_guest: bool,
+    /// The frame being acknowledged was a secured version-2 frame, so a synthesised
+    /// fallback ACK must be secured or not sent at all (see `synth_secured_ack`): an
+    /// unsecured fallback would be a frame IDF's generator never builds for such a
+    /// request. Set in `finish_rx`, cleared when the ACK starts, is withheld, or the
+    /// operation is torn down; a guest frame (`enhack_guest`) ignores it entirely.
+    ack_sec_needed: bool,
+    /// That frame's auxiliary security header (`parse_header`'s `sec_*` fields): the
+    /// level/key-id mode/key id a secured fallback ACK would copy, exactly as
+    /// `TxFrame::GenerateEnhAck` copies them from the received frame (OT mac_frame.cpp).
+    ack_sec_ok: bool, ack_sec_level: u8, ack_sec_key_id_mode: u8, ack_sec_key_id: u8,
+    /// Frame counter of the last secured frame this radio fetches for transmission
+    /// (`tx_loaded`/`enhack_loaded`, software-processed or offloaded alike): the only
+    /// counter the model can observe, because OT's `s_mac_frame_counter` is guest SRAM
+    /// (`esp_openthread_radio.c`: incremented in `otPlatRadioTransmit` and in the enh-ack
+    /// generator, set only at OT instance init to 0 and by the guest-side
+    /// `otPlatRadioSetMacFrameCounter` setters the model never sees). A secured
+    /// synthesised ACK takes `last + 1` (0 before any secured TX is observed, the OT
+    /// init value); see `synth_secured_ack` for what an unseen jump does to it.
+    sec_counter_last: Option<u32>,
     // ---- the frame-pending (source-match) table, shadowed in the device
     /// short source addresses with data pending. In a real guest this table is driver
     /// memory, not a hardware register (IDF's `esp_ieee802154_ack.c`, sized by
@@ -528,6 +579,8 @@ impl Ieee802154 {
             ack_wait_seq: 0, ack_timeout: Countdown::default(), ack_rx_count: 0,
             ack_turnaround: Countdown::default(), ack_done: Countdown::default(), ack_frame: Vec::new(), ack_tx_count: 0,
             enhack_request: None, enhack_pending: false, enhack_guest: false,
+            ack_sec_needed: false, ack_sec_ok: false, ack_sec_level: 0, ack_sec_key_id_mode: 0, ack_sec_key_id: 0,
+            sec_counter_last: None,
             pending_short: HashSet::new(), pending_ext: HashSet::new(),
             rx_in_flight: None, rx_sfd: Countdown::default(), rx_done: Countdown::default(), rx_write: None, rx_count: 0, rx_dropped: 0, rx_filtered: 0,
             timer: [RadioTimer::default(); 2],
@@ -628,7 +681,10 @@ impl Ieee802154 {
     /// fresh IEs (OpenThread's CSL and link-metric probing IEs) rather than copying the
     /// request's, timestamp IE included, so there is no content to echo here. This is the
     /// fallback ACK: a guest frame fetched on `ENHACK_GENERATE_DONE_NOTIFY` before the
-    /// turnaround expires replaces it wholesale (`enhack_loaded`).
+    /// turnaround expires replaces it wholesale (`enhack_loaded`); for a secured version-2
+    /// request this plain form is only the placeholder the turnaround transforms or
+    /// withholds (`synth_secured_ack`), because the guest's security programming happens
+    /// in its RX_DONE ISR, after this is built.
     fn ack_for(&self, h: &MacHeader) -> Vec<u8> {
         if h.version == 2 {
             let mut ack = vec![0x02 | ((self.pending_for(h) as u8) << 4), 0x20 | ((h.ie_present as u8) << 1), h.seq];
@@ -760,6 +816,7 @@ impl Ieee802154 {
         if self.state == RadioState::RxAck {
             self.ack_timeout.clear();
             self.enhack_pending = false; self.enhack_guest = false; self.enhack_request = None;
+            self.ack_sec_needed = false;
             self.ack_rx_count += 1;
             self.events |= EVENT_ACK_RX_DONE;
             self.state = RadioState::Idle;
@@ -787,10 +844,16 @@ impl Ieee802154 {
             self.enhack_pending = h.version == 2;
             self.enhack_guest = false;
             self.enhack_request = None;
+            // only a version-2 secured request needs a secured ACK (the version 0/1
+            // hardware ACK is plain whatever the request's security, as on silicon)
+            self.ack_sec_needed = h.version == 2 && h.security_enabled;
+            self.ack_sec_ok = h.sec_ok; self.ack_sec_level = h.sec_level;
+            self.ack_sec_key_id_mode = h.sec_key_id_mode; self.ack_sec_key_id = h.sec_key_id;
             match overshoot { Some(o) => self.ack_turnaround.chain(ns_cycles(ACK_TURNAROUND_NS), o), None => self.ack_turnaround.arm(ns_cycles(ACK_TURNAROUND_NS), false) }
             if self.dbg { eprintln!("[802.15.4] acknowledging seq {} in {} cycles", h.seq, self.ack_turnaround.remaining()); }
         } else {
             self.enhack_pending = false; self.enhack_guest = false; self.enhack_request = None;
+            self.ack_sec_needed = false;
             self.state = RadioState::Idle;
         }
     }
@@ -803,6 +866,67 @@ impl Ieee802154 {
         if c & 1 != 0 { self.ram.write(SECURITY_CTRL, c & !1); }
     }
     fn tx_security_en(&self) -> bool { self.ram.read(SECURITY_CTRL) & 1 != 0 }
+
+    /// Observe a fetched TX frame's frame counter (see `sec_counter_last`): a secured
+    /// frame the engine can parse pins the counter, whether the guest offloaded it
+    /// here or processed it in software (the fetched bytes carry it either way).
+    fn note_sec_counter(&mut self, frame: &[u8]) {
+        if let Ok(info) = parse_tx_security(frame) { self.sec_counter_last = Some(info.counter); }
+    }
+
+    /// The secured form of the synthesised fallback enhanced ACK, decided at the
+    /// turnaround (not at `finish_rx`: a guest generator programs TX security in its
+    /// RX_DONE ISR, inside that window, exactly as OpenThread's does). Returns `None`
+    /// — withhold the ACK, send nothing — unless every parameter a real generator
+    /// needs is observable here:
+    ///
+    /// - the received frame was version 2 and security-enabled (the caller gates on
+    ///   `ack_sec_needed`), and its auxiliary header parsed to level 5 (ENC-MIC-32),
+    ///   key-id mode 1 and a nonzero key id — the three checks
+    ///   `TxFrame::GenerateEnhAck` (level/key-id mode copied from the request,
+    ///   `mac_frame.cpp`) and `enh_ack_set_security_addr_and_key`
+    ///   (`esp_openthread_radio.c`: mode 1 and key id != 0, key selected prev/current/
+    ///   next against the guest's `s_key_id`) make before building anything. A
+    ///   request failing them gets no ACK from IDF either (the generator returns
+    ///   `ESP_FAIL`, `esp_ieee802154_dev.c` stops and hands the frame up);
+    /// - `tx_security_en` is set *now*, so the key/nonce address in `SECURITY_*` are
+    ///   the ones a guest programmed for an ACK and no TX done/abort/stop has cleared
+    ///   them since (`ieee802154_sec_clear`); and the programmed `security_offset`
+    ///   agrees with the frame built here — the same check `apply_tx_security` makes
+    ///   for a guest frame, where a mismatch is a security refusal, not a silent pass;
+    /// - the frame counter: guest SRAM (`s_mac_frame_counter`, `esp_openthread_radio.c`)
+    ///   incremented by the generator itself for this ACK. The model cannot read it;
+    ///   it uses the last counter it observed on a secured TX/enh-ACK fetch + 1 (0
+    ///   before any, OT's init value from `Radio`'s constructor). That is the
+    ///   generator's own next value when every secured frame went through this fetch
+    ///   — the deviating case is a guest-side counter jump the model never sees
+    ///   (`otLinkRawSetMacFrameCounter`, an MLE restore ahead of the last TX): the
+    ///   synthesised counter then lags the guest's. OpenThread's sender accepts a
+    ///   secured ACK whose counter is >= its stored ack counter
+    ///   (`Mac::ProcessEnhAckSecurity`), so a lagging-but-MIC-valid ACK still passes
+    ///   where a replayed one would not; a guest that *does* generate (the normal OT
+    ///   case) never reaches this fallback at all.
+    ///
+    /// The frame built is the plain synth ACK (no destination addressing, the
+    /// pre-existing fallback deviation) with the security bit set, an auxiliary
+    /// header copied from the request (level 5, mode 1, its key id, the counter
+    /// above) and the MIC-32 space the engine fills. `apply_tx_security` encrypts
+    /// it (empty payload: only the tag appears), so the on-air bytes verify under
+    /// the programmed key exactly as a guest ACK's do.
+    fn synth_secured_ack(&mut self) -> Option<Vec<u8>> {
+        if !self.tx_security_en() || self.enhack_guest { return None; }
+        if !self.ack_sec_ok || self.ack_sec_level != 5 || self.ack_sec_key_id_mode != 1 || self.ack_sec_key_id == 0 { return None; }
+        let (pending, ie, seq) = (self.ack_frame.first().copied()? >> 4 & 1, self.ack_frame.get(1).copied()? >> 1 & 1, *self.ack_frame.get(2)?);
+        let counter = self.sec_counter_last.map_or(0, |c| c.wrapping_add(1));
+        let mut frame = vec![0x02 | 0x08 | (pending << 4), 0x20 | (ie << 1), seq, 0x0d];
+        frame.extend_from_slice(&counter.to_le_bytes());
+        frame.push(self.ack_sec_key_id);
+        if ie != 0 { frame.extend_from_slice(&HEADER_TERMINATION_2); }
+        frame.resize(frame.len() + 4, 0);   // MIC-32 space for the engine to fill
+        let on_air = self.apply_tx_security(&frame).ok()?;
+        self.sec_counter_last = Some(counter);
+        Some(on_air)
+    }
 
     /// The frame as the hardware's TX security engine sees it: parse the auxiliary
     /// security header the way `esp_ieee802154_frame.c` (IDF 5.5.4) locates it —
@@ -874,6 +998,7 @@ impl Ieee802154 {
     /// then holds the frame on the air, which is what the bus queues for the host.
     pub fn tx_loaded(&mut self, psdu: Vec<u8>) {
         self.live = true;
+        self.note_sec_counter(&psdu);
         let on_air = match self.apply_tx_security(&psdu) {
             Ok(f) => f,
             Err(reason) => { self.tx_security_refuse(reason); return; }
@@ -904,6 +1029,7 @@ impl Ieee802154 {
         // `ENHACK_SECURITY_ERROR`: the driver clears security, hands the received
         // frame up (already in the RX buffer here) and sends no ACK — notably it
         // does not fall back to a synthesised ACK, so neither does this.
+        self.note_sec_counter(&psdu);
         let on_air = match self.apply_tx_security(&psdu) {
             Ok(f) => f,
             Err(reason) => {
@@ -913,6 +1039,7 @@ impl Ieee802154 {
                 self.rx_abort(RX_ABORT_BY_ENHACK_SECURITY_ERROR);
                 self.ack_turnaround.clear(); self.ack_done.clear();
                 self.enhack_pending = false; self.enhack_guest = false; self.enhack_request = None;
+                self.ack_sec_needed = false;
                 self.ack_frame.clear();
                 self.state = RadioState::Idle;
                 if self.dbg { eprintln!("[802.15.4] enhanced ACK security error {}: no ACK sent", reason); }
@@ -991,6 +1118,7 @@ impl Ieee802154 {
         self.rx_sfd.clear(); self.rx_done.clear(); self.ack_timeout.clear(); self.ack_turnaround.clear(); self.ack_done.clear();
         // a pending guest enhack dies with the operation (STOP, a new TX/RX): no ACK after it
         self.enhack_pending = false; self.enhack_guest = false; self.enhack_request = None;
+        self.ack_sec_needed = false;
     }
     /// `RX_ABORT` with a reason, if the driver enabled that reason (`RX_ABORT_EVENT_EN`, bit reason-1).
     fn rx_abort(&mut self, reason: u32) {
@@ -1131,16 +1259,36 @@ impl Device for Ieee802154 {
             // now; from here a late notify fetches nothing — exactly one ACK per AR frame.
             self.enhack_pending = false;
             self.enhack_request = None;
+            // A synthesised ACK for a secured version-2 request goes out secured or
+            // not at all (`synth_secured_ack`): withholding is IDF's generator-failure
+            // path (STOP, frame handed up, no ACK_TX_DONE), and the enable clears with
+            // the teardown as `stop_tx_ack` clears it. A guest frame is never
+            // re-decided here — it already went through the security engine at its fetch.
+            if self.ack_sec_needed && !self.enhack_guest {
+                self.ack_sec_needed = false;
+                match self.synth_secured_ack() {
+                    Some(frame) => self.ack_frame = frame,
+                    None => {
+                        self.sec_clear();
+                        self.ack_frame.clear();
+                        self.state = RadioState::Idle;
+                        if self.dbg { eprintln!("[802.15.4] secured request, no guest enhack and no programmed TX security for a synthesised ACK: no ACK sent"); }
+                    }
+                }
+            }
+            if self.state != RadioState::TxAck { /* withheld above */ } else {
             self.tx_frame = self.ack_frame.to_vec();
             self.tx_started = true;
             self.ack_tx_count += 1;
             self.ack_done.chain(air_cycles(PHY_OVERHEAD_BYTES + self.ack_frame.len() as u64 + 2), over);
             if self.dbg { eprintln!("[802.15.4] {} ACK seq {} on the air, ACK_TX_DONE in {} cycles", if self.enhack_guest { "guest enhanced" } else { "synthesised" }, self.ack_frame.get(2).copied().unwrap_or_default(), self.ack_done.remaining()); }
+            }
         }
         if self.ack_done.tick(cycles).is_some() && self.state == RadioState::TxAck {
             self.sec_clear();   // `isr_handle_ack_tx_done` (a secured guest enhanced ACK)
             self.events |= EVENT_ACK_TX_DONE;
             self.enhack_guest = false;
+            self.ack_sec_needed = false;
             self.state = RadioState::Idle;
             if self.dbg { eprintln!("[802.15.4] ACK_TX_DONE"); }
         }
