@@ -403,3 +403,77 @@ fn ble_tx_power_c6_virtual() {
         ["txpwr: enh set_scan=P9 rc=0 get_scan=11 get_legacy_scan=11 get_init=11",
          "txpwr: enh set_init=N6 rc=0 get_init=6 get_scan=6"]);
 }
+
+/// The `examples/ble-tx-power-conn` markers on a scripted connect/disconnect/reconnect:
+/// as the real C3 controller answers them in full mode, and identically in every virtual
+/// mode (handle 1, wrong handle 2 refused, a reconnect reading the DEFAULT fallback again).
+fn tx_power_conn_run(bin: &str, rom: &str, chip: &str, ble: &[&str]) {
+    const FW: &str = "web/wasm/fw/public";
+    let (bootloader, ptable, app) = (format!("{FW}/{chip}-ble-tx-power-conn-bootloader.bin"),
+        format!("{FW}/{chip}-ble-tx-power-conn-ptable.bin"), format!("{FW}/{chip}-ble-tx-power-conn.bin"));
+    let script = common::tmp("ble-tx-power-conn-script.txt");
+    std::fs::write(&script, "0.5 ble connect\n2.5 ble disconnect\n3.5 ble connect\n").unwrap();
+    let script = script.to_str().unwrap().to_owned();
+    let mut args = vec!["--rom", rom, "--boot", "rom", "--flash-mb", "4", "--no-dump",
+        "--bootloader", &bootloader, "--ptable", &ptable, "--app", &app];
+    if chip == "s3" { args.extend(["--board", "none", "--console", "uart0"]); }
+    args.extend(ble);
+    args.extend(["--script", &script, "--max-seconds", "6"]);
+    let r = common::run(bin, &args);
+    for line in [
+        "txpwr-conn: pre-connect get_default=11 get_enh_conn1=255 get_legacy_hdl1=255",
+        "txpwr-conn: pre-connect set_enh_conn1=P6 rc=-1 get_enh_conn1=255",
+        "txpwr-conn: pre-connect set_default=N3 rc=0 get_default=7 get_enh_default=7",
+        "txpwr-conn: advertising name=esp32sim-tx service=180f conn_mode=undirected interval_units=160",
+        "txpwr-conn: connect n=1 status=0 handle=1",
+        "txpwr-conn: fresh handle=1 get_enh_conn=7 get_legacy_conn=7 get_default=7",
+        "txpwr-conn: enh set_conn=P6 rc=0 get_enh_conn=10 get_legacy_conn=10",
+        "txpwr-conn: legacy set_conn=P12 rc=0 get_enh_conn=12 get_legacy_conn=12",
+        "txpwr-conn: enh set_wrong_conn=2=P9 rc=-1 get_wrong_conn=255 get_conn=12",
+        "txpwr-conn: enh set_conn_bad_level rc=-1 get_conn=12",
+        "txpwr-conn: legacy set_conn_bad_level rc=-1 get_legacy_conn=12",
+        "txpwr-conn: disconnected handle=1 reason=531",
+        "txpwr-conn: after-disconnect get_enh_conn=255 get_legacy_conn=255 get_default=7",
+        "txpwr-conn: after-disconnect set_enh_conn=P9 rc=-1 get_enh_conn=255",
+        "txpwr-conn: connect n=2 status=0 handle=1",
+    ] {
+        assert!(r.stdout.contains(line), "missing `{line}`:\n{}", r.stdout);
+    }
+    // The reconnect's fresh slot reads the DEFAULT fallback (7), not the P12 the first link set.
+    assert_eq!(r.stdout.matches("txpwr-conn: fresh handle=1 get_enh_conn=7 get_legacy_conn=7 get_default=7").count(), 2, "{}", r.stdout);
+    assert!(!r.stdout.contains("Guru Meditation") && !r.stdout.contains("assert"), "{}", r.stdout);
+    if chip != "s3" {
+        assert!(r.stderr.contains("0 exceptions"), "{}", r.stderr);
+    }
+}
+
+#[test]
+#[ignore = "needs the ESP32-C3 mask ROM ELF fetched by CI"]
+fn ble_tx_power_conn_c3_full() {
+    let rom = common::rom("esp32c3_rev3").to_str().unwrap().to_owned();
+    tx_power_conn_run(env!("CARGO_BIN_EXE_esp32sim-c3"), &rom, "c3", &["--ble", "full", "--ble-observe"]);
+}
+
+#[test]
+#[ignore = "needs the ESP32-C3 mask ROM ELF fetched by CI"]
+fn ble_tx_power_conn_c3_virtual() {
+    let rom = common::rom("esp32c3_rev3").to_str().unwrap().to_owned();
+    tx_power_conn_run(env!("CARGO_BIN_EXE_esp32sim-c3"), &rom, "c3",
+        &["--elf", "web/wasm/fw/public/c3-ble-tx-power-conn.symbols.elf", "--ble"]);
+}
+
+#[test]
+#[ignore = "needs the ESP32-S3 mask ROM ELF fetched by CI"]
+fn ble_tx_power_conn_s3_virtual() {
+    let rom = common::rom("esp32s3_rev0").to_str().unwrap().to_owned();
+    tx_power_conn_run(env!("CARGO_BIN_EXE_esp32sim"), &rom, "s3",
+        &["--elf", "web/wasm/fw/public/s3-ble-tx-power-conn.symbols.elf", "--ble"]);
+}
+
+#[test]
+#[ignore = "needs the ESP32-C6 mask ROM ELF fetched by CI"]
+fn ble_tx_power_conn_c6_virtual() {
+    let rom = common::rom("esp32c6_rev0").to_str().unwrap().to_owned();
+    tx_power_conn_run(env!("CARGO_BIN_EXE_esp32sim-c6"), &rom, "c6",
+        &["--elf", "web/wasm/fw/public/c6-ble-tx-power-conn.elf", "--ble"]);
+}

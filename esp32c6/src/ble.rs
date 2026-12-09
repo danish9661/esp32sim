@@ -461,7 +461,8 @@ pub fn intercept(cpu: &mut Cpu, bus: &mut SocBus) -> bool {
         }
         Hook::PowerGet | Hook::PowerSet | Hook::PowerGetEnhanced | Hook::PowerSetEnhanced => {
             let ready = bus.ble.status != 0;
-            let connected = bus.ble.session.is_connected();
+            let connected = bus.ble.session.conn_handle();
+            bus.ble.tx_power.on_link(connected);
             result = match hook {
                 Hook::PowerGet => bus.ble.tx_power.get_legacy(arg, ready, connected),
                 Hook::PowerSet => bus.ble.tx_power.set_legacy(arg, cpu.x[11], ready, connected),
@@ -818,6 +819,25 @@ mod tests {
         // C6 bt.c maps enhanced INIT onto SCAN
         assert_eq!(call(&mut bus, "esp_ble_tx_power_set_enhanced", [3, 0, 6]), 0);
         assert_eq!(call(&mut bus, "esp_ble_tx_power_get_enhanced", [2, 0, 0]), 6);
+        // CONN slots key on the peer session's live handle (1 while connected):
+        // a set while connected succeeds for handle 1 only, disconnect refuses
+        // reads and sets, and a reconnect reads the DEFAULT fallback (11 here)
+        // instead of the level the previous link set. The closure cannot be
+        // reused across the `bus` borrows below, so these go through `call` again.
+        bus.ble.session.send(&[1, 0x0a, 0x20, 1, 1]);
+        bus.ble.session.command("connect").unwrap();
+        assert_eq!(bus.ble.session.conn_handle(), Some(1));
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get_enhanced", [4, 1, 0]), 11, "unset CONN reads DEFAULT");
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_set_enhanced", [4, 1, 10]), 0);
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get", [1, 0, 0]), 10, "legacy CONN_HDL1");
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_set_enhanced", [4, 2, 11]), u32::MAX, "wrong handle");
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get_enhanced", [4, 2, 0]), 255, "wrong handle get");
+        bus.ble.session.command("disconnect").unwrap();
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get_enhanced", [4, 1, 0]), 255, "disconnected get");
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_set_enhanced", [4, 1, 11]), u32::MAX, "disconnected set");
+        bus.ble.session.send(&[1, 0x0a, 0x20, 1, 1]);
+        bus.ble.session.command("connect").unwrap();
+        assert_eq!(call(&mut bus, "esp_ble_tx_power_get_enhanced", [4, 1, 0]), 11, "reconnect reads DEFAULT again");
         bus.ble.status = 0;
         assert_eq!(call(&mut bus, "esp_ble_tx_power_get", [11, 0, 0]), 255, "before init");
     }
