@@ -368,7 +368,7 @@ mod tests {
                 enc
             };
             let mut attrs: Vec<u8> = Vec::new();
-            let mut add = |attrs: &mut Vec<u8>, ty: u8, v: &[u8]| { attrs.push(ty); attrs.push((v.len() + 2) as u8); attrs.extend_from_slice(v); };
+            let add = |attrs: &mut Vec<u8>, ty: u8, v: &[u8]| { attrs.push(ty); attrs.push((v.len() + 2) as u8); attrs.extend_from_slice(v); };
             add(&mut attrs, 79, &[3, 7, 0, 4]);
             add(&mut attrs, 16, &mppe(&msk[..32]));
             add(&mut attrs, 17, &mppe(&msk[32..]));

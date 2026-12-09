@@ -304,7 +304,7 @@ fn sswu(c: &Curve, u: &[u32]) -> Option<Pt> {
     let x1 = if bn_is_zero(&m) { x1a } else { x1b };
     let gx1 = f_add(c, &f_add(c, &f_mul(c, &f_mul(c, &x1, &x1), &x1), &f_mul(c, &a, &x1)), &c.b);
     let x2 = f_mul(c, &zu2, &x1);
-    let gx2 = f_add(c, &f_add(c, &f_mul(c, &x2, &x2), &x2), &c.b);
+    let gx2 = f_add(c, &f_add(c, &f_mul(c, &f_mul(c, &x2, &x2), &x2), &f_mul(c, &a, &x2)), &c.b);
     let (x, g) = if is_qr(c, &gx1) { (x1, gx1) } else { (x2, gx2) };
     let mut y = f_sqrt(c, &g)?;
     if bn_low_bit(&y) != bn_low_bit(u) { y = f_neg(c, &y); }
@@ -602,6 +602,7 @@ mod tests {
         assert!(pt_mul(&c384, &g384, &c384.order).is_none());
     }
 
+
     #[test]
     fn sqrt_and_legendre() {
         let c = curve(19).unwrap();
@@ -670,6 +671,186 @@ mod tests {
         let sc: [u8; 2] = 1u16.to_le_bytes();
         assert_eq!(cn_confirm(&kck, &sc, &sta_b, &sta_e, &ap_b, &ap_e)[..], hx(sta_confirm_hex)[..]);
         assert_eq!(cn_confirm(&kck, &sc, &ap_b, &ap_e, &sta_b, &sta_e)[..], hx(ap_confirm_hex)[..]);
+    }
+
+    // ---- VirtualAp integration: a fake supplicant drives the whole exchange ----
+
+    fn sta_frame(fc: u16, payload: &[u8], bssid: [u8; 6], sta: [u8; 6]) -> Vec<u8> {
+        let mut frame = vec![0; 24];
+        frame[..2].copy_from_slice(&fc.to_le_bytes());
+        frame[4..10].copy_from_slice(&bssid);
+        frame[10..16].copy_from_slice(&sta);
+        frame[16..22].copy_from_slice(&bssid);
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    /// Drive a VirtualAp (WPA3 mode) through SAE + association + the 4-way handshake as a
+    /// supplicant holding `password` does. `h2e` selects the commit status/derivation.
+    fn virtual_ap_sae(h2e: bool, sta_password: &str) -> (crate::wifi::VirtualAp, [u8; 32]) {
+        use crate::wifi::{ApConfig, ApSecurity, VirtualAp};
+        let bssid = [2, 0x53, 0x49, 0x4d, 0, 1];
+        let sta = [2, 0x53, 0x54, 0x41, 0, 1];
+        let mode = if h2e { "wpa3-psk" } else { "wpa3-psk" };
+        let cfg = ApConfig::parse(&format!("ssid=esp32sim,psk=esp32sim-pass,mode={mode}")).unwrap();
+        assert_eq!(cfg.security, ApSecurity::Wpa3Psk);
+        let mut ap = VirtualAp::new(cfg, false);
+        let c = curve(19).unwrap();
+        let pwe = if h2e {
+            let pt = derive_pt(&c, b"esp32sim", sta_password.as_bytes(), None).unwrap();
+            pwe_from_pt(&c, &pt, &sta, &bssid).unwrap()
+        } else {
+            derive_pwe_hunting_pecking(&c, &sta, &bssid, sta_password.as_bytes()).unwrap()
+        };
+        let rand = bn_from_be(&hx("5555555555555555555555555555555555555555555555555555555555555555"));
+        let mask = bn_from_be(&hx("6666666666666666666666666666666666666666666666666666666666666666"));
+        let (sta_scalar, sta_elem) = derive_commit(&c, &pwe, &rand, &mask).unwrap();
+        let sta_scalar_b = bn_to_be(&sta_scalar, 32);
+        let sta_elem_b = pt_bytes(&c, &sta_elem);
+        // commit: auth alg 3, transaction 1, status 126 (H2E) or 0 (hunting-and-pecking)
+        let mut commit = 19u16.to_le_bytes().to_vec();
+        commit.extend_from_slice(&sta_scalar_b);
+        commit.extend_from_slice(&sta_elem_b);
+        let mut auth = 3u16.to_le_bytes().to_vec();
+        auth.extend_from_slice(&1u16.to_le_bytes());
+        auth.extend_from_slice(&(if h2e { STATUS_SAE_H2E } else { 0 }).to_le_bytes());
+        auth.extend_from_slice(&commit);
+        ap.on_station_tx(&sta_frame(11 << 4, &auth, bssid, sta), 0);
+        let reply = ap.queue.pop().expect("commit reply").frame;
+        assert_eq!(u16::from_le_bytes([reply[24], reply[25]]), 3, "SAE alg");
+        assert_eq!(u16::from_le_bytes([reply[26], reply[27]]), 1, "commit transaction");
+        assert_eq!(u16::from_le_bytes([reply[28], reply[29]]), if h2e { STATUS_SAE_H2E } else { 0 }, "reply status");
+        let ap_body = &reply[30..];
+        assert_eq!(ap_body.len(), 2 + 32 + 64);
+        let ap_scalar = bn_from_be(&ap_body[2..34]);
+        let ap_elem = pt_from_bytes(&c, &ap_body[34..98]).unwrap();
+        // station keys + confirm (transaction 2)
+        let k = bn_to_be(&derive_k(&c, &pwe, &rand, &ap_scalar, &ap_elem).unwrap(), 32);
+        let (kck, pmk, _pmkid) = derive_keys_ordered(&c, &k, &ap_scalar, &sta_scalar, None);
+        let sc: [u8; 2] = 1u16.to_le_bytes();
+        let mut confirm = sc.to_vec();
+        confirm.extend_from_slice(&cn_confirm(&kck, &sc, &sta_scalar_b, &sta_elem_b, &ap_body[2..34], &ap_body[34..98]));
+        let mut auth2 = 3u16.to_le_bytes().to_vec();
+        auth2.extend_from_slice(&2u16.to_le_bytes());
+        auth2.extend_from_slice(&0u16.to_le_bytes());
+        auth2.extend_from_slice(&confirm);
+        ap.on_station_tx(&sta_frame(11 << 4, &auth2, bssid, sta), 10_000);
+        let reply = ap.queue.pop().expect("confirm reply").frame;
+        assert_eq!(u16::from_le_bytes([reply[26], reply[27]]), 2, "confirm transaction");
+        assert_eq!(u16::from_le_bytes([reply[28], reply[29]]), 0, "confirm status");
+        let ap_confirm = &reply[30..];
+        assert_eq!(ap_confirm.len(), 34);
+        let verifier = cn_confirm(&kck, &ap_confirm[..2].try_into().unwrap(), &ap_body[2..34], &ap_body[34..98], &sta_scalar_b, &sta_elem_b);
+        assert_eq!(verifier[..], ap_confirm[2..34], "AP confirm verifies under the station KCK");
+        assert_eq!(ap.sae.pmk(), Some(pmk), "both sides derived the same PMK");
+        // association with an SAE RSN element (AKM 8)
+        let mut assoc = vec![0x21, 0x04, 10, 0, 0, b"esp32sim".len() as u8];
+        assoc[5] = 8;
+        assoc.extend_from_slice(b"esp32sim");
+        assoc.extend_from_slice(&[48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 8, 0xc0, 0, 0, 0, 0, 0, 0x0f, 0xac, 6, 0, 0]);
+        // fix the RSN length byte to the real element size
+        assoc[14] = 26;
+        ap.on_station_tx(&sta_frame(0, &assoc, bssid, sta), 20_000);
+        assert_eq!(ap.state, crate::wifi::StaState::Associated);
+        let m1 = ap.queue.iter().find(|a| a.frame.len() > 40 && a.frame[30..32] == [0x88, 0x8e]).expect("message 1").frame.clone();
+        let m1_body = &m1[32..];
+        let key_info = u16::from_be_bytes([m1_body[5], m1_body[6]]);
+        assert_eq!(key_info & 7, 0, "SAE descriptor version 0 (AKM-defined), got {key_info:#x}");
+        let mut anonce = [0u8; 32];
+        anonce.copy_from_slice(&m1_body[17..49]);
+        // message 2: PTK by SHA-256 PRF, MIC by AES-CMAC
+        let snonce = [0x5au8; 32];
+        let ptk = crate::wifi::pairwise_keys_sha256(&pmk, bssid, sta, anonce, snonce);
+        let mut m2 = vec![0u8; 99];
+        m2[0] = 2; m2[1] = 3;
+        m2[2..4].copy_from_slice(&(95u16 + 26).to_be_bytes());
+        m2[4] = 2;
+        // the AP's RSN element as sent in message 3 must be parseable; message 2 carries the sta RSN + nonce
+        m2[5..7].copy_from_slice(&0x0108u16.to_be_bytes());
+        m2[9..17].copy_from_slice(&m1_body[9..17]);
+        m2[17..49].copy_from_slice(&snonce);
+        m2[97..99].copy_from_slice(&26u16.to_be_bytes());
+        m2.extend_from_slice(&assoc[14..14 + 26]);
+        let mut key = [0u8; 16];
+        key.copy_from_slice(&ptk[..16]);
+        let mic = esp_periph::crypto::aes_cmac(&key, &m2);
+        m2[81..97].copy_from_slice(&mic);
+        let mut payload = vec![0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e];
+        payload.extend_from_slice(&m2);
+        ap.queue.clear();
+        ap.on_station_tx(&sta_frame(0x0108, &payload, bssid, sta), 30_000);
+        let m3 = ap.queue.iter().find(|a| a.frame.len() > 40 && a.frame[30..32] == [0x88, 0x8e]).expect("message 3").frame.clone();
+        let m3_body = &m3[32..];
+        let ki3 = u16::from_be_bytes([m3_body[5], m3_body[6]]);
+        assert_eq!(ki3 & 7, 0, "message 3 descriptor version 0, got {ki3:#x}");
+        let mut probe = m3_body.to_vec();
+        let mic_recv: [u8; 16] = probe[81..97].try_into().unwrap();
+        probe[81..97].fill(0);
+        assert_eq!(esp_periph::crypto::aes_cmac(&key, &probe), mic_recv, "message 3 MIC verifies");
+        assert_eq!(ap.wpa.state, crate::wifi::WpaState::AwaitingMessage4);
+        // message 4: secure + MIC bits set
+        let mut m4 = vec![0u8; 99];
+        m4[0] = 2; m4[1] = 3;
+        m4[2..4].copy_from_slice(&95u16.to_be_bytes());
+        m4[4] = 2;
+        m4[5..7].copy_from_slice(&0x0308u16.to_be_bytes());
+        m4[9..17].copy_from_slice(&m3_body[9..17]);
+        let mic4 = esp_periph::crypto::aes_cmac(&key, &m4);
+        m4[81..97].copy_from_slice(&mic4);
+        let mut payload = vec![0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e];
+        payload.extend_from_slice(&m4);
+        ap.on_station_tx(&sta_frame(0x0108, &payload, bssid, sta), 40_000);
+        assert_eq!(ap.wpa.state, crate::wifi::WpaState::Installed, "keys installed after message 4");
+        (ap, pmk)
+    }
+
+    #[test]
+    fn virtual_ap_sae_h2e_and_hunting_and_pecking_end_to_end() {
+        let (_ap, pmk) = virtual_ap_sae(true, "esp32sim-pass");
+        assert_ne!(pmk, [0; 32]);
+        let (_ap2, pmk_hp) = virtual_ap_sae(false, "esp32sim-pass");
+        assert_ne!(pmk_hp, pmk, "H2E and hunting-and-pecking derive different PMKs for the same password");
+    }
+
+    #[test]
+    fn virtual_ap_sae_wrong_password_never_accepts() {
+        use crate::wifi::ApConfig;
+        // the supplicant derives its keys from the wrong password: its confirm must fail
+        let bssid = [2, 0x53, 0x49, 0x4d, 0, 1];
+        let sta = [2, 0x53, 0x54, 0x41, 0, 1];
+        let cfg = ApConfig::parse("ssid=esp32sim,psk=esp32sim-pass,mode=wpa3-psk").unwrap();
+        let mut ap = crate::wifi::VirtualAp::new(cfg, false);
+        let c = curve(19).unwrap();
+        let pt = derive_pt(&c, b"esp32sim", b"wrong-password", None).unwrap();
+        let pwe = pwe_from_pt(&c, &pt, &sta, &bssid).unwrap();
+        let rand = bn_from_be(&hx("5555555555555555555555555555555555555555555555555555555555555555"));
+        let mask = bn_from_be(&hx("6666666666666666666666666666666666666666666666666666666666666666"));
+        let (s_scalar, s_elem) = derive_commit(&c, &pwe, &rand, &mask).unwrap();
+        let mut commit = 19u16.to_le_bytes().to_vec();
+        commit.extend_from_slice(&bn_to_be(&s_scalar, 32));
+        commit.extend_from_slice(&pt_bytes(&c, &s_elem));
+        let mut auth = 3u16.to_le_bytes().to_vec();
+        auth.extend_from_slice(&1u16.to_le_bytes());
+        auth.extend_from_slice(&126u16.to_le_bytes());
+        auth.extend_from_slice(&commit);
+        ap.on_station_tx(&sta_frame(11 << 4, &auth, bssid, sta), 0);
+        let reply = ap.queue.pop().unwrap().frame;
+        let ap_body = reply[30..].to_vec();
+        let ap_scalar = bn_from_be(&ap_body[2..34]);
+        let ap_elem = pt_from_bytes(&c, &ap_body[34..98]).unwrap();
+        let k = bn_to_be(&derive_k(&c, &pwe, &rand, &ap_scalar, &ap_elem).unwrap(), 32);
+        let (kck, _pmk, _) = derive_keys_ordered(&c, &k, &ap_scalar, &s_scalar, None);
+        let sc: [u8; 2] = 1u16.to_le_bytes();
+        let mut confirm = sc.to_vec();
+        confirm.extend_from_slice(&cn_confirm(&kck, &sc, &bn_to_be(&s_scalar, 32), &pt_bytes(&c, &s_elem), &ap_body[2..34], &ap_body[34..98]));
+        let mut auth2 = 3u16.to_le_bytes().to_vec();
+        auth2.extend_from_slice(&2u16.to_le_bytes());
+        auth2.extend_from_slice(&0u16.to_le_bytes());
+        auth2.extend_from_slice(&confirm);
+        ap.on_station_tx(&sta_frame(11 << 4, &auth2, bssid, sta), 10_000);
+        let reply = ap.queue.pop().unwrap().frame;
+        assert_eq!(u16::from_le_bytes([reply[28], reply[29]]), STATUS_CHALLENGE_FAIL, "wrong-password confirm refused");
+        assert!(ap.sae.pmk().is_none());
     }
 
     #[test]
