@@ -306,6 +306,65 @@ batch remains readable until the next `ethernet_take` or emulator deletion.
 The [Arduino relay check](evidence/ethernet-c3-2026-10-02/relay.mjs) shows the ABI
 with a host DHCP responder.
 
+## IPv6 over Wi-Fi
+
+IPv6 (EtherType `0x86DD`) follows the same two modes as IPv4, and the two never
+answer the same frame: relay mode belongs to the host gateway, the built-in
+network answers its own when the relay is off. Whichever mode is on, a guest
+can be given an IPv6 address, and that address comes from Router
+Advertisement + SLAAC with the prefix `fd00::/64` — no DHCPv6 anywhere (both
+the gateway and the built-in network send RAs with the M and O flags clear, so
+SLAAC plus IPv4 DHCP carry the guest's configuration).
+
+**Host Ethernet relay (gateway-owned).** With `esp32sim_ethernet_relay(e, 1)`
+on, `0x86DD` frames pass through untouched in both directions, under exactly
+the [relay contract above](#host-ethernet-relay): Ethernet without FCS,
+14–1518 bytes, at most 64 queued each way, drained and copied per run slice.
+The emulator mangles nothing — no address rewriting, no checksum touching —
+so the gateway is the IPv6 router and must answer Router Solicitations,
+Neighbor Solicitations and echo itself, and own any egress (NAT64/DNS64 and
+the rest live there, not in the emulator). For ESP32 guests the unified
+gateway serves its ESP32 realm: gateway MAC `5a:94:ef:e4:0c:dd`, link-local
+`fe80::5894:efff:fee4:cdd`, ULA `fd00::1`, prefix `fd00::/64`, **unicast**
+RAs in reply to a solicitation (multicast RAs never surface past the ESP32
+driver/LWIP multicast filter), finite lifetimes (valid 86400 s, preferred
+14400 s, router lifetime 1800 s), MTU 1500, plus an echo service and a UDP
+echo service on port 5683 at its addresses. Its Pico realm (`fe80::1`,
+`fd00:4::1`, `fd00:4::/64` with RDNSS, NAT64 `64:ff9b::/96`) is a separate
+service on the same wire for other guests; the emulator does not join the
+two up or translate between them. The same pass-through carries `0x86DD`
+for a guest's own access point over the virtual station below: in relay
+mode the page/gateway stack is the IPv6 client (it solicits as the station's
+MAC), exactly as it is the DHCP client, and the station gives up its own
+IPv6 state when the relay switches on.
+
+**Built-in network (engine-answered).** With the relay off, `VirtualNet`
+behind the virtual access point answers on the local link only: a Router
+Solicitation gets a unicast Router Advertisement from the gateway link-local
+formed from its MAC (`02:53:49:4d:00:02` → `fe80::53:49ff:fe4d:2`) carrying
+`fd00::/64` (L+A, valid 86400 s, preferred 14400 s), router lifetime 1800 s
+and MTU 1500 — the gateway ESP32 realm's values, with this network's own MAC
+— or a multicast advertisement to `ff02::1` when the solicitation came from
+`::`. (No periodic advertisements are sent: a guest that never solicits is
+never sent one, so existing IPv4 runs are byte-identical.) Neighbor
+Solicitations for the gateway's link-local or `fd00::1` get a Neighbor
+Advertisement; ICMPv6 echo to either address is answered; UDP to port 5683
+on either is echoed with its ports swapped, as the gateway's service does;
+a TCP SYN gets an immediate RST|ACK. AAAA queries over IPv4 DNS are still
+answered empty, as before, and there is no IPv6 egress: the NAT transport
+is IPv4 sockets only, so off-link IPv6 (NAT64 destinations included) is
+refused or ignored rather than relayed — use relay mode for egress. The
+virtual station, when it is the host on the guest's own access point (no
+relay), takes the client half: an RA with an autonomous `/64` configures
+its SLAAC address, and it answers Neighbor Solicitations and echo for its
+link-local and SLAAC addresses. It sends no solicitation of its own (an
+lwIP SoftAP advertises nothing to answer it).
+
+Limits, both modes: no extension headers are walked (a packet whose
+next-header is not ICMPv6, UDP or TCP is ignored), no DHCPv6 server or
+client exists, and the built-in network's answers cover its own addresses
+only — traffic for other link addresses is dropped, not bridged.
+
 ## Reaching the firmware's own access point
 
 A firmware that is itself the access point (SoftAP captive portal, provisioning) has no station

@@ -176,6 +176,51 @@ fn relay_bounds_mode_changes_and_reset() {
     }
 }
 
+fn ipv6_eth(dst: &[u8; 6], src: &[u8; 6], sip: &[u8; 16], dip: &[u8; 16], hop: u8, body: &[u8]) -> Vec<u8> {
+    let mut e = vec![0u8; 54 + body.len()];
+    e[..6].copy_from_slice(dst);
+    e[6..12].copy_from_slice(src);
+    e[12..14].copy_from_slice(&0x86ddu16.to_be_bytes());
+    e[14] = 0x60;
+    e[18..20].copy_from_slice(&(body.len() as u16).to_be_bytes());
+    e[20] = 58; e[21] = hop;
+    e[22..38].copy_from_slice(sip);
+    e[38..54].copy_from_slice(dip);
+    e[54..].copy_from_slice(body);
+    e
+}
+
+#[test]
+fn ipv6_frames_pass_the_relay_unmangled() {
+    let sta_ll: [u8; 16] = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xfe, 0, 0, 3];
+    let gw_ll: [u8; 16] = [0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x53, 0x49, 0xff, 0xfe, 0x4d, 0, 2];
+    let gw_mac = [2, 0x53, 0x49, 0x4d, 0, 2];
+    let all_nodes: [u8; 16] = [0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    let rs = ipv6_eth(&[0x33, 0x33, 0, 0, 0, 1], &STA, &sta_ll, &all_nodes, 255, &[133, 0, 0, 0, 0, 0, 0, 0]);
+    let mut ra_body = vec![0u8; 64];
+    ra_body[0] = 134; ra_body[4] = 64;
+    let ra = ipv6_eth(&STA, &gw_mac, &gw_ll, &sta_ll, 255, &ra_body);
+    for (mut bus, ram, mac, cycles, c6) in buses() {
+        bus.set_ethernet_relay(true).unwrap();
+        transmit(&mut *bus, ram, mac, c6, &rs);
+        bus.tick(cycles);
+        assert_eq!(bus.take_ethernet_frames(), vec![rs.clone()], "0x86DD leaves byte-identical for the gateway");
+        arm_rx(&mut *bus, ram, mac, c6);
+        bus.tick(cycles);
+        assert_eq!(bus.read32(ram + 0x1000).unwrap() >> 30, 2, "the built-in network must not answer IPv6 in relay mode");
+        bus.receive_ethernet_frame(&ra).unwrap();
+        bus.tick(cycles);
+        bus.flush_ticks();
+        assert_eq!(received(&mut *bus, ram, c6), ra, "and the gateway's RA reaches the guest byte-identical");
+        // EtherType 0x86DD takes the same 14..=1518 bounds as every other frame
+        let mut big = ra.clone();
+        big.resize(1518, 0);
+        bus.receive_ethernet_frame(&big).unwrap();
+        big.resize(1519, 0);
+        assert!(bus.receive_ethernet_frame(&big).is_err());
+    }
+}
+
 #[test]
 fn relay_rx_backpressure_keeps_frames_until_the_next_tick() {
     let reply = VirtualNet::new(false).handle(&discover(), 1000).remove(0);

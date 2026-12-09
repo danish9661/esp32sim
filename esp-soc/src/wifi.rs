@@ -1143,7 +1143,8 @@ impl StationLink {
         // Beside access points (AP+STA) the access points' network can have a NAT of its own too:
         // the virtual station's line says whose it is.
         if let Some(t) = &self.sta_nat { lines.push(nat_line(if self.aps.is_empty() { "nat" } else { "nat (wifi-sta)" }, t)); }
-        if let Some(n) = &self.net { lines.push(format!("[emu] net: {} DHCP leases, {} ARP replies, {} DNS answers, {} NTP answers, {} TCP refused, {} pings, {} frames ignored", n.dhcp_acks, n.arp_replies, n.dns_answers, n.ntp_answers, n.tcp_rejects, n.pings, n.unhandled));
+        if let Some(n) = &self.net { lines.push(format!("[emu] net: {} DHCP leases, {} ARP replies, {} DNS answers, {} NTP answers, {} TCP refused, {} pings, {} frames ignored{}", n.dhcp_acks, n.arp_replies, n.dns_answers, n.ntp_answers, n.tcp_rejects, n.pings, n.unhandled,
+            if n.ra_answers + n.na_answers + n.pings6 + n.udp6_echoes > 0 { format!(", {} IPv6 router advertisements, {} neighbor advertisements, {} IPv6 pings, {} IPv6 UDP echoes", n.ra_answers, n.na_answers, n.pings6, n.udp6_echoes) } else { String::new() }));
             if let Some(t) = &n.nat { lines.push(nat_line("nat", t)); } }
         lines.join("\n")
     }

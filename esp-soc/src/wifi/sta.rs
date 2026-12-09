@@ -10,6 +10,7 @@
 //! leaves it after decrypting in place (protected bit, 8-byte CCMP header, 8 bytes of MIC space).
 
 use super::{AirFrame, parse_bssid};
+use crate::net::packet::{ipv6_checksum, ipv6_packet, ipv6_str, link_local, solicited_node};
 use esp_periph::crypto;
 
 /// How long a join step (authentication, association, the handshake) may wait for the access
@@ -97,6 +98,11 @@ pub struct VirtualSta {
     /// the DHCP server's MAC, from its ACK: a renewal goes to it unicast
     server_mac: [u8; 6],
     pub lease: Option<[u8; 4]>,
+    /// the station's link-local IPv6 address, from its MAC (RFC 4291 §2.5.1), and the SLAAC address
+    /// a Router Advertisement from the guest's access point configured, if one came; in relay mode
+    /// the gateway is the IPv6 client instead and neither is used (`set_host`)
+    pub ip6_ll: [u8; 16],
+    pub ip6: Option<[u8; 16]>,
     /// when the first REQUEST of the current exchange went out; the ACK's times count from it
     request_us: Option<u64>,
     /// when the lease reaches T1 (renew with the server), T2 (rebind with any) and its end, from
@@ -146,9 +152,10 @@ impl VirtualSta {
         let mut snonce = [0u8; 32];
         for (i, b) in snonce.iter_mut().enumerate() { *b = seed[i % 20] ^ (i as u8) ^ 0xa5; }
         let xid = u32::from_be_bytes([seed[0], seed[1], seed[2], seed[3]]);
+        let ip6_ll = link_local(&cfg.mac);
         VirtualSta { cfg, log, state: StaLink::Listening, host: true, bssid: [0; 6], channel: 1, seq: 0, queue: Vec::new(), pmk,
                      snonce, anonce: [0; 32], ptk: Vec::new(), keys: false, pn: 0, deadline_us: None, rejoin_after_us: 0,
-                     dhcp: Dhcp::Idle, xid, offered: [0; 4], server: [0; 4], server_mac: [0; 6], lease: None, request_us: None, t1_us: u64::MAX,
+                     dhcp: Dhcp::Idle, xid, offered: [0; 4], server: [0; 4], server_mac: [0; 6], lease: None, ip6_ll, ip6: None, request_us: None, t1_us: u64::MAX,
                      t2_us: u64::MAX, lease_end_us: u64::MAX, last_tx_us: 0, keepalive_us: KEEPALIVE_US, protected_keepalive: false,
                      keepalives: 0, renewals: 0, stats: (0, 0, 0), air_dropped: 0, attempts: 0,
                      problem: None, last_beacon_us: 0, last_tsf: 0, sent: Vec::new(), rsn: Vec::new(), refusals: (0, 0), group_tkip: false }
@@ -184,7 +191,7 @@ impl VirtualSta {
     pub fn set_host(&mut self, host: bool) {
         if self.host && !host {
             if self.state == StaLink::Joined { self.deadline_us = None; }                       // only DHCP's while joined
-            (self.dhcp, self.lease) = (Dhcp::Idle, None);
+            (self.dhcp, self.lease, self.ip6) = (Dhcp::Idle, None, None);
             (self.t1_us, self.t2_us, self.lease_end_us) = (u64::MAX, u64::MAX, u64::MAX);
         }
         self.host = host;
@@ -194,7 +201,7 @@ impl VirtualSta {
         self.note(why);
         self.problem = Some(why.to_string());
         self.state = StaLink::Listening;
-        (self.keys, self.ptk, self.deadline_us, self.dhcp, self.lease) = (false, Vec::new(), None, Dhcp::Idle, None);
+        (self.keys, self.ptk, self.deadline_us, self.dhcp, self.lease, self.ip6) = (false, Vec::new(), None, Dhcp::Idle, None, None);
         (self.t1_us, self.t2_us, self.lease_end_us) = (u64::MAX, u64::MAX, u64::MAX);
         self.rejoin_after_us = now_us + RETRY_US;
         self.queue.clear();
@@ -520,10 +527,11 @@ impl VirtualSta {
     /// The station's own host: DHCP and ARP, for an Ethernet frame the access point sent it.
     pub fn host_rx(&mut self, eth: &[u8], now_us: u64) {
         if eth.len() < 14 { return; }
-        let payload = &eth[14..];
+        let (payload, src_mac) = (&eth[14..], [eth[6], eth[7], eth[8], eth[9], eth[10], eth[11]]);
         match u16::from_be_bytes([eth[12], eth[13]]) {
             0x0806 => self.arp(payload, now_us),
-            0x0800 => self.dhcp_rx(payload, [eth[6], eth[7], eth[8], eth[9], eth[10], eth[11]], now_us),
+            0x0800 => self.dhcp_rx(payload, src_mac, now_us),
+            0x86dd => self.ipv6(payload, src_mac, now_us),
             _ => {}
         }
     }
@@ -535,6 +543,67 @@ impl VirtualSta {
         r.extend_from_slice(&self.cfg.mac); r.extend_from_slice(&ip); r.extend_from_slice(&p[8..18]);
         let mut dst = [0u8; 6]; dst.copy_from_slice(&p[8..14]);
         self.send_data(now_us + 200, dst, 0x0806, &r);
+    }
+
+    /// IPv6 as the guest's access point's host, the IPv6 half of what `arp` and the DHCP exchange
+    /// do for IPv4 — and only that half: a Router Advertisement with an autonomous prefix
+    /// configures a SLAAC address (no DAD), a Neighbor Solicitation for one of the station's own
+    /// addresses gets a Neighbor Advertisement, and an echo request to one gets its reply. The
+    /// station sends no Router Solicitation of its own: the guest's access point is an lwIP
+    /// SoftAP, which advertises nothing, so soliciting would only add frames its runs must carry
+    /// for no address; in relay mode the gateway's stack solicits as this station's MAC instead
+    /// (`host` off, this never runs, exactly as with DHCP). Anything but ICMPv6 — UDP and TCP
+    /// included — is left to the gateway or the guest: the station's host side carries no flows.
+    fn ipv6(&mut self, p: &[u8], src_mac: [u8; 6], now_us: u64) {
+        if p.len() < 40 || p[0] >> 4 != 6 || p[6] != 58 { return; }
+        let total = 40 + u16::from_be_bytes([p[4], p[5]]) as usize;
+        if total > p.len() || total < 48 { return; }
+        let (sip, dip): ([u8; 16], [u8; 16]) = (p[8..24].try_into().unwrap(), p[24..40].try_into().unwrap());
+        let body = &p[40..total];
+        match body[0] {
+            134 if sip[0] == 0xfe && sip[1] & 0xc0 == 0x80 => self.ra(body),
+            135 if body.len() >= 24 => {
+                let target: [u8; 16] = body[8..24].try_into().unwrap();
+                if target != self.ip6_ll && Some(target) != self.ip6 { return; }
+                let (dst_mac, dst_ip) = if sip == [0; 16] { let (ip, mac) = solicited_node(&target); (mac, ip) } else { (src_mac, sip) };
+                let mut m = vec![0u8; 32];
+                m[0] = 136; m[4] = 0x60;
+                m[8..24].copy_from_slice(&target);
+                m[24] = 2; m[25] = 1; m[26..32].copy_from_slice(&self.cfg.mac);
+                let c = ipv6_checksum(&target, &dst_ip, 58, &m).to_be_bytes(); m[2] = c[0]; m[3] = c[1];
+                self.send_data(now_us + 200, dst_mac, 0x86dd, &ipv6_packet(58, 255, &target, &dst_ip, &m));
+            }
+            128 if dip == self.ip6_ll || Some(dip) == self.ip6 => {
+                let mut icmp = body.to_vec(); icmp[0] = 129; icmp[1] = 0; icmp[2] = 0; icmp[3] = 0;
+                let c = ipv6_checksum(&dip, &sip, 58, &icmp).to_be_bytes(); icmp[2] = c[0]; icmp[3] = c[1];
+                self.send_data(now_us + 200, src_mac, 0x86dd, &ipv6_packet(58, 255, &dip, &sip, &icmp));
+            }
+            _ => {}
+        }
+    }
+
+    /// A Router Advertisement's SLAAC prefix (type 3, RFC 4862 §5.5.3): a /64 with the autonomous
+    /// flag and a nonzero preferred lifetime configures the station's address under it in the
+    /// token its MAC forms; a zero preferred lifetime (or a prefix that stops being autonomous)
+    /// takes that address down again.
+    fn ra(&mut self, body: &[u8]) {
+        let mut i = 16;
+        while i + 2 <= body.len() {
+            let (kind, words) = (body[i], body[i + 1] as usize);
+            if words == 0 { break; }
+            let opt = &body[i..(i + 8 * words).min(body.len())];
+            if kind == 3 && words == 4 && opt.len() >= 32 && opt[2] == 64 {
+                let preferred = u32::from_be_bytes(opt[8..12].try_into().unwrap());
+                let mut addr = [0u8; 16];
+                addr[..8].copy_from_slice(&opt[16..24]);
+                addr[8..].copy_from_slice(&self.ip6_ll[8..]);
+                if opt[3] & 0x40 != 0 && preferred > 0 {
+                    self.ip6 = Some(addr);
+                    self.note(&format!("IPv6 {} from Router Advertisement", ipv6_str(&addr)));
+                } else if self.ip6 == Some(addr) { self.ip6 = None; }
+            }
+            i += 8 * words;
+        }
     }
 
     /// The DHCP message of the current state: DISCOVER, REQUEST for the offer (options 50 and 54),
@@ -670,6 +739,7 @@ impl VirtualSta {
         if self.keepalives > 0 { more += &format!(", {} keep-alives", self.keepalives); }
         if self.renewals > 0 { more += &format!(", {} lease renewals", self.renewals); }
         if self.air_dropped > 0 { more += &format!(", {} data frames dropped: air queue full", self.air_dropped); }
+        if let Some(ip6) = self.ip6 { more += &format!(", IPv6 {}", ipv6_str(&ip6)); }
         format!("[emu] wifi-sta: '{}' {:?}, {} joins in {} attempts, lease {}, {} frames to the access point, {} data frames from it{more}{problem}",
             self.cfg.ssid, self.state, self.stats.0, self.attempts, self.lease.map_or("none".into(), dotted), self.stats.1, self.stats.2)
     }
