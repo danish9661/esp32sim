@@ -1,4 +1,15 @@
 //! A packet-level BLE controller and one virtual peer, independent of the guest CPU.
+//!
+//! Single-link model: the controller and the peer each hold at most one ACL link, always
+//! connection handle 1 (`HANDLE`). A second `connect` while a link is up is refused
+//! (`LE_Create_Connection` answers Command Status 0x0c; the peer's scripted `connect`
+//! queues until the link ends and advertising resumes), and the C3 full-mode link
+//! controller likewise holds one central `connection`. Simultaneous connections — and
+//! with them per-connection independence while both are up — are not modelled; guest
+//! firmware that opens a second link sees the first link's state, not a second handle.
+//! What is modelled is sequential independence: `Session::conn_link` reports
+//! `(handle, epoch)` with a fresh epoch per link, and the virtual TX-power slots keyed
+//! by it (`vhci::TxPower::on_link`) drop on every link change, observed or not.
 mod opcodes;
 pub mod log;
 pub mod peer;
