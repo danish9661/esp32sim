@@ -132,6 +132,21 @@ impl esp_soc::SocBus for SocBus {
     fn receive_ethernet_frame(&mut self, frame: &[u8]) -> Result<(), String> {
         self.periph.wifi.link.receive_relay_frame(frame)
     }
+    fn set_wifi_radius(&mut self, enabled: bool) -> Result<(), String> {
+        self.periph.wifi.link.set_radius_enabled(enabled)
+    }
+    fn take_wifi_radius_packets(&mut self) -> Vec<Vec<u8>> {
+        self.periph.wifi.link.take_radius_packets()
+    }
+    fn receive_wifi_radius_packet(&mut self, packet: &[u8]) -> Result<(), String> {
+        self.periph.wifi.link.receive_radius_packet(packet)
+    }
+    fn deliver_wifi_radius_pmk(&mut self, pmk: &[u8; 32]) -> Result<(), String> {
+        self.periph.wifi.link.deliver_radius_pmk(pmk)
+    }
+    fn set_wifi_radius_client(&mut self, client: esp_soc::wifi::radius::RadiusClient) -> Result<(), String> {
+        self.periph.wifi.link.set_radius_client(Some(client))
+    }
     fn take_espnow_frames(&mut self) -> Vec<Vec<u8>> { self.periph.wifi.link.take_espnow_frames() }
     fn receive_espnow_frame(&mut self, frame: &[u8]) -> Result<(), String> {
         self.periph.wifi.link.receive_espnow_frame(frame)

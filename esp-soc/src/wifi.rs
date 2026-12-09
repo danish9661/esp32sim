@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod tests;
 mod mac;
+pub mod radius;
+pub mod sae;
 pub mod sta;
 pub use mac::{WifiMac, TXQ_COUNT};
 
@@ -40,12 +42,114 @@ pub fn is_beacon(f: &[u8]) -> bool { f.len() >= 2 && f[0] & 0x0c == 0 && (f[0] >
 /// RSN information element advertised in beacons and echoed in handshake message 3: WPA2-PSK, CCMP.
 pub const RSN_IE: &[u8] = &[48, 20, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 4, 1, 0, 0x00, 0x0f, 0xac, 2, 0, 0];
 
+/// The AKMs this access point negotiates (IEEE 802.11-2020 Table 9-149, OUI 00-0F-AC), with the
+/// key hierarchy each selects: WPA2-PSK and WPA2-Enterprise (AKM 1) use HMAC-SHA1 (descriptor
+/// version 2); SAE (AKM 8) and 802.1X-SHA256 (AKM 5) use the SHA-256 PRF, with AES-CMAC MICs
+/// (descriptor version 0 for SAE, 3 for 802.1X-SHA256; hostapd `wpa_pmk_to_ptk` and
+/// `wpa_eapol_key_mic`, ESP-IDF 5.5.4 `components/wpa_supplicant/src/common/wpa_common.c`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Akm {
+    #[default]
+    Psk,
+    Sae,
+    Ent,
+    EntSha256,
+}
+
+impl Akm {
+    fn suite(self) -> [u8; 4] {
+        [0x00, 0x0f, 0xac, match self { Akm::Psk => 2, Akm::Sae => 8, Akm::Ent => 1, Akm::EntSha256 => 5 }]
+    }
+    fn from_suite(s: &[u8]) -> Option<Self> {
+        if s.len() != 4 || s[..3] != [0x00, 0x0f, 0xac] { return None; }
+        match s[3] { 2 => Some(Akm::Psk), 8 => Some(Akm::Sae), 1 => Some(Akm::Ent), 5 => Some(Akm::EntSha256), _ => None }
+    }
+    fn sha256(self) -> bool { matches!(self, Akm::Sae | Akm::EntSha256) }
+    /// EAPOL-Key descriptor version: 2 (HMAC-SHA1), 0 (AKM-defined, SAE), 3 (AES-128-CMAC).
+    fn version(self) -> u16 { match self { Akm::Psk | Akm::Ent => 2, Akm::Sae => 0, Akm::EntSha256 => 3 } }
+    pub fn label(self) -> &'static str {
+        match self { Akm::Psk => "WPA2-PSK", Akm::Sae => "WPA3-SAE", Akm::Ent => "WPA2-Enterprise", Akm::EntSha256 => "WPA3-Enterprise" }
+    }
+}
+
+/// One RSN element (IEEE 802.11-2020 9.4.2.25) for `akms`: version 1, CCMP group and pairwise,
+/// the AKM suites, `caps`, and when `pmf` the PMKID count (0) and management group cipher
+/// AES-128-CMAC (00-0F-AC:6) that a PMF-capable RSN element carries.
+fn rsn_ie_build(akms: &[[u8; 4]], caps: u16, pmf: bool) -> Vec<u8> {
+    let mut body = vec![1, 0, 0x00, 0x0f, 0xac, 4];
+    body.extend_from_slice(&1u16.to_le_bytes());
+    body.extend_from_slice(&[0x00, 0x0f, 0xac, 4]);
+    body.extend_from_slice(&(akms.len() as u16).to_le_bytes());
+    for a in akms { body.extend_from_slice(a); }
+    body.extend_from_slice(&caps.to_le_bytes());
+    if pmf {
+        body.extend_from_slice(&0u16.to_le_bytes());          // PMKID count
+        body.extend_from_slice(&[0x00, 0x0f, 0xac, 6]);        // management group cipher: BIP
+    }
+    let mut ie = vec![48, body.len() as u8];
+    ie.extend_from_slice(&body);
+    ie
+}
+
+/// How a station proves itself to this access point. The default (no `mode=`) is the pre-WPA3
+/// behaviour: a passphrase (`psk=`) makes a WPA2-PSK network, none makes an open one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ApSecurity {
+    #[default]
+    Open,
+    Wpa2Psk,
+    /// WPA3-Personal only: SAE (H2E preferred, hunting-and-pecking answered) for the PMK.
+    Wpa3Psk,
+    /// WPA2/WPA3 transition: SAE when the station completed it, else WPA2-PSK (same passphrase).
+    Wpa2Wpa3Psk,
+    /// WPA2-Enterprise: EAP pass-through to the host (see `StationLink`'s radius queues) for
+    /// the PMK, AKM 00-0F-AC:1 and the SHA-1 key hierarchy.
+    Wpa2Ent,
+    /// WPA3-Enterprise: as WPA2-Enterprise with AKM 00-0F-AC:5 (802.1X-SHA256), protected
+    /// management frames required, and the SHA-256 key hierarchy with AES-CMAC MICs.
+    Wpa3Ent,
+}
+
+impl ApSecurity {
+    /// The one-word label for logs and the CLI line (`WPA2-PSK`, `WPA3-SAE`, ...).
+    pub fn label(&self) -> &'static str {
+        match self {
+            ApSecurity::Open => "open",
+            ApSecurity::Wpa2Psk => "WPA2-PSK",
+            ApSecurity::Wpa3Psk => "WPA3-SAE",
+            ApSecurity::Wpa2Wpa3Psk => "WPA2/WPA3-PSK (mixed)",
+            ApSecurity::Wpa2Ent => "WPA2-Enterprise",
+            ApSecurity::Wpa3Ent => "WPA3-Enterprise",
+        }
+    }
+    pub fn secured(&self) -> bool { *self != ApSecurity::Open }
+    pub fn enterprise(&self) -> bool { matches!(self, ApSecurity::Wpa2Ent | ApSecurity::Wpa3Ent) }
+    /// Whether this network answers SAE authentication frames at all.
+    pub fn sae(&self) -> bool { matches!(self, ApSecurity::Wpa3Psk | ApSecurity::Wpa2Wpa3Psk) }
+    fn from_mode(value: &str) -> Result<Self, String> {
+        match value {
+            "open" => Ok(ApSecurity::Open),
+            "wpa2-psk" | "wpa2" => Ok(ApSecurity::Wpa2Psk),
+            "wpa3-psk" | "wpa3" | "sae" => Ok(ApSecurity::Wpa3Psk),
+            "wpa2-wpa3-psk" | "mixed" => Ok(ApSecurity::Wpa2Wpa3Psk),
+            "wpa2-ent" | "wpa2-enterprise" | "enterprise" => Ok(ApSecurity::Wpa2Ent),
+            "wpa3-ent" | "wpa3-enterprise" => Ok(ApSecurity::Wpa3Ent),
+            _ => Err(format!("unknown WiFi mode '{value}': expected open, wpa2-psk, wpa3-psk, wpa2-wpa3-psk, wpa2-ent or wpa3-ent")),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ApConfig {
     pub ssid: String, pub bssid: [u8; 6], pub channel: u8, pub psk: Option<String>,
     /// the network's clock at power-on, seconds since 1970 (`epoch=`); without it the host's clock
     /// at the first SNTP answer
     pub epoch_s: Option<u64>,
+    /// `mode=`: see `ApSecurity`. Derived from `psk` when the spec names none.
+    pub security: ApSecurity,
+    /// `sae_id=`: the SAE H2E password identifier this access point expects (none: any, or
+    /// none). Only meaningful with a WPA3-Personal mode.
+    pub sae_id: Option<String>,
 }
 
 impl ApConfig {
@@ -56,8 +160,10 @@ impl ApConfig {
     /// `parse`, and whether the spec named a `bssid`.
     fn parse_spec(spec: &str) -> Result<(Self, bool), String> {
         let mut given = false;
+        let mut mode: Option<ApSecurity> = None;
         let mut cfg = Self {
             ssid: "esp32sim".into(), bssid: [0x02, 0x53, 0x49, 0x4d, 0x00, 0x01], channel: 6, psk: None, epoch_s: None,
+            security: ApSecurity::Open, sae_id: None,
         };
         if spec.is_empty() { return Ok((cfg, false)); }
         for entry in spec.split(',') {
@@ -70,10 +176,30 @@ impl ApConfig {
                         .ok_or_else(|| format!("invalid WiFi channel '{value}': expected 1 through 14"))?;
                 }
                 "psk" | "password" | "pass" => cfg.psk = Some(value.to_string()),
+                "mode" => mode = Some(ApSecurity::from_mode(value)?),
+                "sae_id" | "pw_id" => cfg.sae_id = Some(value.to_string()),
                 "epoch" => cfg.epoch_s = Some(crate::net::parse_epoch(value)?),
                 "bssid" => { cfg.bssid = parse_bssid(value)?; given = true; }
                 _ => return Err(format!("unknown WiFi option '{key}'")),
             }
+        }
+        cfg.security = match mode {
+            Some(m) => m,
+            None if cfg.psk.is_some() => ApSecurity::Wpa2Psk,
+            None => ApSecurity::Open,
+        };
+        match cfg.security {
+            ApSecurity::Open if cfg.psk.is_some() => return Err("mode=open takes no psk= (drop mode= or the passphrase)".into()),
+            ApSecurity::Wpa2Psk | ApSecurity::Wpa3Psk | ApSecurity::Wpa2Wpa3Psk if cfg.psk.is_none() => {
+                return Err(format!("mode={} needs a passphrase (psk=)", cfg.security.label()));
+            }
+            ApSecurity::Wpa2Ent | ApSecurity::Wpa3Ent if cfg.psk.is_some() => {
+                return Err(format!("{} takes no psk=: the PMK comes from the host's RADIUS server", cfg.security.label()));
+            }
+            _ => {}
+        }
+        if cfg.sae_id.is_some() && !cfg.security.sae() {
+            return Err("sae_id= belongs with a WPA3-Personal mode (wpa3-psk or wpa2-wpa3-psk)".into());
         }
         Ok((cfg, given))
     }
@@ -143,6 +269,18 @@ pub struct Wpa {
     pub state: WpaState,
     /// messages 1 sent in this handshake
     pub attempts: u8,
+    /// the negotiated AKM: selects the PTK PRF, the MIC and the descriptor version
+    pub akm: Akm,
+    /// the RSN element for handshake message 3 (the negotiated single-AKM form)
+    pub rsn_ie: Vec<u8>,
+    /// the association request's RSN capabilities named PMF capable: message 3 then
+    /// carries an IGTK KDE (a PMF-required network always does, negotiated or not)
+    pub pmf: bool,
+    /// whether `pmk` holds a key (a passphrase's, an accepted SAE's, or one delivered
+    /// from the host's RADIUS server); the nonces and GTK follow from it (`prime_pmk`)
+    pub pmk_ready: bool,
+    /// the integrity GTK sent in message 3 when PMF is negotiated (BIP key, 16 bytes)
+    pub igtk: [u8; 16],
 }
 
 /// How long the access point waits for a message 2 that verifies before it sends message 1 again,
@@ -172,6 +310,32 @@ pub(crate) fn pairwise_keys(pmk: &[u8; 32], aa: [u8; 6], spa: [u8; 6], anonce: [
     data.extend_from_slice(&lo_mac); data.extend_from_slice(&hi_mac);
     data.extend_from_slice(&lo_n); data.extend_from_slice(&hi_n);
     esp_periph::crypto::prf(pmk, "Pairwise key expansion", &data, 384)
+}
+
+/// The SHA-256 form of `pairwise_keys` (SAE and 802.1X-SHA256 AKMs): the IEEE 802.11
+/// SHA-256 PRF over the same min/max addresses and nonces, 384 bits (KCK, KEK, TK).
+pub(crate) fn pairwise_keys_sha256(pmk: &[u8; 32], aa: [u8; 6], spa: [u8; 6], anonce: [u8; 32], snonce: [u8; 32]) -> Vec<u8> {
+    let (lo_mac, hi_mac) = if aa <= spa { (aa, spa) } else { (spa, aa) };
+    let (lo_n, hi_n) = if anonce <= snonce { (anonce, snonce) } else { (snonce, anonce) };
+    let mut data = Vec::with_capacity(76);
+    data.extend_from_slice(&lo_mac); data.extend_from_slice(&hi_mac);
+    data.extend_from_slice(&lo_n); data.extend_from_slice(&hi_n);
+    esp_periph::crypto::sha256_prf(pmk, "Pairwise key expansion", &data, 48)
+}
+
+/// The AKM suites and PMF-capable bit of an RSN element, read back from a station's
+/// association request (IEEE 802.11-2020 9.4.2.25): capabilities bit 7 is MFPC.
+fn rsn_akms_and_pmf(rsn: &[u8]) -> (Vec<Akm>, bool) {
+    let Some(&np) = rsn.get(6) else { return (Vec::new(), false) };
+    let np = np as usize;
+    let at = 8 + 4 * np;
+    let Some(&na) = rsn.get(at) else { return (Vec::new(), false) };
+    let na = na as usize;
+    let akms = rsn.get(at + 2..at + 2 + 4 * na).map(|list| {
+        list.chunks(4).filter_map(Akm::from_suite).collect()
+    }).unwrap_or_default();
+    let caps = rsn.get(at + 2 + 4 * na..at + 4 + 4 * na).map_or(0, |c| u16::from_le_bytes([c[0], c[1]]));
+    (akms, caps & 0x0080 != 0)
 }
 
 /// Six hexadecimal octets separated by colons.
@@ -261,20 +425,93 @@ pub struct VirtualAp {
     pub pn: u64,                  // CCMP packet number for frames we send
     /// The networks around, beacon-only and not joinable (`set_beacons`).
     pub beacons: Vec<BeaconAp>,
+    /// the SAE session with the station (WPA3-Personal modes): Idle until a commit comes in
+    pub sae: sae::SaeAp,
+    /// enterprise mode: where the EAP conversation is (identity asked, in progress, PMK in)
+    pub eap_state: EapState,
+    /// identity requests (or, with no answer, re-requests) sent in this EAP session
+    pub eap_attempts: u8,
+    /// an EAP-Success was handed to the station, so the host's PMK may be delivered next
+    pub eap_success: bool,
+    /// the identifier of the last EAP packet seen from the station (for a synthesized Success)
+    pub eap_last_id: u8,
+    /// EAP packets from the station awaiting the host's RADIUS endpoint (enterprise mode),
+    /// drained into `StationLink`'s radius queue after each `on_station_tx`
+    pub eap_out: Vec<Vec<u8>>,
+}
+
+/// Where the 802.1X EAP conversation of an enterprise access point stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum EapState {
+    #[default]
+    Idle,
+    /// an EAP Request/Identity is on the air, awaiting the supplicant's answer
+    AwaitingIdentity,
+    /// EAP packets pass through to the host; the PMK has not been delivered yet
+    InProgress,
+    /// the PMK was delivered and the four-way handshake runs
+    Done,
 }
 
 impl VirtualAp {
-    pub fn new(cfg: ApConfig, log: bool) -> Self {
+    pub fn new(mut cfg: ApConfig, log: bool) -> Self {
+        // a struct literal with a passphrase and the default (open) mode is a WPA2-PSK network,
+        // as it was before `mode=` existed; `parse` says so in so many words instead
+        if cfg.security == ApSecurity::Open && cfg.psk.is_some() { cfg.security = ApSecurity::Wpa2Psk; }
         let mut wpa = Wpa::default();
         if let Some(psk) = &cfg.psk {
             wpa.pmk.copy_from_slice(&esp_periph::crypto::pbkdf2_sha1(psk.as_bytes(), cfg.ssid.as_bytes(), 4096, 32));
+            wpa.pmk_ready = true;
             // deterministic nonces/GTK: the emulator must replay identically run to run
             let seed = esp_periph::crypto::sha1(&[&wpa.pmk[..], &cfg.bssid[..]].concat());
             for i in 0..32 { wpa.anonce[i] = seed[i % 20] ^ (i as u8); }
             for i in 0..16 { wpa.gtk[i] = seed[(i + 3) % 20] ^ 0x5a; }
+            for i in 0..16 { wpa.igtk[i] = seed[(i + 7) % 20] ^ 0xa5; }
         }
         VirtualAp { cfg, wpa, state: StaState::Idle, sta: [0; 6], aid: 1, next_beacon_us: 100_000, eapol_timeout_us: u64::MAX, wake_us: 100_000, beacon_interval_us: 102_400, seq: 0,
-                    queue: Vec::new(), pn: 0, log, stats: (0, 0, 0), beacons: Vec::new() }
+                    queue: Vec::new(), pn: 0, log, stats: (0, 0, 0), beacons: Vec::new(),
+                    sae: sae::SaeAp::new(), eap_state: EapState::Idle, eap_attempts: 0, eap_success: false, eap_last_id: 0, eap_out: Vec::new() }
+    }
+    /// The RSN capabilities this network advertises and whether the element carries the
+    /// PMF trailing fields: required for WPA3-only and WPA3-Enterprise, capable (not
+    /// required) for the WPA2/WPA3 transition, absent for WPA2.
+    fn pmf_caps(&self) -> (u16, bool) {
+        match self.cfg.security {
+            ApSecurity::Wpa3Psk | ApSecurity::Wpa3Ent => (0x00c0, true),
+            ApSecurity::Wpa2Wpa3Psk => (0x0080, true),
+            _ => (0, false),
+        }
+    }
+    /// The beacon/probe-response RSN element: every AKM this network offers.
+    fn rsn_ie(&self) -> Vec<u8> {
+        match self.cfg.security {
+            ApSecurity::Open => Vec::new(),
+            ApSecurity::Wpa2Psk => RSN_IE.to_vec(),
+            ApSecurity::Wpa3Psk => { let (caps, pmf) = self.pmf_caps(); rsn_ie_build(&[Akm::Sae.suite()], caps, pmf) }
+            ApSecurity::Wpa2Wpa3Psk => { let (caps, pmf) = self.pmf_caps(); rsn_ie_build(&[Akm::Psk.suite(), Akm::Sae.suite()], caps, pmf) }
+            ApSecurity::Wpa2Ent => rsn_ie_build(&[Akm::Ent.suite()], 0, false),
+            ApSecurity::Wpa3Ent => { let (caps, pmf) = self.pmf_caps(); rsn_ie_build(&[Akm::EntSha256.suite()], caps, pmf) }
+        }
+    }
+    /// The RSN element for one negotiated AKM (association response and handshake message 3).
+    fn rsn_ie_for(&self, akm: Akm) -> Vec<u8> {
+        if matches!(self.cfg.security, ApSecurity::Wpa2Psk) && akm == Akm::Psk { return RSN_IE.to_vec(); }
+        let (caps, pmf) = self.pmf_caps();
+        rsn_ie_build(&[akm.suite()], caps, pmf)
+    }
+    /// The extended RSN capabilities element: SAE H2E capable (bit 5), for SAE networks.
+    fn rsnxe(&self) -> Vec<u8> {
+        if self.cfg.security.sae() { vec![244, 1, 0x20] } else { Vec::new() }
+    }
+    /// Take a PMK (an accepted SAE's, or the host's RADIUS delivery): store it and derive
+    /// the deterministic ANonce/GTK/IGTK from it, as a passphrase's PMK did at `new`.
+    fn prime_pmk(&mut self, pmk: [u8; 32]) {
+        self.wpa.pmk = pmk;
+        self.wpa.pmk_ready = true;
+        let seed = esp_periph::crypto::sha1(&[&self.wpa.pmk[..], &self.cfg.bssid[..]].concat());
+        for i in 0..32 { self.wpa.anonce[i] = seed[i % 20] ^ (i as u8); }
+        for i in 0..16 { self.wpa.gtk[i] = seed[(i + 3) % 20] ^ 0x5a; }
+        for i in 0..16 { self.wpa.igtk[i] = seed[(i + 7) % 20] ^ 0xa5; }
     }
     fn hdr(&mut self, fc: u16, a1: &[u8; 6], a3: &[u8; 6]) -> Vec<u8> {
         let mut f = Vec::with_capacity(128);
@@ -283,7 +520,7 @@ impl VirtualAp {
         f.extend_from_slice(&(self.seq << 4).to_le_bytes()); self.seq = self.seq.wrapping_add(1);
         f
     }
-    fn capability(&self) -> u16 { 0x0001 | if self.cfg.psk.is_some() { 0x0010 } else { 0 } | 0x0400 }   // ESS, privacy, short slot
+    fn capability(&self) -> u16 { 0x0001 | if self.cfg.security.secured() { 0x0010 } else { 0 } | 0x0400 }   // ESS, privacy, short slot
     fn common_ies(&self, f: &mut Vec<u8>) {
         f.push(0); f.push(self.cfg.ssid.len() as u8); f.extend_from_slice(self.cfg.ssid.as_bytes());
         f.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24]);      // supported rates 1 2 5.5 11 (basic) 6 9 12 18
@@ -291,7 +528,8 @@ impl VirtualAp {
         f.extend_from_slice(&[5, 4, 0, 1, 0, 0]);                                           // TIM
         f.extend_from_slice(&[7, 6, b'S', b'E', b' ', 1, 13, 20]);                          // country
         f.extend_from_slice(&[50, 4, 0x30, 0x48, 0x60, 0x6c]);                              // extended rates 24 36 48 54
-        if self.cfg.psk.is_some() { f.extend_from_slice(RSN_IE); }                          // RSN: WPA2-PSK, CCMP
+        if self.cfg.security.secured() { f.extend_from_slice(&self.rsn_ie()); }             // RSN (by mode)
+        f.extend_from_slice(&self.rsnxe());                                                 // RSNXE: SAE H2E capable
     }
     fn beacon_like(&mut self, subtype: u16, dst: &[u8; 6], now_us: u64) -> Vec<u8> {
         let bssid = self.cfg.bssid;
@@ -362,6 +600,20 @@ impl VirtualAp {
     /// deauthentication with reason 15, as hostapd does (`EAPOL_ATTEMPTS`).
     fn handshake_timeout(&mut self, now_us: u64) {
         self.eapol_timeout_us = u64::MAX;
+        if self.eap_state == EapState::AwaitingIdentity && self.state == StaState::Associated {
+            // no identity answer: ask again, or give up on the station after `EAPOL_ATTEMPTS`
+            if self.eap_attempts < EAPOL_ATTEMPTS {
+                self.send_eap_identity_request(now_us);
+                return;
+            }
+            if self.log { eprintln!("[wifi] EAP: no identity response after {} requests: station deauthenticated", self.eap_attempts); }
+            let (sta, bssid) = (self.sta, self.cfg.bssid);
+            let mut f = self.hdr(12 << 4, &sta, &bssid);
+            f.extend_from_slice(&REASON_4WAY_HANDSHAKE_TIMEOUT.to_le_bytes());
+            self.send(now_us, f);
+            self.leave();
+            return;
+        }
         if self.wpa.state != WpaState::AwaitingMessage2 || self.state != StaState::Associated { return; }
         if self.wpa.attempts < EAPOL_ATTEMPTS { self.send_message1(now_us); return; }
         if self.log { eprintln!("[wifi] WPA2: no message 2 that verifies after {} messages 1: station deauthenticated", self.wpa.attempts); }
@@ -376,11 +628,25 @@ impl VirtualAp {
         self.state = StaState::Idle;
         self.wpa.state = WpaState::Idle;
         self.eapol_timeout_us = u64::MAX;
+        self.sae.reset();
+        self.eap_state = EapState::Idle;
+        self.eap_attempts = 0;
+        self.eap_success = false;
+        self.eap_out.clear();
+        self.wpa.akm = Akm::Psk;
+        self.wpa.rsn_ie.clear();
+        self.wpa.pmf = false;
+        match &self.cfg.psk {
+            // a passphrase network's PMK is the station-independent one; an SAE or RADIUS
+            // PMK belonged to the station that left
+            Some(psk) => { let pmk = esp_periph::crypto::pbkdf2_sha1(psk.as_bytes(), self.cfg.ssid.as_bytes(), 4096, 32); let mut b = [0u8; 32]; b.copy_from_slice(&pmk); self.wpa.pmk = b; self.wpa.pmk_ready = true; }
+            None => self.wpa.pmk_ready = false,
+        }
     }
     /// Message 1 of the handshake at `at_us`, and the wait for message 2 (`EAPOL_TIMEOUT_US`).
     fn send_message1(&mut self, at_us: u64) {
         self.wpa.replay += 1;
-        let m1 = self.eapol(0x008a, self.wpa.anonce, &[], None);
+        let m1 = self.eapol(0x0088 | self.wpa.akm.version(), self.wpa.anonce, &[], None);
         self.send(at_us, m1);
         self.wpa.state = WpaState::AwaitingMessage2;
         self.wpa.attempts += 1;
@@ -410,25 +676,74 @@ impl VirtualAp {
                     self.send(now_us + 1900 + 400 * i as u64, r);
                 }
             }
-            (0, 11) if f.len() >= 30 && to_us(&f[4..10]) => {                                // authentication (open system)
+            (0, 11) if f.len() >= 30 && to_us(&f[4..10]) => {                                // authentication
                 let (alg, seq) = (u16::from_le_bytes([f[24], f[25]]), u16::from_le_bytes([f[26], f[27]]));
                 if self.log { eprintln!("[wifi] station AUTH req alg={} seq={} status={} hex={:02x?}", alg, seq, u16::from_le_bytes([f[28],f[29]]), f); }
                 if alg == 0 && seq == 1 {
-                    self.sta = a2; self.state = StaState::Authenticated;
-                    let mut r = self.hdr(11 << 4, &a2, &self.cfg.bssid.clone());
-                    r.extend_from_slice(&[0, 0, 2, 0, 0, 0]);                                // open, seq 2, status success
-                    self.send(now_us + 300, r);
+                    // open system: every network but WPA3-only (which answers SAE alg 3)
+                    if self.cfg.security != ApSecurity::Wpa3Psk {
+                        self.sta = a2; self.state = StaState::Authenticated;
+                        let mut r = self.hdr(11 << 4, &a2, &self.cfg.bssid.clone());
+                        r.extend_from_slice(&[0, 0, 2, 0, 0, 0]);                                // open, seq 2, status success
+                        self.send(now_us + 300, r);
+                    }
+                } else if alg == 3 && self.cfg.security.sae() {
+                    self.on_sae_auth(f, &a2, seq, now_us);
                 }
             }
             (0, 0) | (0, 2) if to_us(&f[4..10]) && self.state != StaState::Idle => {         // (re)association request
                 self.state = StaState::Associated;
+                self.sta = a2;
+                // the station's RSN element (element 48) chooses the AKM in a transition
+                // network; a missing one leaves the choice to this network's mode
+                let assoc_rsn = ies(f, if st == 0 { 28 } else { 30 }).into_iter().find(|(id, _)| *id == 48).map(|(_, d)| d.to_vec());
+                let (offered, sta_pmf) = assoc_rsn.as_deref().map_or((Vec::new(), false), rsn_akms_and_pmf);
+                let akm: Option<Akm> = match self.cfg.security {
+                    ApSecurity::Open => None,
+                    ApSecurity::Wpa2Psk => Some(Akm::Psk),
+                    ApSecurity::Wpa3Psk => self.sae.pmk().map(|_| Akm::Sae),
+                    ApSecurity::Wpa2Wpa3Psk => {
+                        if self.sae.pmk().is_some() && (offered.contains(&Akm::Sae) || offered.is_empty()) { Some(Akm::Sae) }
+                        else if offered.contains(&Akm::Psk) || offered.is_empty() { Some(Akm::Psk) }
+                        else { self.sae.pmk().map(|_| Akm::Sae) }
+                    }
+                    ApSecurity::Wpa2Ent => Some(Akm::Ent),
+                    ApSecurity::Wpa3Ent => Some(Akm::EntSha256),
+                };
+                if let Some(akm) = akm {
+                    self.wpa.akm = akm;
+                    self.wpa.rsn_ie = self.rsn_ie_for(akm);
+                    self.wpa.pmf = sta_pmf || matches!(self.cfg.security, ApSecurity::Wpa3Psk | ApSecurity::Wpa3Ent);
+                }
                 let mut r = self.hdr(1 << 4, &a2, &self.cfg.bssid.clone());
                 r.extend_from_slice(&self.capability().to_le_bytes()); r.extend_from_slice(&[0, 0]); r.extend_from_slice(&(0xc000 | self.aid).to_le_bytes());
                 r.extend_from_slice(&[1, 8, 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24]); r.extend_from_slice(&[50, 4, 0x30, 0x48, 0x60, 0x6c]);
+                if self.cfg.security.secured() && !matches!(self.cfg.security, ApSecurity::Wpa2Psk) {
+                    if let Some(akm) = akm { r.extend_from_slice(&self.rsn_ie_for(akm)); }
+                    r.extend_from_slice(&self.rsnxe());
+                }
                 self.send(now_us + 300, r);
-                if self.cfg.psk.is_some() {                       // WPA2: start the four-way handshake
-                    self.wpa.attempts = 0;
-                    self.send_message1(now_us + 30_000);
+                match akm {
+                    Some(Akm::Ent) | Some(Akm::EntSha256) => {           // 802.1X: ask who it is
+                        self.eap_state = EapState::AwaitingIdentity;
+                        self.eap_attempts = 0;
+                        self.eap_success = false;
+                        self.send_eap_identity_request(now_us + 30_000);
+                    }
+                    Some(Akm::Psk) => {                                   // WPA2 (or transition fallback)
+                        self.wpa.attempts = 0;
+                        self.send_message1(now_us + 30_000);
+                    }
+                    Some(Akm::Sae) => {                                   // SAE completed before association
+                        if let Some(pmk) = self.sae.pmk() { self.prime_pmk(pmk); }
+                        self.wpa.attempts = 0;
+                        self.send_message1(now_us + 30_000);
+                    }
+                    None => {
+                        if self.cfg.security.secured() && self.log {
+                            eprintln!("[wifi] {}: associated without its authentication (SAE not accepted): no four-way handshake", self.cfg.security.label());
+                        }
+                    }
                 }
             }
             (0, 12) | (0, 10) if to_us(&f[4..10]) => { self.leave(); }
@@ -449,12 +764,124 @@ impl VirtualAp {
                     self.on_eapol(&f[hdr + 8..], now_us);
                     return None;
                 }
+                // the controlled port is closed until the keys are installed (the WPA3 and
+                // enterprise modes; a WPA2 station's early frames keep their old path)
+                if self.cfg.security.secured() && !matches!(self.cfg.security, ApSecurity::Wpa2Psk)
+                    && self.wpa.state != WpaState::Installed { return None; }
                 self.stats.2 += 1; return Some(f.to_vec());
             }
             _ => {}
         }
         None
     }
+    /// An SAE authentication frame (algorithm 3): transaction 1 is the commit, 2 the confirm,
+    /// both directions (IEEE 802.11-2020 12.3 / hostapd `handle_auth_sae`). The reply carries
+    /// the same transaction number; a commit also echoes the mode in its status (126 = H2E).
+    fn on_sae_auth(&mut self, f: &[u8], sta: &[u8; 6], seq: u16, now_us: u64) {
+        let status_in = u16::from_le_bytes([f[28], f[29]]);
+        let body = &f[30..];
+        fn reply(ap: &mut VirtualAp, sta: &[u8; 6], transaction: u16, status: u16, payload: &[u8], now_us: u64) {
+            let mut r = ap.hdr(11 << 4, sta, &ap.cfg.bssid.clone());
+            r.extend_from_slice(&3u16.to_le_bytes());
+            r.extend_from_slice(&transaction.to_le_bytes());
+            r.extend_from_slice(&status.to_le_bytes());
+            r.extend_from_slice(payload);
+            ap.send(now_us + 500, r);
+        }
+        let password = self.cfg.psk.clone().unwrap_or_default();
+        let expected_id = self.cfg.sae_id.as_ref().map(|s| s.as_bytes());
+        match seq {
+            1 => {
+                match self.sae.process_commit(body, status_in, sta, &self.cfg.bssid.clone(), self.cfg.ssid.as_bytes(), password.as_bytes(), expected_id) {
+                    Ok((status, payload)) => {
+                        self.sta = *sta;
+                        if self.state == StaState::Idle { self.state = StaState::Authenticated; }
+                        if self.log { eprintln!("[wifi] SAE commit (group {}, {}): answered status {}", self.sae.group(), if self.sae.uses_h2e() { "H2E" } else { "hunting-and-pecking" }, status); }
+                        reply(self, sta, 1, status, &payload, now_us);
+                    }
+                    Err(sae::STATUS_SILENT_DISCARD) => { if self.log { eprintln!("[wifi] SAE commit: reflection, silently discarded"); } }
+                    Err(status) => {
+                        let payload: &[u8] = if status == sae::STATUS_GROUP_UNSUPPORTED { &body[..2.min(body.len())] } else { &[] };
+                        reply(self, sta, 1, status, payload, now_us);
+                    }
+                }
+            }
+            2 => {
+                match self.sae.process_confirm(body) {
+                    Ok(payload) => {
+                        if self.log { eprintln!("[wifi] SAE confirm verified: PMK derived, station accepted"); }
+                        reply(self, sta, 2, 0, &payload, now_us);
+                    }
+                    Err(status) => reply(self, sta, 2, status, &[], now_us),
+                }
+            }
+            _ => reply(self, sta, seq, sae::STATUS_UNSPECIFIED, &[], now_us),
+        }
+    }
+
+    /// One EAP packet (802.1X type 0) from the host to the station, as an EAPOL-EAP data
+    /// frame from the DS. Used for the authenticator's identity request and, in enterprise
+    /// mode, for every packet the host's RADIUS endpoint answers with.
+    pub fn send_eap_packet(&mut self, packet: &[u8], at_us: u64) {
+        if packet.first() == Some(&3) { self.eap_success = true; }   // EAP Success: the host's PMK may follow
+        let sta = self.sta;
+        let bssid = self.cfg.bssid;
+        let mut f = self.hdr(0x0208, &sta, &bssid);
+        f[16..22].copy_from_slice(&bssid);
+        f.extend_from_slice(&[0xaa, 0xaa, 0x03, 0, 0, 0, 0x88, 0x8e]);
+        f.push(2);                                                  // 802.1X-2004
+        f.push(0);                                                  // EAP
+        f.extend_from_slice(&(packet.len() as u16).to_be_bytes());
+        f.extend_from_slice(packet);
+        self.send(at_us, f);
+    }
+
+    /// EAP Request/Identity (identifier 0), and the wait for the answer or the host's packets.
+    fn send_eap_identity_request(&mut self, at_us: u64) {
+        self.eap_state = EapState::AwaitingIdentity;
+        self.eap_attempts = self.eap_attempts.saturating_add(1);
+        self.send_eap_packet(&[1, 0, 0, 5, 1], at_us);
+        self.eapol_timeout_us = at_us + EAPOL_TIMEOUT_US;
+        self.wake_us = self.wake_us.min(self.eapol_timeout_us);
+    }
+
+    /// An EAP packet from the station (802.1X type 0) in enterprise mode: queue it for the
+    /// host. Once the identity answer is in, the conversation is the host's to drive.
+    fn on_eap_packet(&mut self, packet: &[u8]) {
+        if !self.cfg.security.enterprise() { return; }
+        if packet.len() < 4 { return; }
+        let n = u16::from_be_bytes([packet[2], packet[3]]) as usize;
+        let Some(packet) = packet.get(..n).filter(|p| p.len() >= 4) else { return };
+        self.eap_last_id = packet[1];
+        if self.eap_state == EapState::AwaitingIdentity { self.eap_state = EapState::InProgress; self.eapol_timeout_us = u64::MAX; }
+        if self.eap_out.len() < 64 {
+            self.eap_out.push(packet.to_vec());
+        } else if self.log {
+            eprintln!("[wifi] EAP: packet dropped, the host queue is full");
+        }
+    }
+
+    /// The host's RADIUS endpoint delivered the PMK (the first 32 bytes of the MSK from its
+    /// MPPE-Send-Key): start the four-way handshake. If the host delivered the PMK without
+    /// first handing the station an EAP-Success (some endpoints put the TLS acknowledgement
+    /// and the keys in one Access-Accept), the authenticator sends the Success itself, with
+    /// the next identifier after the station's last EAP packet, as hostapd does.
+    pub fn deliver_radius_pmk(&mut self, pmk: &[u8; 32], now_us: u64) -> Result<(), String> {
+        if !self.cfg.security.enterprise() { return Err("this access point is not an enterprise network".into()); }
+        if self.state != StaState::Associated { return Err("no station is associated".into()); }
+        if self.eap_state == EapState::Done { return Err("a PMK was already delivered for this station".into()); }
+        if !self.eap_success {
+            let id = self.eap_last_id.wrapping_add(1);
+            self.send_eap_packet(&[3, id, 0, 4], now_us + 2_000);
+        }
+        self.prime_pmk(*pmk);
+        self.eap_state = EapState::Done;
+        self.wpa.attempts = 0;
+        if self.log { eprintln!("[wifi] {}: PMK delivered by the authenticator, four-way handshake starts", self.cfg.security.label()); }
+        self.send_message1(now_us + 32_000);
+        Ok(())
+    }
+
     /// Build an EAPOL-Key frame (802.1X over LLC/SNAP in an 802.11 data frame from the DS).
     fn eapol(&mut self, key_info: u16, nonce: [u8; 32], key_data: &[u8], mic_key: Option<&[u8]>) -> Vec<u8> {
         let mut body = Vec::with_capacity(99 + key_data.len());
@@ -474,8 +901,15 @@ impl VirtualAp {
         body.extend_from_slice(&(key_data.len() as u16).to_be_bytes());
         body.extend_from_slice(key_data);
         if let Some(kck) = mic_key {
-            let m = esp_periph::crypto::hmac_sha1(kck, &body);
-            body[mic_at..mic_at + 16].copy_from_slice(&m[..16]);
+            if self.wpa.akm.sha256() {
+                let mut key = [0u8; 16];
+                key.copy_from_slice(&kck[..16]);
+                let m = esp_periph::crypto::aes_cmac(&key, &body);
+                body[mic_at..mic_at + 16].copy_from_slice(&m[..16]);
+            } else {
+                let m = esp_periph::crypto::hmac_sha1(kck, &body);
+                body[mic_at..mic_at + 16].copy_from_slice(&m[..16]);
+            }
         }
         let sta = self.sta; let bssid = self.cfg.bssid;
         let mut f = self.hdr(0x0208, &sta, &bssid);                      // data, from-DS
@@ -485,9 +919,24 @@ impl VirtualAp {
         f
     }
 
-    /// Handle an EAPOL-Key frame from the station (messages 2 and 4 of the handshake).
+    /// Handle an 802.1X frame from the station: an EAP packet (type 0, enterprise mode:
+    /// queued for the host), an EAPOL-Start (type 1: ask for the identity if none is in
+    /// flight), or an EAPOL-Key (type 3: messages 2 and 4 of the handshake).
     fn on_eapol(&mut self, body: &[u8], now_us: u64) {
-        if body.len() < 99 || body[1] != 3 { return; }
+        if body.len() < 4 { return; }
+        match body[1] {
+            0 => { self.on_eap_packet(&body[4..]); return; }
+            1 => {
+                if self.cfg.security.enterprise() && self.state == StaState::Associated
+                    && matches!(self.eap_state, EapState::Idle) {
+                    self.send_eap_identity_request(now_us + 2_000);
+                }
+                return;
+            }
+            3 => {}
+            _ => return,
+        }
+        if body.len() < 99 { return; }
         // the MIC covers exactly the 802.1X frame; the 802.11 payload can carry trailing bytes
         let n = 4 + u16::from_be_bytes([body[2], body[3]]) as usize;
         let Some(body) = body.get(..n).filter(|b| b.len() >= 99) else { return; };
@@ -498,40 +947,57 @@ impl VirtualAp {
         let secure = key_info & 0x0200 != 0;
         if !has_mic { return; }
         if !secure && self.wpa.state == WpaState::AwaitingMessage2 {
-            // message 2: take the SNonce and derive the pairwise key
+            if !self.wpa.pmk_ready { return; }
+            // message 2: take the SNonce and derive the pairwise key (the PMK is the
+            // passphrase's, an Accepted SAE's, or the RADIUS-delivered one, by AKM)
             let mut snonce = [0u8; 32]; snonce.copy_from_slice(&body[17..49]);
-            let ptk = pairwise_keys(&self.wpa.pmk, self.cfg.bssid, self.sta, self.wpa.anonce, snonce);
+            let ptk = if self.wpa.akm.sha256() {
+                pairwise_keys_sha256(&self.wpa.pmk, self.cfg.bssid, self.sta, self.wpa.anonce, snonce)
+            } else {
+                pairwise_keys(&self.wpa.pmk, self.cfg.bssid, self.sta, self.wpa.anonce, snonce)
+            };
             // the station's MIC, under the KCK its own passphrase gave it: another passphrase
             // leaves it unverified, and hostapd drops such a message 2 (`EAPOL_TIMEOUT_US`)
             let mut probe = body.to_vec();
             let mic_at = 81;
             let mut recv = [0u8; 16]; recv.copy_from_slice(&probe[mic_at..mic_at + 16]);
             for b in probe[mic_at..mic_at + 16].iter_mut() { *b = 0; }
-            let calc = esp_periph::crypto::hmac_sha1(&ptk[0..16], &probe);
-            let verified = calc[..16] == recv;
+            let verified = if self.wpa.akm.sha256() {
+                let mut key = [0u8; 16];
+                key.copy_from_slice(&ptk[..16]);
+                esp_periph::crypto::aes_cmac(&key, &probe) == recv
+            } else {
+                esp_periph::crypto::hmac_sha1(&ptk[0..16], &probe)[..16] == recv
+            };
             if self.log {
-                eprintln!("[wifi] WPA2 msg2: PTK derived, station MIC {} (recv {:02x?} calc {:02x?})",
-                          if verified { "VERIFIED" } else { "MISMATCH: dropped" }, &recv[..4], &calc[..4]);
+                eprintln!("[wifi] {} msg2: PTK derived, station MIC {}", self.wpa.akm.label(),
+                          if verified { "VERIFIED" } else { "MISMATCH: dropped" });
             }
             if !verified { return; }
             self.eapol_timeout_us = u64::MAX;
 
-            // message 3: RSN IE + the group key, wrapped with the KEK
+            // message 3: RSN IE + the group key, wrapped with the KEK (and the IGTK where
+            // protected management frames were negotiated)
             let mut kd = Vec::new();
-            kd.extend_from_slice(RSN_IE);
+            if self.wpa.rsn_ie.is_empty() { kd.extend_from_slice(RSN_IE); } else { kd.extend_from_slice(&self.wpa.rsn_ie); }
             kd.extend_from_slice(&[0xdd, 22, 0x00, 0x0f, 0xac, 0x01, 0x01, 0x00]);   // GTK KDE, key id 1
             kd.extend_from_slice(&self.wpa.gtk);
+            if self.wpa.pmf {
+                // IGTK KDE (00-0F-AC:9): key id 4 (2 LE), packet number (6, zero), the IGTK
+                kd.extend_from_slice(&[0xdd, 28, 0x00, 0x0f, 0xac, 0x09, 0x04, 0x00, 0, 0, 0, 0, 0, 0]);
+                kd.extend_from_slice(&self.wpa.igtk);
+            }
             if kd.len() % 8 != 0 { kd.push(0xdd); while kd.len() % 8 != 0 { kd.push(0); } }   // pad: one 0xDD then zeros
             let mut kek = [0u8; 16]; kek.copy_from_slice(&ptk[16..32]);
             let wrapped = esp_periph::crypto::aes_key_wrap(&kek, &kd);
             self.wpa.replay += 1;
             let anonce = self.wpa.anonce;
-            let m3 = self.eapol(0x13ca, anonce, &wrapped, Some(&ptk[..16]));
+            let m3 = self.eapol(0x13c8 | self.wpa.akm.version(), anonce, &wrapped, Some(&ptk[..16]));
             self.send(now_us + 2_000, m3);
             self.wpa.state = WpaState::AwaitingMessage4;
         } else if secure && self.wpa.state == WpaState::AwaitingMessage4 {
             self.wpa.state = WpaState::Installed;
-            if self.log { eprintln!("[wifi] WPA2 four-way handshake complete"); }
+            if self.log { eprintln!("[wifi] {} four-way handshake complete", self.wpa.akm.label()); }
         }
     }
 
@@ -641,6 +1107,17 @@ pub struct StationLink {
     /// when `sta_nat` last read the host's sockets: its own clock, as with AP+STA the access
     /// point's network reads them in the same step
     sta_polled_us: u64,
+    /// EAP packets from the station awaiting the host's RADIUS endpoint (enterprise APs),
+    /// in order; taken by `take_radius_packets` (the browser ABI) or the native client
+    radius_tx: Vec<Vec<u8>>,
+    /// the packet-level RADIUS relay is on (the browser's `esp32sim_wifi_radius`): EAP
+    /// packets queue in `radius_tx` instead of being dropped; a native client implies it
+    radius_enabled: bool,
+    /// the native RADIUS authenticator client (`--wifi-radius`), polled in `net_step`
+    radius_client: Option<radius::RadiusClient>,
+    /// the last emulated time any link entry point saw: host injections (a RADIUS packet
+    /// or PMK arriving between run slices) are stamped from it
+    clock_us: u64,
     /// an access point or a virtual station is attached (`on_air`): kept as one flag because
     /// the chips test it every scheduling round, WiFi in use or not
     air: bool,
@@ -676,7 +1153,7 @@ impl StationLink {
     /// Put an access point and the network behind it on the air, replacing any there were, and
     /// any station. The queues, pacing and counts start again; the relay mode stays.
     pub fn attach(&mut self, ap: Option<VirtualAp>, net: Option<crate::net::VirtualNet>) {
-        *self = StationLink { air: ap.is_some(), netted: net.is_some(), aps: ap.into_iter().collect(), net, relay: self.relay, tap: self.tap.take(), ..Default::default() };
+        *self = StationLink { air: ap.is_some(), netted: net.is_some(), aps: ap.into_iter().collect(), net, relay: self.relay, tap: self.tap.take(), radius_enabled: self.radius_enabled, ..Default::default() };
     }
     /// One more joinable access point for `cfg`, beside the ones attached, behind the same network.
     /// It needs an access point attached first and shares no SSID or BSSID with one there. Its
@@ -730,7 +1207,8 @@ impl StationLink {
         // the station's lease is gone with the guest's DHCP server: forwards wait for the next
         let mut sta_nat = self.sta_nat;
         if let Some(nat) = sta_nat.as_mut() { nat.abort_all(); nat.clear_peer(); }
-        StationLink { aps: self.aps, net, relay: self.relay, tap: self.tap, sta, sta_nat, air: self.air, netted: self.netted, ..Default::default() }
+        StationLink { aps: self.aps, net, relay: self.relay, tap: self.tap, sta, sta_nat, air: self.air, netted: self.netted,
+                      radius_enabled: self.radius_enabled, radius_client: self.radius_client, ..Default::default() }
     }
 
     /// Record every Ethernet frame the station sends and receives into `tap`.
@@ -867,6 +1345,7 @@ impl StationLink {
     /// data goes to the network or the relay. A frame from the guest's own access point goes to
     /// the virtual station instead (`for_station`).
     pub fn station_tx(&mut self, frame: &[u8], now_us: u64) {
+        self.clock_us = now_us;
         self.tx_frames += 1;
         if is_espnow_action(frame) {
             let trimmed = if frame.len() >= 34 && frame[32] == 0xdd {
@@ -906,6 +1385,16 @@ impl StationLink {
         } else { self.tx_dropped += 1; }
     }
 
+    /// Move an enterprise access point's EAP packets from the station into the link's
+    /// radius queue (dropped when neither the relay nor a native client is on).
+    fn drain_ap_eap(&mut self, i: usize) {
+        if self.aps[i].eap_out.is_empty() { return; }
+        let packets = std::mem::take(&mut self.aps[i].eap_out);
+        if self.radius_enabled || self.radius_client.is_some() {
+            self.radius_tx.extend(packets);
+        }
+    }
+
     /// Hand a frame from the station to the access points it is for: a probe request to every one
     /// (each answers for itself), anything else to the one whose BSSID it is addressed to, or to
     /// the first for the broadcast address. An association with one access point ends the
@@ -924,6 +1413,7 @@ impl StationLink {
             None => return None,
         };
         let data = self.aps[i].on_station_tx(frame, now_us);
+        self.drain_ap_eap(i);
         if ty == 0 && (st == 0 || st == 2) && self.aps[i].state == StaState::Associated {
             let (sta, joined) = (self.aps[i].sta, self.aps[i].cfg.ssid.clone());
             for (j, other) in self.aps.iter_mut().enumerate() {
@@ -947,6 +1437,9 @@ impl StationLink {
     /// every scheduling round while WiFi is on, before it reads the ring.
     #[inline]
     pub fn nothing_due(&self, now_us: u64) -> bool {
+        // a native RADIUS client polls on the emulated clock (timeouts, retransmits) and
+        // its answers land in the AP queue from `net_step`; keep the air stepping for it
+        if self.radius_client.is_some() { return false; }
         if !self.in_rx_gap(now_us) && !self.espnow_rx.is_empty() { return false; }
         if let Some(s) = &self.sta {
             if self.aps.is_empty() { return self.in_rx_gap(now_us) || (s.idle_at(now_us) && self.eth_rx.is_empty()); }
@@ -967,6 +1460,7 @@ impl StationLink {
     /// exchange is not crowded out by beacon traffic; the rest waits in the access point's queue.
     /// The caller delivers the frame and then reports `rx_delivered` or `drop_rx`.
     pub fn next_rx(&mut self, now_us: u64, ring_busy: bool) -> Option<Vec<u8>> {
+        self.clock_us = now_us;
         if self.in_rx_gap(now_us) { return None; }
         if ring_busy && now_us.wrapping_sub(self.last_rx_us) < RX_STALL_US { return None; }
         if !self.espnow_rx.is_empty() {
@@ -1039,6 +1533,8 @@ impl StationLink {
     /// The virtual station's NAT steps too (`sta_net_step`), beside the access points as well;
     /// their relay mode is not its.
     pub fn net_step(&mut self, now_us: u64) {
+        self.clock_us = now_us;
+        self.radius_step(now_us);
         if self.sta_nat.is_some() && !self.sta_relayed() { self.sta_net_step(now_us); }
         if self.relay { return; }
         let sta = self.current().map(|i| self.aps[i].sta)
@@ -1101,6 +1597,78 @@ impl StationLink {
         if self.eth_rx.len() >= RELAY_QUEUE { return Err("Ethernet receive queue full".into()); }
         self.eth_rx.push(frame.to_vec());
         Ok(())
+    }
+
+    /// Switch the packet-level RADIUS relay on or off (the browser ABI's
+    /// `esp32sim_wifi_radius`); a change empties the queued EAP packets. Needs an
+    /// enterprise access point. A native client (`set_radius_client`) implies it.
+    pub fn set_radius_enabled(&mut self, enabled: bool) -> Result<(), String> {
+        if !self.aps.iter().any(|ap| ap.cfg.security.enterprise()) {
+            return Err("the RADIUS relay needs an enterprise access point (mode=wpa2-ent or wpa3-ent)".into());
+        }
+        if self.radius_enabled != enabled {
+            self.radius_tx.clear();
+            for ap in &mut self.aps { ap.eap_out.clear(); }
+            self.radius_enabled = enabled;
+        }
+        Ok(())
+    }
+    pub fn radius_enabled(&self) -> bool { self.radius_enabled || self.radius_client.is_some() }
+    /// Attach (or replace) the native RADIUS authenticator client (`--wifi-radius`).
+    pub fn set_radius_client(&mut self, client: Option<radius::RadiusClient>) -> Result<(), String> {
+        if client.is_some() && !self.aps.iter().any(|ap| ap.cfg.security.enterprise()) {
+            return Err("a RADIUS client needs an enterprise access point (mode=wpa2-ent or wpa3-ent)".into());
+        }
+        self.radius_client = client;
+        Ok(())
+    }
+    /// The EAP packets from the station since the last call, oldest first (the packet-level
+    /// contract: each is one complete EAP packet, code/identifier/length/type included).
+    pub fn take_radius_packets(&mut self) -> Vec<Vec<u8>> { std::mem::take(&mut self.radius_tx) }
+    /// The enterprise access point a host RADIUS packet or PMK belongs to: the first
+    /// enterprise one with a station associated (or the first enterprise one at all).
+    fn radius_ap(&self) -> Option<usize> {
+        self.aps.iter().position(|ap| ap.cfg.security.enterprise() && ap.state == StaState::Associated)
+            .or_else(|| self.aps.iter().position(|ap| ap.cfg.security.enterprise()))
+    }
+    /// One EAP packet from the host's RADIUS endpoint for the station.
+    pub fn receive_radius_packet(&mut self, packet: &[u8]) -> Result<(), String> {
+        if !self.radius_enabled() { return Err("the RADIUS relay is off (esp32sim_wifi_radius)".into()); }
+        if !(4..=radius::EAP_PACKET_MAX).contains(&packet.len()) {
+            return Err(format!("EAP packet must be 4..={} bytes", radius::EAP_PACKET_MAX));
+        }
+        let Some(i) = self.radius_ap() else { return Err("no enterprise access point".into()) };
+        if self.aps[i].state != StaState::Associated { return Err("no station is associated with the enterprise access point".into()); }
+        let at = self.clock_us + 2_000;
+        self.aps[i].send_eap_packet(packet, at);
+        Ok(())
+    }
+    /// The PMK from the host's RADIUS endpoint (an Access-Accept's MPPE-Send-Key, first
+    /// 32 bytes of the MSK): the access point starts its four-way handshake.
+    pub fn deliver_radius_pmk(&mut self, pmk: &[u8; 32]) -> Result<(), String> {
+        let Some(i) = self.radius_ap() else { return Err("no enterprise access point".into()) };
+        self.aps[i].deliver_radius_pmk(pmk, self.clock_us)
+    }
+    /// Step the native RADIUS client: queued EAP packets from the station go to it, its
+    /// answers go back to the station, and an accepted PMK is delivered to the access point.
+    fn radius_step(&mut self, now_us: u64) {
+        for i in 0..self.aps.len() { self.drain_ap_eap(i); }
+        let Some(client) = self.radius_client.as_mut() else { return };
+        for packet in std::mem::take(&mut self.radius_tx) { client.enqueue(packet); }
+        let (sta, bssid) = match self.aps.iter().find(|ap| ap.cfg.security.enterprise()) {
+            Some(ap) => (ap.sta, ap.cfg.bssid),
+            None => return,
+        };
+        let poll = client.poll(now_us, &sta, &bssid);
+        for packet in &poll.to_sta {
+            // the client implies the relay is on; a refusal here (station left) drops it
+            let _ = self.receive_radius_packet(packet);
+        }
+        if let Some(pmk) = &poll.pmk {
+            if let Err(e) = self.deliver_radius_pmk(pmk) {
+                eprintln!("[radius] PMK delivery refused: {e}");
+            }
+        }
     }
 
     /// Raw 802.11 ESP-NOW Action frames sent by the guest since the last call.
