@@ -415,6 +415,45 @@ fn wifi_sta_takes_the_clis_spec_and_reports_its_codes() {
     assert_eq!(sta(&p4c6, b"ssid=portal"), 0, "the C6 co-processor takes the station");
 }
 
+/// The enterprise RADIUS relay ABI: enabling needs an enterprise access point, the spec is
+/// ``/`enable=1`/`1`/`enable=0`/`0`, taking is empty until a station's EAP arrives, and
+/// receives/PMK deliveries are refused (1) before any station associates.
+#[test]
+fn wifi_radius_relay_reports_its_codes() {
+    // SAFETY: each emulator is live and used by this thread alone; the buffers are readable for the calls.
+    let wifi = |e: &Emu, spec: &[u8]| unsafe { esp32sim_wifi(e.0, spec.as_ptr(), spec.len()) };
+    let radius = |e: &Emu, spec: &[u8]| unsafe { esp32sim_wifi_radius(e.0, spec.as_ptr(), spec.len()) };
+    for board in ["none", "esp32c6"] {
+        let e = Emu::new(board, 4, 0);
+        assert_eq!(radius(&e, b""), 1, "{board}: no access point yet");
+        assert_eq!(wifi(&e, b"ssid=esp32sim,psk=esp32sim-pass,mode=wpa3-psk"), 0, "{board}: WPA3 access point");
+        assert_eq!(radius(&e, b""), 1, "{board}: a WPA3-PSK access point is not enterprise");
+        assert_eq!(wifi(&e, b"ssid=ent,mode=wpa2-ent"), 0, "{board}: enterprise access point");
+        assert_eq!(radius(&e, b"enable=2"), 1, "{board}: a bad spec");
+        assert_eq!(radius(&e, b"\xff"), 1, "{board}: not UTF-8");
+        assert_eq!(radius(&e, b""), 0, "{board}: on");
+        assert_eq!(radius(&e, b"enable=1"), 0, "{board}: on again");
+        // SAFETY: as above.
+        assert_eq!(unsafe { esp32sim_wifi_radius_take(e.0) }, 0, "{board}: nothing from the station yet");
+        assert!(unsafe { esp32sim_wifi_radius_ptr(e.0, 0) }.is_null(), "{board}: no packet 0");
+        assert_eq!(unsafe { esp32sim_wifi_radius_len(e.0, 0) }, 0, "{board}: no packet 0");
+        // SAFETY: as above; the packet is readable for its length.
+        assert_eq!(unsafe { esp32sim_wifi_radius_receive(e.0, [3, 1, 0, 4].as_ptr(), 4) }, 1, "{board}: no station associated");
+        assert_eq!(unsafe { esp32sim_wifi_radius_receive(e.0, [3, 1].as_ptr(), 2) }, 1, "{board}: too short");
+        assert_eq!(unsafe { esp32sim_wifi_radius_pmk(e.0, [7; 32].as_ptr(), 32) }, 1, "{board}: PMK with no station");
+        assert_eq!(unsafe { esp32sim_wifi_radius_pmk(e.0, [7; 16].as_ptr(), 16) }, 1, "{board}: a 16-byte key is neither PMK nor MSK");
+        assert_eq!(unsafe { esp32sim_wifi_radius(std::ptr::null_mut(), b"".as_ptr(), 0) }, 1, "{board}: null emulator");
+        assert_eq!(radius(&e, b"enable=0"), 0, "{board}: off again");
+        assert_eq!(unsafe { esp32sim_wifi_radius_receive(e.0, [3, 1, 0, 4].as_ptr(), 4) }, 1, "{board}: relay off");
+    }
+    let p4 = Emu::new("esp32p4", 2, 0);
+    assert_eq!(wifi(&p4, b"ssid=ent,mode=wpa2-ent"), 1, "the P4 has no radio");
+    assert_eq!(radius(&p4, b""), 1, "the P4 alone has no enterprise access point");
+    let p4c6 = Emu::new("esp32p4+c6", 2, 0);
+    assert_eq!(wifi(&p4c6, b"ssid=ent,mode=wpa2-ent"), 0, "the C6 co-processor takes the enterprise access point");
+    assert_eq!(radius(&p4c6, b""), 0, "and its RADIUS relay");
+}
+
 /// The page's WiFi demo (`web/wasm/fw/c6-wifi-station.json`): the committed station firmware of
 /// `examples/c6-wifi-station` on a bare C6, two access points and two networks around it. The
 /// scan lists all four, the station joins the first, takes its lease and pings the gateway, and
