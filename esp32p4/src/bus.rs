@@ -597,6 +597,7 @@ impl SocBus {
         if edges { self.board.advance_to(self.cycles); }
         self.periph.tick(cycles as u64);
         if self.uart_busy { self.pace_uart_input(cycles); }
+        if self.periph.etm.any_enabled() { self.irq_dirty |= self.periph.etm_dispatch(); }
         if !self.periph.gpio.g.input_changes.is_empty() { self.pcnt_edges(); }
         if edges { self.irq_dirty |= esp_soc::gpio::drain_board_inputs(&mut *self.board, &mut self.periph.gpio.g, &mut self.gpio_events, self.cycles); }
         if self.periph.spi2.dma_tx_pending.is_some() { self.spi2_dma_tx(); }

@@ -8,7 +8,7 @@
 
 use emu_core::{ClockDomain, ClockTree};
 use esp_periph::{device_set, mmio, Device, DeviceSet, Dispatch, Misc, RegRam, WriteEffect, NO_SOURCE};
-use esp_periph::{Efuse, Gdma, GpSpi, Gpio, Ledc, LedcLayout, Rng, Sha, SpiMem, Systimer, TimerGroup, Uart, UartLayout, UsbSerialJtag};
+use esp_periph::{Efuse, Etm, EtmLayout, EtmTask, Gdma, GpSpi, Gpio, Ledc, LedcLayout, Rng, Sha, SpiMem, Systimer, TimerGroup, Uart, UartLayout, UsbSerialJtag};
 use esp_periph::sdmmc::{Sdmmc, SdmmcLayout, SLOTS};
 use esp_periph::usb_otg::{Dwc2, Dwc2Config};
 use esp_periph::{RST_POWERON, RST_SW_CPU, RST_SW_SYS};
@@ -394,6 +394,7 @@ impl Default for GpioP4 { fn default() -> Self { Self::new() } }
 impl GpioP4 {
     pub fn new() -> Self {
         let mut g = Gpio::with_pins(57);
+        g.etm = true;
         g.strap = 0x30f;
         g.func_in_sel = [0x3f; 256];
         for (lo, hi) in IN_SEL_LOW { g.func_in_sel[lo..=hi].fill(0x3e); }
@@ -575,6 +576,8 @@ pub struct Peripherals {
     /// hw_ver1 soc/mcpwm_reg.h have the S3's offsets), output signals PWM0_CH0_A_PAD_OUT_IDX 89 and
     /// PWM1_CH0_A_PAD_OUT_IDX 95 (gpio_sig_map.h); their clock is PERI_CLK_CTRL20's (`mcpwm_clock`).
     pub mcpwm: [esp_periph::Mcpwm; 2],
+    /// ETM at 0x500D_5000 (DR_REG_SOC_ETM_BASE = HPPERIPH1 + 0x15000, reg_base.h hw_ver3:101,183).
+    pub etm: Etm,
     pub assist_debug: AssistDebug,
     /// WDEV_RND_REG: LP_SYSTEM_REG_RNG_DATA (0x501101A4) on rev < 3, LP_TRNG's RNG_DATA
     /// (0x50126004) on rev >= 3 (IDF v5.5.4 register/hw_ver1/soc/wdev_reg.h:16,
@@ -624,6 +627,7 @@ device_set! { Peripherals; clock: (clock) CPU_HZ, [(ClockDomain::Xtal, 9), (Cloc
     0x500c9 "PCNT" optional (pcnt) => [src::PCNT];
     0x500c0 "MCPWM0" optional (mcpwm[0]) => [src::PWM0];
     0x500c1 "MCPWM1" optional (mcpwm[1]) => [src::PWM0 + 1];
+    0x500d5 "SOC_ETM" (etm) => [];
     0x500d6 "INTMTX" (intmtx) => [];
     0x500e0 "GPIO" (gpio) => [src::GPIO_INTR0];
     0x500e1 "IO_MUX" (io_mux) => [];
@@ -681,7 +685,7 @@ impl Peripherals {
             spi0: MspiCache(flash_controller(false)), psram0: MspiCache(RegRam::new()), spi1: flash_controller(true), psram1: psram_controller(),
             sha: Sha::new(), intmtx: IntMatrix::new(), clic: Clic::default(), cache: Cache::new(), hp_sys: HpSys::default(), hp_clkrst: HpClkRst::new(),
             lp: LpAon::new(), ana_mst: AnaMst::default(), assist_debug: AssistDebug::default(), rng: Rng::new(),
-            spi2: GpSpi::new(), i2c1: esp_periph::i2c::I2c::new(), axi_dma: AxiDma::new(), ahb_dma: AhbDma::new(), i2s1: esp_periph::I2s::new_v2_p4(CPU_HZ), ledc: Ledc::new(LedcLayout::P4), pcnt: esp_periph::Pcnt::new(esp_periph::PcntLayout::P4), mcpwm: [Self::new_mcpwm(89), Self::new_mcpwm(95)],
+            spi2: GpSpi::new(), i2c1: esp_periph::i2c::I2c::new(), axi_dma: AxiDma::new(), ahb_dma: AhbDma::new(), i2s1: esp_periph::I2s::new_v2_p4(CPU_HZ), ledc: Ledc::new(LedcLayout::P4), pcnt: esp_periph::Pcnt::new(esp_periph::PcntLayout::P4), mcpwm: [Self::new_mcpwm(89), Self::new_mcpwm(95)], etm: Etm::new(EtmLayout::P4),
             misc: Misc::new(), spi_exec: false, psram_exec: false, clock: Self::new_clock(), cycle_base: 0, last_status: [0; 4],
         }
     }
@@ -718,6 +722,10 @@ impl Peripherals {
 
     pub fn write32(&mut self, addr: u32, v: u32) {
         let fx = mmio::write32(self, addr, v);
+        // HP_RST_EN1.REG_RST_EN_ETM (bit 31, hp_sys_clkrst_reg.h:3541) resets the ETM; enabling
+        // a channel discards fires from before it was enabled (0x500d5000 + enable words).
+        if addr == 0x500e_60c4 && v & (1 << 31) != 0 { self.etm.reset(); self.etm_drain_counters(); }
+        if (0x500d_5000..=0x500d_5014).contains(&addr) { self.etm_drain_counters(); }
         if addr == 0x500e_609c { self.ledc_clock(v); }
         if addr == 0x500e_6094 { self.mcpwm_clock(v); }
         if (0x500e_6054..=0x500e_605c).contains(&addr) { self.i2s1_clock(); }
@@ -806,6 +814,80 @@ impl Peripherals {
     pub fn now_ns(&self) -> u64 { ((self.cycle_base + self.clock.cycles()) as u128 * 1_000_000_000 / CPU_HZ as u128) as u64 }
 
     /// Advance every clocked device by `cycles` CPU cycles.
+
+    /// Drain every ETM source counter without firing (events predate the channel enable).
+    fn etm_drain_counters(&mut self) {
+        for g in &mut self.timg { for t in &mut g.t { t.alarm_fires = 0; } }
+        self.systimer.st.etm_fires = [0; 3];
+        for m in &mut self.mcpwm { m.etm_fires = [0; 12]; }
+    }
+
+    /// Run the tasks of every channel wired to `event`; true if a task may have moved a line.
+    fn etm_fire(&mut self, event: u8) -> bool {
+        let (tasks, n) = self.etm.take_tasks(event);
+        let mut changed = false;
+        for &tid in &tasks[..n] {
+            if let Some(task) = self.etm.decode_task(tid) { changed |= self.run_etm_task(task); }
+        }
+        changed
+    }
+
+    fn run_etm_task(&mut self, task: EtmTask) -> bool {
+        match task {
+            EtmTask::GpioSet(ch) => self.gpio.g.etm_gpio_task(ch, 0),
+            EtmTask::GpioClear(ch) => self.gpio.g.etm_gpio_task(ch, 1),
+            EtmTask::GpioToggle(ch) => self.gpio.g.etm_gpio_task(ch, 2),
+            EtmTask::GptimerStart { group, timer } => { self.timg[group as usize].t[timer as usize].config |= 1 << 31; false }
+            EtmTask::GptimerStop { group, timer } => { self.timg[group as usize].t[timer as usize].config &= !(1 << 31); false }
+            EtmTask::GptimerEnAlarm { group, timer } => { self.timg[group as usize].t[timer as usize].config |= 1 << 10; false }
+            EtmTask::GptimerReload { group, timer } => { let t = &mut self.timg[group as usize].t[timer as usize]; t.count = t.load; false }
+            EtmTask::GptimerCapture { group, timer } => { let t = &mut self.timg[group as usize].t[timer as usize]; t.latch = t.count; false }
+            EtmTask::McpwmSync { group, timer } => { self.mcpwm[group as usize].etm_sync(timer as usize); false }
+            EtmTask::McpwmPeriodUp { group, timer } => { self.mcpwm[group as usize].etm_period_up(timer as usize); false }
+            EtmTask::McpwmCmprUp { group, oper, cmp } => { self.mcpwm[group as usize].etm_cmpr_up(oper as usize, cmp as usize); false }
+            // The P4 layout decodes no ADC or DMA tasks (no SAR ADC model is mounted, and its
+            // DMA blocks do not run a bare LINK start here), so these arms are unreachable.
+            EtmTask::AdcSample(_) | EtmTask::AdcStart(_) | EtmTask::AdcStop(_) => false,
+            EtmTask::GdmaInStart(_) | EtmTask::GdmaOutStart(_) => false,
+        }
+    }
+
+    /// Fire every event the sources raised since the last dispatch: timer-group alarms (both
+    /// timers, every autoreload match counted), systimer compares, MCPWM matches, then GPIO
+    /// edges still queued for the pulse counter (peeked, not drained — `bus.rs` drains them
+    /// for PCNT right after). Runs in the bus tick round that delivered the events.
+    pub fn etm_dispatch(&mut self) -> bool {
+        let mut changed = false;
+        let on = self.etm.any_enabled();
+        for g in 0..2usize {
+            for t in 0..2usize {
+                let fires = std::mem::take(&mut self.timg[g].t[t].alarm_fires);
+                if on { for _ in 0..fires { changed |= self.etm_fire((53 + g * 2 + t) as u8); } }
+            }
+        }
+        let sys = std::mem::take(&mut self.systimer.st.etm_fires);
+        if on { for c in 0..3 { for _ in 0..sys[c] { changed |= self.etm_fire((57 + c) as u8); } } }
+        let mp = [std::mem::take(&mut self.mcpwm[0].etm_fires), std::mem::take(&mut self.mcpwm[1].etm_fires)];
+        if on {
+            for g in 0..2usize {
+                for t in 0..3usize {
+                    for _ in 0..mp[g][t] { changed |= self.etm_fire((63 + 36 * g + t) as u8); }
+                    for _ in 0..mp[g][3 + t] { changed |= self.etm_fire((66 + 36 * g + t) as u8); }
+                    for oper in 0..3usize { for cmp in 0..2usize { for _ in 0..mp[g][6 + oper * 2 + cmp] { changed |= self.etm_fire((69 + 36 * g + oper + 3 * cmp) as u8); } } }
+                }
+            }
+        }
+        if on && !self.gpio.g.input_changes.is_empty() {
+            let mut ids: Vec<u8> = Vec::new();
+            for &(pin, level) in &self.gpio.g.input_changes {
+                let (evts, n) = self.gpio.g.etm_event_ids(pin, level);
+                ids.extend_from_slice(&evts[..n]);
+            }
+            for id in ids { changed |= self.etm_fire(id); }
+        }
+        changed
+    }
+
     pub fn tick(&mut self, cycles: u64) { Dispatch::tick(self, cycles); }
     /// CPU cycles until the earliest device deadline, `u32::MAX` when nothing is armed.
     pub fn cycles_until_timer(&self) -> u32 { Dispatch::cycles_until_deadline(self) }
