@@ -560,3 +560,147 @@ fn radio_thread_bus_guest_secured_enhack_goes_out_encrypted() {
     assert_eq!(bus.radio154_take(), vec![(15, from_hex("4a2e42aabbccddeeff00110e070000000230a90c891d24ed56"))]);
     assert_eq!(bus.read32(RADIO + SECURITY_CTRL).unwrap() & 1, 0, "cleared at ACK_TX_DONE");
 }
+
+// ------------------------------------------- secured synthesised fallback ACK
+//
+// A secured version-2 request gets no *unsecured* synthesised ACK: the fallback goes
+// out secured only when TX security is still programmed at the turnaround for a frame
+// of the synthesised shape (level 5 / key-id mode 1 / nonzero key id copied from the
+// request, `GenerateEnhAck` + `enh_ack_set_security_addr_and_key`), and otherwise
+// nothing at all — IDF's generator-failure path. The counter is the model's tracked
+// last observed secured-TX counter + 1 (OT's is guest SRAM); the seeded TX below
+// (counter 0x01020304, the `SEC_PLAIN_HEX` frame) makes the synthesised counter
+// 0x01020305, and both KATs are Python-`cryptography` AESCCM over the header as
+// associated data with an empty payload (MIC-32 is all there is), key/nonce address
+// as in the TX vectors above.
+
+/// A version-2 secured AR data frame to short 0x0002 on PAN 0xabcd from short
+/// 0x0007: auxiliary header (level, key-id mode, counter 0x11223344, key id),
+/// optional header-termination IE, one payload byte and dummy MIC space.
+fn v2_secured(seq: u8, level: u8, key_id_mode: u8, key_id: u8, ie: bool) -> Vec<u8> {
+    let mut f = vec![0x69, 0xa8 | ((ie as u8) << 1), seq, 0xcd, 0xab, 0x02, 0x00, 0x07, 0x00];
+    f.push(level | (key_id_mode << 3));
+    f.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+    if key_id_mode == 1 { f.push(key_id); }
+    if ie { f.extend_from_slice(&HEADER_TERMINATION_2); }
+    f.push(0xaa);
+    f.resize(f.len() + if level == 6 { 8 } else { 4 }, 0);
+    f
+}
+
+/// Program the security block on the device directly, as
+/// `ieee802154_transmit_security_config` does (words of `program_security_mmio`).
+fn program_security_dev(r: &mut Ieee802154, offset: u32) {
+    r.write(SECURITY_ADDR0, 0x0506_0708);
+    r.write(SECURITY_ADDR1, 0x0102_0304);
+    for (i, w) in SEC_KEY_WORDS.iter().enumerate() {
+        r.write(SECURITY_KEY0 + 4 * i as u32, *w);
+    }
+    r.write(SECURITY_CTRL, 1 | (offset << 8));
+}
+
+/// Seed the tracked frame counter with one secured TX (counter 0x01020304): the
+/// frame goes out encrypted, TX_DONE clears the enable, STOP ends the ACK wait.
+fn seed_sec_counter(r: &mut Ieee802154) {
+    program_security_dev(r, 27);
+    let mut plain = from_hex(SEC_PLAIN_HEX);
+    plain.extend_from_slice(b"HelloThread!");
+    plain.resize(plain.len() + 8, 0);
+    let len = plain.len() as u64;
+    r.write(0xd0, 0x4081_6150);
+    r.write(0x00, CMD_TX_START);
+    r.tx_request.take();
+    r.tx_loaded(plain);
+    assert!(r.take_tx_started());
+    r.tick(64);
+    r.tick(air_cycles(PHY_OVERHEAD_BYTES + len + 2));
+    assert_eq!(r.events & EVENT_TX_DONE, EVENT_TX_DONE);
+    assert_eq!(r.read(SECURITY_CTRL) & 1, 0, "enable cleared at TX_DONE");
+    r.write(0x00, CMD_STOP);
+    assert_eq!(r.state, RadioState::Idle);
+    r.write(0x00, CMD_RX_START);
+}
+
+#[test]
+fn radio_thread_secured_v2_ar_gets_a_secured_synthesised_ack_when_programmed() {
+    let mut r = armed_rx();
+    seed_sec_counter(&mut r);
+    assert!(r.receive(&v2_secured(0x42, 5, 1, 2, false), -60, 200, None));
+    assert_eq!(r.state, RadioState::TxAck);
+    // the guest's RX_DONE programming, inside the turnaround window: offset 9 is
+    // this synthesised frame's payload offset (3 header + 6 auxiliary header)
+    program_security_dev(&mut r, 9);
+    assert_eq!(ack_on_air(&mut r), from_hex("0a20420d0503020102dfb73e0c"),
+        "secured synth ACK: counter 0x01020305, key id 2 copied, MIC-32 verifies under the programmed key");
+    assert_eq!(r.read(SECURITY_CTRL) & 1, 0, "enable cleared at ACK_TX_DONE");
+
+    // pending bit + IE-present mirror into the secured form too (offset 11 with HT2)
+    let mut r = armed_rx();
+    seed_sec_counter(&mut r);
+    r.set_frame_pending(0x0007, true);
+    assert!(r.receive(&v2_secured(0x42, 5, 1, 2, true), -60, 200, None));
+    program_security_dev(&mut r, 11);
+    assert_eq!(ack_on_air(&mut r), from_hex("1a22420d0503020102803f2e7e2198"));
+}
+
+#[test]
+fn radio_thread_unsecured_v2_ar_keeps_the_plain_synthesised_ack_even_when_programmed() {
+    let mut r = armed_rx();
+    assert!(r.receive(&v2_short(0x42, false, 0x0007), -60, 200, None));
+    program_security_dev(&mut r, 9);   // programmed, but the request was not secured
+    assert_eq!(ack_on_air(&mut r), vec![0x02, 0x20, 0x42], "plain synth ACK, unchanged");
+}
+
+#[test]
+fn radio_thread_secured_v2_ar_without_programmed_security_gets_no_synthesised_ack() {
+    // nothing programmed: no ACK on the air, no ACK_TX_DONE, the frame still handed up
+    let mut r = armed_rx();
+    assert!(r.receive(&v2_secured(0x42, 5, 1, 2, false), -60, 200, None));
+    assert_eq!(r.events & EVENT_RX_DONE, EVENT_RX_DONE);
+    r.tick(TURNAROUND + air_cycles(100));
+    assert!(!r.take_tx_started(), "withheld, not sent unsecured");
+    assert_eq!((r.state, r.ack_tx_count), (RadioState::Idle, 0));
+    assert_eq!(r.events & EVENT_ACK_TX_DONE, 0);
+
+    // a request a real generator would refuse also withholds, even programmed:
+    // level 6 (GenerateEnhAck requires ENC-MIC-32 for the ACK), key-id mode 0 and
+    // key id 0 (enh_ack_set_security_addr_and_key requires mode 1, key id != 0)
+    for (level, mode, key_id, offset) in [(6u8, 1u8, 2u8, 9u32), (5, 0, 0, 9), (5, 1, 0, 9), (5, 1, 2, 17)] {
+        let mut r = armed_rx();
+        seed_sec_counter(&mut r);
+        assert!(r.receive(&v2_secured(0x42, level, mode, key_id, false), -60, 200, None));
+        program_security_dev(&mut r, offset);   // the last case: offset disagrees with the synth frame
+        r.tick(TURNAROUND + air_cycles(100));
+        assert!(!r.take_tx_started(), "level {level} mode {mode} key id {key_id} offset {offset}: withheld");
+        assert_eq!((r.state, r.ack_tx_count), (RadioState::Idle, 0));
+        assert_eq!(r.read(SECURITY_CTRL) & 1, 0, "enable cleared with the teardown");
+    }
+}
+
+#[test]
+fn radio_thread_guest_enhack_still_wins_over_the_secured_synthesised_ack() {
+    // secured guest ACK (the existing KAT frame, level 6 counter 7 at offset 17):
+    // the guest frame goes out, not a synthesised one at counter last+1
+    let mut r = armed_rx();
+    seed_sec_counter(&mut r);
+    assert!(r.receive(&v2_secured(0x42, 5, 1, 2, false), -60, 200, None));
+    program_security_dev(&mut r, 17);
+    let mut enhack = from_hex("4a2e42aabbccddeeff00110e0700000002");
+    enhack.resize(enhack.len() + 8, 0);
+    r.write(0xd0, 0x4081_2000);
+    r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+    r.enhack_request.take();
+    r.enhack_loaded(enhack);
+    assert_eq!(ack_on_air(&mut r), from_hex("4a2e42aabbccddeeff00110e070000000230a90c891d24ed56"));
+
+    // and an *unsecured* guest ACK wins over withholding too: the guest's frame is
+    // the ACK, secured or not, exactly as programmed (here: no security at all)
+    let mut r = armed_rx();
+    assert!(r.receive(&v2_secured(0x42, 5, 1, 2, false), -60, 200, None));
+    let guest = vec![0x12, 0x22, 0x42, 0x80, 0x3f, 0xde];
+    r.write(0xd0, 0x4081_2000);
+    r.write(ENHACK_GENERATE_DONE_NOTIFY, 1);
+    r.enhack_request.take();
+    r.enhack_loaded(guest.clone());
+    assert_eq!(ack_on_air(&mut r), guest);
+}
