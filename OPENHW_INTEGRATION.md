@@ -1907,3 +1907,28 @@ controller library) still holds one central `connection`; two-link
 guest-central is unmodelled there. Raw ATT host events (`AttEvent`)
 carry no handle: with two links the raw session is the script-target
 link only, and its `Disconnected` end does not name a handle.
+
+## 33b. Limits close-out addendum (same day)
+
+- **Synth-ACK security** (supersedes the section-31 wording): the synthesised
+  fallback ACK now honours programmed TX security for secured version-2
+  requests — encrypted with the tracked last-observed counter + 1 when
+  level-5/mode-1 programming still stands at the turnaround, and withheld
+  entirely (IDF's generator-failure behaviour) otherwise; the counter remains
+  the one guest-SRAM parameter the model tracks rather than reads.
+- **Multi-link BLE** (`fix/multi-link`): the virtual/forwarded peer model
+  sustains 2 simultaneous ACL links (handles 1-2, per-link state, disconnect
+  isolation, per-handle CONN TX-power); guest-proven with a MicroPython
+  two-connection fixture. C3-full remains single-central-link.
+- **Classic connected TX power** (`ble-txpower-classic-conn`): connected-link
+  fixture on classic ESP32 in virtual/plain/compat (24 markers identical);
+  forwarded Connection/Disconnection events now drive the live handle for
+  TX-power hooks (bug fixed in `Session::observe_forwarded`).
+- **Gateway AP scoping** (`fix/gateway-apyield` follow-up): DHCP yield is
+  per-sender-client and VN withholding per AP-owned flow (owner client,
+  learned owner MACs, .1-sourced frames); unclaimed rooms unchanged. Guest-AP
+  e2e re-verified against the scoped gateway (1 attempt, 0 RSTs).
+- **Merge fix:** classic-conn forwarded test adapted to the multi-link
+  `&[u16]` TxPower API during integration.
+- Artifact rebuilt: `wasm/esp32sim-bridge.wasm` 4,874,929 bytes, SHA-256
+  `4860889a982f93b9b656d237411ba53bb4c54db62c18d933421b411734a4dde1`.
