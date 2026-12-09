@@ -172,6 +172,69 @@ fn sha256_block(h: &mut [u32; 16], w0: &[u32]) {
     h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f); h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(hh);
 }
 
+/// Streaming SHA-512 for host-side consumers (the classic secure-boot
+/// engine model): feed ciphertext chunks, finish with the standard
+/// 0x80 + length padding. Reuses the register model's compression.
+pub struct Sha512 { h: [u64; 8], buf: [u8; 128], buflen: usize, total: u64 }
+impl Sha512 {
+    pub fn new() -> Self {
+        Self { h: [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+                   0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179],
+               buf: [0; 128], buflen: 0, total: 0 }
+    }
+    fn block(&mut self, bytes: &[u8]) {
+        let mut w = [0u64; 16];
+        for (i, x) in w.iter_mut().enumerate() {
+            *x = u64::from_be_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
+        }
+        sha512_block(&mut self.h, &w);
+    }
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total = self.total.wrapping_add(data.len() as u64);
+        if self.buflen != 0 {
+            let take = (128 - self.buflen).min(data.len());
+            self.buf[self.buflen..self.buflen + take].copy_from_slice(&data[..take]);
+            self.buflen += take;
+            data = &data[take..];
+            if self.buflen == 128 {
+                let buf = self.buf;
+                self.block(&buf);
+                self.buflen = 0;
+            }
+        }
+        while data.len() >= 128 {
+            self.block(&data[..128]);
+            data = &data[128..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buflen = data.len();
+        }
+    }
+    pub fn finish(mut self) -> [u8; 64] {
+        let bits = self.total.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.buflen != 112 {
+            self.update(&[0]);
+        }
+        // append length without counting it in total
+        let mut lenb = [0u8; 16];
+        lenb[8..].copy_from_slice(&bits.to_be_bytes());
+        let mut buf = self.buf;
+        let n = self.buflen;
+        buf[n..n + 16].copy_from_slice(&lenb);
+        self.block(&buf);
+        let mut out = [0u8; 64];
+        for (i, v) in self.h.iter().enumerate() {
+            out[i * 8..i * 8 + 8].copy_from_slice(&v.to_be_bytes());
+        }
+        out
+    }
+}
+impl Default for Sha512 {
+    fn default() -> Self { Self::new() }
+}
+
 impl Device for Sha {
     fn read(&mut self, off: u32) -> u32 { Sha::read(self, off) }
     fn write(&mut self, off: u32, v: u32) -> WriteEffect { Sha::write(self, off, v); WriteEffect::NONE }
@@ -209,6 +272,25 @@ mod sha_tests {
         assert_eq!(digest(3, b"abc", 48), "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7");
         assert_eq!(digest(4, b"abc", 64), "ddaf35a193617abacc417349ae204131\
 12e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+    }
+
+    #[test]
+    fn sha512_streaming_matches_known_answer() {
+        let mut s = Sha512::new();
+        s.update(b"ab");
+        s.update(b"c");
+        let out: String = s.finish().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(out, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+        // long message crossing block and padding boundaries, chunked
+        // feeding must match the one-shot result over the same bytes
+        let msg: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        let mut s = Sha512::new();
+        for c in msg.chunks(7) {
+            s.update(c);
+        }
+        let mut s2 = Sha512::new();
+        s2.update(&msg);
+        assert_eq!(s.finish(), s2.finish());
     }
 
     #[test]
