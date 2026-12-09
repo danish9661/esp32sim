@@ -1820,3 +1820,52 @@ link reads fallback, set P12 → disconnect refuses → reset reseeds) plus the
 `vhci.rs` sequence extended (unobserved reconnect, handle-2 set then handle-1
 returns at fallback, no per-handle resurrection). No firmware rebuilt; no WASM
 /WIFI surface changed.
+
+## 33. Limits round: synth-ACK security, multi-link TX power, classic TX power (2026-12-08)
+
+Three agents off `afc81fa2`, integrated as merges `fix/synth-sec` (`d2bc83a1`),
+`txpower-multi` (`78436440`), `txpower-classic` (`375ac6b3`), plus a one-line
+merge fix in `esp-soc/src/ble/vhci.rs` tests (`on_link(Some((1, 0)))` for the
+`(handle, epoch)` signature).
+
+**Synthesised fallback ACK security.** Hybrid, IDF-faithful: for a secured
+version-2 request (level 5, key-id mode 1, key id != 0 — the only shape OT
+generates, `mac_frame.cpp GenerateEnhAck`) with `tx_security_en` still
+programmed at turnaround and fitting offset, the synthesised ACK is encrypted
+via the AES-CCM* path (counter = last observed secured counter + 1, else 0);
+otherwise it is withheld entirely (IDF's generator-failure behaviour, frame
+already handed up). The required frame counter/key selection live in guest
+SRAM (`esp_openthread_radio.c`), so the model tracks rather than reads them;
+a guest counter jump it never sees makes the synthesised counter lag (OT peers
+accept >= stored counter; a bad secured ACK would fail MIC, hence strict
+gating). Unsecured v2 and v0/v1 paths byte-unchanged; guest enhack always
+wins. 4 new KAT/withhold tests; two-instance OT proof re-run green on the
+rebuilt WASM (guestSeconds [30.3, 18.3], guestGeneratedEnhAcks [1,0]).
+
+**Multi-link TX power — Option B with evidence.** Simultaneous links are
+architecturally impossible today: single `HANDLE=1` + `connected: bool` in the
+virtual controller (second connect -> 0x0c), single `Option<Connection>` in
+C3 full mode, single-handle `Session::conn_handle`. No multi-link invented.
+Fixed instead: CONN slots dropped only on handle change, so an unobserved
+disconnect+reconnect kept the previous link's level (handle is always 1) —
+slots now key on `(handle, epoch)` (`Session::conn_link()`), with peer-level
+regression. Single-link model limit documented in `esp-soc/src/ble.rs`.
+
+**Classic TX power — fixture + bug fix.** New `examples/ble-tx-power-classic`
+(Bluedroid BLE-only broadcaster, IDF v5.5.4): initial 5, levels 0..7, every
+failure `ESP_ERR_INVALID_ARG` 258. Proven bug: CONN-without-link returned
+`ESP_FAIL` instead of the classic wrapper's 258 — fixed via per-chip
+`conn_refused_rc` in `TxPowerParams` (classic 0x102, others unchanged).
+`ble_tx_power_classic_virtual` test added; images committed. Limits: virtual
+mode only (no classic full-mode ground truth), connected classic CONN covered
+at unit level only.
+
+**Checks:** both Clippy steps (`-D warnings`) pass after the one-line merge
+fix; `ble` suite 19/19 (incl. classic + conn variants); C6 radio_thread +
+esp32sim-wasm suites green; `ble-hci-bumble-plain-proof` exit 0 c3/s3/c6/esp32;
+`thread-two-instance-proof` OK on rebuilt WASM; `wasm-test hello/c3/c6` pass;
+evidence-privacy passes.
+
+**Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 4,845,872 bytes, SHA-256
+`31810782a8732b0ebcd2e0a14d61a21c28406f5846b9d359bb4a8b65fad73358`, 125 exports;
+`wasm/openhw-bridge-exports.json` refreshed.

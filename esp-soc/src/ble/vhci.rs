@@ -639,7 +639,7 @@ mod tests {
         // not the C3 family's ESP_FAIL; on a live link the same set succeeds.
         assert_eq!(classic.set_legacy(0, 5, true, None), 0x102, "CONN_HDL0 before connect");
         assert_eq!(classic.get_legacy(0, true, None), TxPower::INVALID);
-        classic.on_link(Some(1));
+        classic.on_link(Some((1, 0)));
         assert_eq!(classic.set_legacy(1, 5, true, Some(1)), 0);
         assert_eq!(classic.get_legacy(1, true, Some(1)), 5);
     }
