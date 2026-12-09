@@ -1577,3 +1577,77 @@ after `0x2008`/`0x2009` (§18) — use compat mode 2 for that fixture
 Bumble) fails `smpJustWorksCompleted` at HEAD with and without this change.
 No RF timing/PHY is claimed anywhere here; Bumble's LocalLink is a simulated
 link layer, not radio.
+
+## 31. Caveat fixes: BLE plain mode, TX power, Thread security, guest-AP e2e (2026-12-08)
+
+Four agents in parallel worktrees off `e19a7e9a`; integrated as merges
+`fix/thread-security` (`e5886c86`), `fix/ble-mode0` (`6bccc348`),
+`fix/ble-txpower` (`9937e4aa`), plus the frontend guest-AP branch
+(`fix/guestap-e2e` `5e81a4cd`, merged frontend-side as `03c10567`).
+
+**BLE plain HCI mode 0 — proven, no engine bug.** Plain external forwarding
+(session mode 0 = WASM/frontend mode 1) works end-to-end with a real Bumble
+0.0.231 controller on C3/S3/C6 for both NimBLE fixtures and MicroPython:
+advertising → connection → LE Secure Connections → encrypted GATT read/write,
+with zero locally-answered commands (`bleLines: []`) and no guest SMP failure.
+Failures were harness-side only: a 10 s advertisement wait too short for the
+slow S3 guest, a mode-mapping footgun in the runner (now named modes +
+loud failure when forwarding did not actually engage), and a pairing-status
+check that reported failure unconditionally. New durable coverage:
+`wasm/openhw-probe/ble-hci-bumble-plain-proof.mjs` (one-command C3/S3/C6
+regression) and a Rust test pinning that session mode 0 never answers locally,
+including across guest reset. Classic ESP32 Bluedroid in plain mode remains
+blocked after `0x2008/0x2009` (pre-existing); compat mode covers that fixture.
+
+**BLE TX power — real bug fixed.** `esp_ble_tx_power_set_enhanced` was not
+hooked in the virtual controllers, so a real guest panicked in a reboot loop;
+legacy get returned a constant and set accepted invalid type/level/connection
+arguments. New `examples/ble-tx-power` NimBLE fixture (IDF 5.5.4, built for
+C3/S3/C6, images committed under `web/wasm/fw/public/`) exercises legacy +
+enhanced set/get, invalid arguments, and pre-init reads. The virtual
+controllers now model all four APIs per chip (DEFAULT/ADV/SCAN/INIT slots,
+DEFAULT fallback, connection slots gated on a live link, IDF error codes,
+reset on guest reset); virtual serial output is byte-identical to C3
+full-mode ground truth on C3/S3/C6. Four new ROM-gated tests in
+`cli/tests/ble.rs`. Connected-link TX power is unit-tested only (no fixture
+establishes a connection for it); classic ESP32 is params + unit tests only.
+
+**Thread MAC security — implemented (TX offload).** Per IDF 5.5.4 evidence, TX
+security is a programmed hardware offload (`OT_RADIO_CAPS_TRANSMIT_SEC` only;
+OT does no software TX crypto), while RX decryption is software above the MAC
+by design (no RX-security registers exist). The C6 model now runs AES-CCM*
+(RFC 3610, `esp-periph/src/crypto.rs`, Python-`cryptography` known-answer
+tests) at TX fetch when `tx_security_en` is set — aux header parsed exactly as
+`esp_ieee802154_frame.c`, guest SRAM stays plaintext, refusals raise
+`TX_ABORT/TX_SECURITY_ERROR` with the `TX_SEC_ERR_*` sub-reason, enable cleared
+at every terminal state as `ieee802154_sec_clear` does. Secured guest-generated
+enhanced ACKs are handled; the synthesised fallback ACK stays unsecured
+(documented deviation). Unmodified IDF `ot_cli` two-node attach re-verified
+3× in this work (both directions' secured frames pass the peer's MIC check).
+
+**Guest-AP `wifiSta` — dedicated gateway e2e added (frontend).**
+`tests/e2e/esp32sc-guestap-gateway.spec.js` + `tests/fixtures/esp32sc-guestap/`
+(Arduino SoftAP+HTTP sketch compiled in-browser): guest AP alone (no built-in
+AP), virtual station joins it over the air, Ethernet relay to the stock
+unified gateway room, HTTP GET returns the guest marker (`guestap-marker-7f3a`,
+lease `192.168.4.2`). Proven discrepancy vs. the original premise: the stock
+gateway hub intercepts UDP/67 and serves DHCP itself (guest AP's DHCPS is
+bypassed), and its virtual-network `.1` RSTs are echoed into the guest —
+both gateway-lane behaviours, absorbed by the spec's host-peer retry logic and
+documented in the fixture README; no runner or engine change was needed.
+
+**Checks on the integrated tree:** both Clippy steps (`-D warnings`) pass;
+`ble` suite 14/14 (incl. 4 TX-power), `goldens` 52/52 unchanged,
+C6/esp-periph/esp-soc/wasm suites green, other chip/core suites 1102 passed /
+0 failed; `ble-hci-bumble-plain-proof.mjs` exit 0 (C3/S3/C6);
+`wasm-test.mjs hello c3-hello c6-hello c6-energy-scan c6-contiki` pass;
+evidence-privacy passes. (One full-workspace `cargo test` invocation died
+mid-compile from a transient `target/release/build` disappearance under disk
+pressure — the same suites were then run green in bounded batches above; no
+test result was taken from the interrupted run.)
+
+**Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt (`wasm-opt -O3 -g`),
+4,842,590 bytes, SHA-256
+`2ee852c90949bb635a2bc1119391a9c49ef4984c65ea72772763b7e6c07bb3af`, 125 exports
+(unchanged surface; TX-power/security are internal model fixes).
+`wasm/openhw-bridge-exports.json` refreshed.
