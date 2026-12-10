@@ -454,6 +454,56 @@ fn ble_tx_power_conn_c3_full() {
     tx_power_conn_run(env!("CARGO_BIN_EXE_esp32sim-c3"), &rom, "c3", &["--ble", "full", "--ble-observe"]);
 }
 
+/// Two simultaneous centrals in C3 full mode: the `ble-two-link-conn` fixture
+/// re-advertises while connected, the guest lib assigns handles 1 and 2, each
+/// fresh CONN TX-power slot reads the DEFAULT fallback independently, and a
+/// scripted disconnect ends only the oldest link (its slot reads 255 while the
+/// survivor keeps its level). The two CONNECT_INDs carry distinct initiator
+/// addresses, as two real centrals would (the guest dedupes by InitA).
+#[test]
+#[ignore = "needs the ESP32-C3 mask ROM ELF fetched by CI"]
+fn ble_two_link_conn_c3_full() {
+    let rom = common::rom("esp32c3_rev3").to_str().unwrap().to_owned();
+    const FW: &str = "web/wasm/fw/public";
+    let script = common::tmp("ble-two-link-conn-script.txt");
+    std::fs::write(&script, "1 ble connect\n1.6 ble connect\n4 ble disconnect\n6.5 ble disconnect\n").unwrap();
+    let script = script.to_str().unwrap().to_owned();
+    let r = common::run(env!("CARGO_BIN_EXE_esp32sim-c3"), &[
+        "--rom", &rom, "--boot", "rom", "--flash-mb", "4", "--no-dump",
+        "--bootloader", &format!("{FW}/c3-ble-two-link-conn-bootloader.bin"),
+        "--ptable", &format!("{FW}/c3-ble-two-link-conn-ptable.bin"),
+        "--app", &format!("{FW}/c3-ble-two-link-conn.bin"),
+        "--ble", "full", "--ble-observe",
+        "--script", &script, "--max-seconds", "10",
+    ]);
+    for line in [
+        "twolink: pre-connect get_enh_conn1=255 get_default=11",
+        "twolink: pre-connect set_enh_conn1=P6 rc=-1 get_enh_conn1=255",
+        "twolink: pre-connect set_default=N3 rc=0 get_default=7",
+        "twolink: connect n=1 status=0 handle=1",
+        "twolink: fresh handle=1 get_enh_conn=7 get_default=7",
+        "twolink: set_conn handle=1 rc=0 get_enh_conn=10",
+        "twolink: connect n=2 status=0 handle=2",
+        "twolink: fresh handle=2 get_enh_conn=7 get_default=7",
+        "twolink: set_conn handle=2 rc=0 get_enh_conn=10",
+        "twolink: other_slot handle=1 get_enh_conn=10",
+        "twolink: disconnected handle=1 reason=531",
+        "twolink: after-disconnect handle=1 get_enh_conn=255",
+        "twolink: survivor handle=2 get_enh_conn=10",
+        "twolink: disconnected handle=2 reason=531",
+        "twolink: after-disconnect handle=2 get_enh_conn=255",
+    ] {
+        assert!(r.stdout.contains(line), "missing `{line}`:\n{}", r.stdout);
+    }
+    // One CONNECT_IND per central, each from its own initiator address.
+    let inds: Vec<String> = r.stderr.lines().filter(|l| l.contains("type=CONNECT_IND"))
+        .map(|l| l.split("pdu=").nth(1).unwrap()[4..6].to_string()).collect();
+    assert_eq!(inds, ["01", "02"], "{}", r.stderr);
+    assert!(!r.stdout.contains("Guru Meditation") && !r.stdout.contains("assert"), "{}", r.stdout);
+    assert!(r.stderr.contains("0 exceptions"), "{}", r.stderr);
+    assert!(!r.stderr.contains("[ble-error]") && !r.stderr.contains("still pending"), "{}", r.stderr);
+}
+
 #[test]
 #[ignore = "needs the ESP32-C3 mask ROM ELF fetched by CI"]
 fn ble_tx_power_conn_c3_virtual() {

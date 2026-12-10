@@ -1,0 +1,20 @@
+# No CONFIG_IDF_TARGET here: this fixture builds for esp32c3 (the C3 full-mode
+# controller under test); pass `-DIDF_TARGET=esp32c3` per build (see README.md).
+CONFIG_APP_REPRODUCIBLE_BUILD=y
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
+# The point of the fixture: the ESP32-C3 controller config must allow a second
+# simultaneous link. These are the ESP-IDF v5.5.4 defaults, stated explicitly:
+# 6 controller activities (adv + 2 connections + slack) and 3 NimBLE
+# connections. (MicroPython's ESP32-C3 board build caps activities lower,
+# which is why its two-link pattern cannot connect twice in full mode; the
+# controller trace evidence for that is in the fixture README.)
+CONFIG_BT_CTRL_BLE_MAX_ACT=6
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=3
