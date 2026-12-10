@@ -279,10 +279,10 @@ const S3_BLOCKS: [(u32, usize, u32); 11] = [
 /// RD_DIS bits in RD_REPEAT_DATA0 [6:0] protect BLK4..BLK10 read-out.
 const S3_RD_DIS_BIT0: u32 = 0x30;
 
-pub struct Efuse { pub ram: RegRam }
+pub struct Efuse { pub ram: RegRam, cmd: u32 }
 impl Efuse {
     pub fn new(mac: [u8; 6]) -> Self {
-        let mut e = Efuse { ram: RegRam::new() };
+        let mut e = Efuse { ram: RegRam::new(), cmd: 0 };
         e.ram.write(0x44, u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]));
         e.ram.write(0x48, ((mac[0] as u32) << 8 | mac[1] as u32) | (2 << 18));   // wafer_version_minor_lo = 2 (rev v0.2)
         e.ram.write(0x6c, 1);                                                    // blk_version_major = 1
@@ -295,6 +295,9 @@ impl Efuse {
     /// protection). Host-side `ram.read` bypasses this, as the raw dump
     /// load path requires.
     pub fn read(&self, off: u32) -> u32 {
+        if off == 0x1d4 {
+            return self.cmd; // host peek; Device::read takes it (busy-once)
+        }
         let rd_dis = self.ram.read(S3_RD_DIS_BIT0) & 0x7f;
         if rd_dis != 0 {
             for (blk, &(base, words, _)) in S3_BLOCKS.iter().enumerate().skip(4) {
@@ -321,6 +324,7 @@ impl Efuse {
     pub fn write(&mut self, off: u32, v: u32) {
         match off {
             0x1d4 => {
+                self.cmd = v;
                 // CMD: PGM_CMD burns synchronously; READ_CMD clears the
                 // programming window (espefuse emulate controller).
                 if v & 2 != 0 {
@@ -338,7 +342,12 @@ impl Efuse {
 }
 
 impl Device for Efuse {
-    fn read(&mut self, off: u32) -> u32 { Efuse::read(self, off) }
+    fn read(&mut self, off: u32) -> u32 {
+        if off == 0x1d4 {
+            return std::mem::take(&mut self.cmd);
+        }
+        Efuse::read(self, off)
+    }
     fn write(&mut self, off: u32, v: u32) -> WriteEffect { Efuse::write(self, off, v); WriteEffect::NONE }
 }
 
@@ -471,8 +480,10 @@ mod tests {
         e.write(0x00, 0x1111_1111);
         e.write(0x1d4, (3 << 2) | 2);
         assert_eq!(e.read(0x7c), 0xdead_beef | 1);
-        // CMD reads back 0 (synchronous), PGM window cleared by READ_CMD
-        assert_eq!(e.read(0x1d4), 0);
+        // CMD reads back the last write once (busy), then 0; READ_CMD
+        // clears the PGM window
+        assert_eq!(Device::read(&mut e, 0x1d4), (3 << 2) | 2);
+        assert_eq!(Device::read(&mut e, 0x1d4), 0);
         e.write(0x1d4, 1);
         assert_eq!(e.ram.read(0x00), 0);
     }

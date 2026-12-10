@@ -756,8 +756,9 @@ const SYSCON_DATE_ECO3: u32 = 0x1604_2000 | 1 << 31;
 // components/soc/esp32/register/soc/efuse_reg.h (RDATA/WDATA bases, CMD at
 // 0x104 with PGM_CMD bit 1 / READ_CMD bit 0, DEC_STATUS at 0x11c) and
 // components/efuse/esp32/esp_efuse_table.csv (per-field wr_dis/rd_dis,
-// mirrored in espefuse's esp32.yaml). Burns are synchronous (CMD always
-// reads back 0 — the ROM and IDF poll it the same way). The CONF
+// mirrored in espefuse's esp32.yaml). Burns complete synchronously, but
+// CMD reads back the written command once before clearing (the busy
+// window the ROM's anti-fault efuse-reload check polls for). The CONF
 // op_code word is stored but not gated on: IDF always sets it
 // (efuse_ll_set_conf_*_op_code), and gating it would only fake failures
 // for drivers that burn without it (documented scope cut).
@@ -768,6 +769,10 @@ pub struct ClassicEfuse {
     phys: [[u32; 8]; 4],
     /// Pending programming words (WDATA registers).
     wdata: [[u32; 8]; 4],
+    /// Last CMD write, readable once (the busy bit the ROM's anti-fault
+    /// reload check requires to read nonzero immediately after a write,
+    /// esp32_rev300_rom.elf _reload_efuses_and_check at 0x4000fca2).
+    cmd: u32,
 }
 const BLK_RDATA: [u32; 4] = [0x00, 0x38, 0x58, 0x78];
 const BLK_WDATA: [u32; 4] = [0x1c, 0x98, 0xb8, 0xd8];
@@ -786,7 +791,7 @@ const BLK0_FIELDS: [(usize, u32, u32, u32); 26] = [
 ];
 impl ClassicEfuse {
     pub(crate) fn new(mac: [u8; 6]) -> Self {
-        let mut e = ClassicEfuse { ram: RegRam::new(), phys: [[0; 8]; 4], wdata: [[0; 8]; 4] };
+        let mut e = ClassicEfuse { ram: RegRam::new(), phys: [[0; 8]; 4], wdata: [[0; 8]; 4], cmd: 0 };
         e.phys[0][1] = u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]);
         let mut crc = 0u8;
         for byte in mac {
@@ -982,17 +987,18 @@ impl SecureBootEngine {
     fn start(&mut self) {
         self.sha = Some(esp_periph::Sha512::new());
         self.result = 0;
-        for slot in [&mut self.iv, &mut self.data] {
-            for b in slot.iter_mut() {
-                // xorshift64 star, same shape as the WDEV RNG model
-                let mut x = self.rng;
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                self.rng = x;
-                *b = (x >> 32) as u8;
-            }
+        for b in self.iv.iter_mut() {
+            // xorshift64 star, same shape as the WDEV RNG model
+            let mut x = self.rng;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.rng = x;
+            *b = (x >> 32) as u8;
         }
+        // hash(NULL) after START feeds the data window: it must hold the
+        // same IV that rd_iv reads back from the IV registers.
+        self.data = self.iv;
     }
     fn hash(&mut self) {
         let sha = self.sha.get_or_insert_with(esp_periph::Sha512::new);
@@ -1001,6 +1007,11 @@ impl SecureBootEngine {
         }
     }
     fn obtain(&mut self) {
+        // A CHECK may already have finalized the abstract; OBTAIN after
+        // it must not overwrite it with an empty-stream digest.
+        if self.sha.is_none() {
+            return;
+        }
         let sha = self.sha.take().unwrap_or_default();
         let digest = sha.finish();
         for (i, w) in digest.as_chunks::<4>().0.iter().enumerate() {
@@ -1037,7 +1048,21 @@ impl Device for SecureBootEngine {
             0x1c4 if v & 1 != 0 => self.hash(),
             0x1c8 if v & 1 != 0 => self.obtain(),
             0x1cc if v & 1 != 0 => {
-                self.result = u32::from(self.abstract_ == self.expected);
+                // CHECK finalizes the running SHA itself (the ROM's
+                // new-unpack path checks without a prior OBTAIN);
+                // OBTAIN only materializes the same value for reading.
+                if let Some(sha) = self.sha.take() {
+                    let digest = sha.finish();
+                    for (i, w) in digest.as_chunks::<4>().0.iter().enumerate() {
+                        let mut x = *w;
+                        x.reverse();
+                        self.abstract_[i * 4..i * 4 + 4].copy_from_slice(&x);
+                    }
+                }
+                // The ROM's check_cond branches to the fail print on any
+                // nonzero result (esp32_rev300_rom.elf 0x4000f8be):
+                // hardware CHECK returns 0 on a match.
+                self.result = u32::from(self.abstract_ != self.expected);
             }
             0x1d0 if v & 1 != 0 => self.sha = None,
             _ => {}
@@ -1071,6 +1096,11 @@ impl SpiEncrypt {
     pub fn set_key(&mut self, key: [u8; 32], crypt_config: u32) {
         self.key = key;
         self.crypt_config = crypt_config;
+    }
+    /// The prepared (encrypted) block and its flash address, once START
+    /// has run: (address, buffer words).
+    pub fn prepared(&self) -> Option<(u32, [u32; 8])> {
+        self.done.then_some((self.addr & !31, self.buf))
     }
 }
 impl Device for SpiEncrypt {
@@ -1106,7 +1136,7 @@ impl Device for SpiEncrypt {
 impl Device for ClassicEfuse {
     fn read(&mut self, off: u32) -> u32 {
         match off {
-            0x104 => 0, // CMD: synchronous, always idle
+            0x104 => std::mem::take(&mut self.cmd), // CMD: busy once, then idle
             0x11c => self.dec_warnings(),
             0x10c => self.ram.read(0x108) & self.ram.read(0x110), // INT_ST = RAW & ENA
             _ => {
@@ -1125,6 +1155,7 @@ impl Device for ClassicEfuse {
     fn write(&mut self, off: u32, v: u32) -> WriteEffect {
         match off {
             0x104 => {
+                self.cmd = v & 3;
                 if v & 2 != 0 {
                     self.burn();
                 }
@@ -2324,11 +2355,11 @@ mod tests {
             Device::write(&mut eng, 0x140 + 4 * i as u32, u32::from_le_bytes(*w));
         }
         Device::write(&mut eng, 0x1cc, 1);
-        assert_eq!(Device::read(&mut eng, 0x180), 1);
+        assert_eq!(Device::read(&mut eng, 0x180), 0, "hardware CHECK returns 0 on a match");
         let first = Device::read(&mut eng, 0x140);
         Device::write(&mut eng, 0x140, first ^ 1);
         Device::write(&mut eng, 0x1cc, 1);
-        assert_eq!(Device::read(&mut eng, 0x180), 0);
+        assert_eq!(Device::read(&mut eng, 0x180), 1);
     }
 
     #[test]

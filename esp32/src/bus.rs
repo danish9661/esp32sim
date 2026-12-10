@@ -452,6 +452,22 @@ impl SocBus {
     }
     fn run_spi(&mut self) {
         self.periph.spi_exec = false;
+        // ROM SPI_Encrypt_Write programs each prepared block with a
+        // dedicated FLASH_PP whose W-register data the hardware replaces
+        // with the SPI_ENCRYPT buffer while DPORT_SPI_ENCRYPT_ENABLE
+        // (DPORT_SLAVE_SPI_CONFIG bit 8, IDF v5.5.4 dport_reg.h:1012-1014)
+        // is set — SPI_page_program still loads W from the caller's RAM
+        // buffer, which the hardware mux discards in this mode. Mirror
+        // the mux here: a dedicated PP at the prepared block's address,
+        // with encrypt-enable set, programs the buffer words instead.
+        if self.periph.dport.ram.read(0xc8) & (1 << 8) != 0 {
+            if let Some((addr, words)) = self.periph.spi_encrypt.prepared() {
+                let spi = &mut self.periph.spi1.0;
+                if spi.pending_cmd & (1 << 25) != 0 && spi.regs.read(4) & 0xff_ffff == addr {
+                    spi.w[..8].copy_from_slice(&words);
+                }
+            }
+        }
         self.periph.spi1.0.execute(&mut self.flash, &mut self.psram);
         for (memory, off, len) in std::mem::take(&mut self.periph.spi1.0.dirty) {
             if memory == esp_periph::DirtyMem::Flash { self.flash_written(off, len); }
