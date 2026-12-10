@@ -331,6 +331,16 @@ sendLine(node0, 'ot commissioner stop');
   const t = guestSeconds(node0);
   pumpUntil(node0, node1, () => guestSeconds(node0) > t + 3, { phase: 'phase4-settle', capGuestSec: 60, capNode: node0 });
 }
+// Diagnostic (also useful evidence): both ends' active datasets after
+// commissioning — the joiner's must be the commissioner's, received over DTLS.
+for (const n of [node0, node1]) {
+  const startLen = n.serial.length;
+  sendLine(n, 'ot dataset active');
+  pumpUntil(node0, node1, () => n.serial.slice(startLen).includes('Done'), { phase: 'phase4-dataset-dump', capGuestSec: 30, capNode: n });
+  const seg = n.serial.slice(startLen);
+  const lines = seg.split('\n').map((s) => s.trim()).filter((s) => /^(Active Timestamp|Channel|Channel Mask|Ext PAN ID|Mesh Local Prefix|Network Key|Network Name|PAN ID|PSKc|Security Policy):/.test(s));
+  console.log(`[phase4] ${n.label} dataset active:\n  ${lines.join('\n  ')}`);
+}
 sendLine(node1, 'ot thread start');
 let lastStateQuery = guestSeconds(node1);
 let stateQueryStartLen = -1;
