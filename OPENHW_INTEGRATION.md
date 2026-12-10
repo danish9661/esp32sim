@@ -2069,3 +2069,104 @@ evidence-privacy passes.
 **Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 5,152,423 bytes, SHA-256
 `97ccace351a4287e4990fb8dbe3a227af2717ec316dec5aa7008bb4dc2484e12`, 152 exports;
 `wasm/openhw-bridge-exports.json` refreshed.
+
+## 14. Host stats op, ESP32-CAM board wiring, one-wire/RMT spec (2026-12-10)
+
+No Rust change and no WASM rebuild in this step: the pinned bridge artifact
+above (md5 `a78668e2e02cb2bde6b9b7a4569453de`, SHA-256
+`97ccace3…e12`, 152 exports) already contains everything below except the
+one-wire/RMT capture named in the spec. Node `WebAssembly.Module.exports`
+confirms `esp32sim_jit_stats`, `esp32sim_jit_stat`,
+`esp32sim_bridge_gpio_schedule`, `esp32sim_new_bridge` and `esp32sim_load`
+are present, and that no `*rmt*`/`*onewire*` export exists.
+
+### JIT stats wiring (done, JS only)
+
+`esp32sim_jit_stats(e, out, out_len)` (`wasm/src/s3.rs`, 13 fields in
+`emu_core::JitStats::fields` order: jit_enabled, blocks_built, block_flushes,
+blocks_compiled, resident_blocks, translated_instructions,
+jit_retired_instructions, interpreted_instructions, fallbacks, cache_hits,
+code_bytes, fused_loop_fires, insn_count) was exported but unreachable from
+either host. `wasm/worker.js` now has a `stats` op: it allocates 13 u64s,
+calls the export, and replies `{jitStats:{field:count}, id}` (null plus a log
+line when there is no emulator/export, never a fabricated zero row). The same
+file had a pre-existing parse error at this revision — the `can` op block was
+missing its closing brace before `usb`, so the worker would not parse at all;
+fixed with the single missing `}` (verified by `node --check`). The frontend
+runner (`esp32sc-runner.ts`, direct-ABI, does not use `worker.js`) reads the
+same export once after boot and logs it; see the frontend commit.
+
+### Camera: real model exists, runner board arg was the blocker (done, JS only)
+
+The Rust side is complete, not a stub: `esp32::board::make_board("ai-thinker-cam")`
+attaches an OV2640 SCCB register model (`esp-soc/src/camera.rs`, replaying the
+public esp32-camera v2.1.4 transactions) plus I2S0/DMA DVP delivery; the public
+driver captures QQVGA RGB565 with `esp_camera_init=ESP_OK` in
+`esp32/tests/support/camera_fixture.rs` (EX232), and host JPEG delivery is
+EX256. `BridgeBoard` forwards `set_camera_picture`/`set_camera_jpeg`/
+`camera_frame_with_clock` to the inner board, and a host still enters via
+`esp32sim_load(kind=7)` (BMP/PPM or baseline JPEG, `esp-soc/src/load.rs`) or
+`esp32sim_in_bin` type-3 RGBA. The frontend runner instead created the cam
+board with board arg `'esp32'` (bare dev board, no sensor attached), so SCCB
+probe found nothing and the guest returned `ESP_ERR_NOT_SUPPORTED` (0x106).
+Fix in `esp32sc-runner.ts`: the `esp32cam` chip preset now uses board arg
+`'ai-thinker-cam'` and, before boot, loads a deterministic 160×120 PPM host
+still with `esp32sim_load(kind=7)` (logged rc). Absent a picture the engine
+delivers black frames; limits remain: fixed approximate 10 FPS, raw
+RGB565/YUV422 or host-supplied baseline JPEG only (no encoder/decoder/scaler,
+no per-PCLK timing). The retired esp32-emu cell's byte-pattern assertion
+(`buf[i] == i & 0xff`) described that engine's fabricated pattern, not this
+model's RGB565 conversion of the host still, so it is not reused here.
+
+### One-wire / RMT: spec only (no export to wire)
+
+Verified absent: no RMT/one-wire transaction export in `emu-core`, `esp-soc`
+or the WASM (152 exports scanned). What exists today:
+
+- `BoardModel::rmt_frame(pin, bits)` (`esp-soc/src/board.rs:39`) is the only
+  RMT observation point. The `Ws2812` device model consumes it
+  (`esp-soc/src/devices/ws2812.rs`), but `BridgeBoard::rmt_frame`
+  (`wasm/src/host_bridge.rs`) forwards to the inner board **without capture**,
+  so a generic host runner on a bare board cannot observe guest RMT TX
+  (NeoPixel) frames at all.
+- `esp32sim_bridge_gpio_schedule` (10-byte `u64le cycle, u8 pin, u8 level`
+  records, strictly-future cycles only) can place bit-banged replies on the
+  exact virtual-cycle timeline, and `esp32sim_bridge_gpio_take` captures guest
+  start edges with cycle stamps. Proven for the timeline itself
+  (`wasm/openhw-probe/onewire-schedule-proof.mjs`, s3/c3/c6 green), but a
+  stock-timing DHT22 decode is **not** proven: `onewire-dht22-proof.mjs` on S3
+  read garbage with checksum KO (`openhw-s3-onewire-dht22-evidence.json`,
+  allGreen:false) because the guest GPIO polling loop costs more than the
+  26/70 µs pulse widths. Wiring this into a frontend DHT22/DS18B20 cell today
+  would claim a decode the engine evidence contradicts.
+
+Smallest honest implementation, when scheduled (Rust, needs a bridge rebuild
+per §7 recipe, then the usual three-mirror md5 sync and spec pin update):
+
+1. `wasm/src/host_bridge.rs`: capture `rmt_frame` in `BridgeState` (bounded
+   queue of pin + packed bits, drop-oldest like the GPIO edge ring) and add
+   `esp32sim_bridge_rmt_take(e, ptr, cap) -> records` (suggest
+   `u64-ish seq u16, u8 pin, u8 flags, u16 bit_count, bits packed LSB-first`),
+   plus a unit test at the `BridgeBoard` level mirroring the existing
+   `Ws2812` capture test in `esp-soc/src/devices/ws2812.rs`.
+2. Runner side (`esp32sc-runner.ts`): drain `rmt_take` per tick and publish
+   decoded bits to the wired NeoPixel/WS2812 host model (the same class of
+   publish the I2C/SPI txn taps already do); only then may a NeoPixel cell
+   drop its skip.
+3. DHT22/DS18B20 need a different piece — a board-level 1-wire device model
+   (guest edges in via `gpio_output_at`/`uses_gpio_waveform`, replies timed by
+   the bus clock, as `Ws2812` receives RMT), because host-side scheduling
+   cannot beat the guest polling granularity. Do not fake it with widened
+   pulses in a product cell.
+
+### WiFi gateway limit text (verified stale for classic, corrected in registry)
+
+`esp32sc-runner.ts` already implements the opt-in unified-gateway frame relay
+(`startGateway`, board attrs `gateway:1`/`gatewayUrl`, off by default with no
+socket and no ABI call) and the frontend cell
+`tests/e2e/esp32sc-gateway.spec.js` proves AP join + DHCP + HTTP through it
+on the classic board. The registry's `no-wifi-gateway` detail ("not bridged
+by this runner") is therefore wrong for the classic/esp32cam families; the
+registry text now says so. S3/C3/C6 share the same runner code path but have
+no frontend gateway cell yet, so their limit detail says exactly that instead
+of claiming the transport is unwired.
