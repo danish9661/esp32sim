@@ -1,7 +1,7 @@
 use super::*;
 
 fn config() -> ApConfig {
-    ApConfig { ssid: "esp32sim".into(), bssid: [2, 0x53, 0x49, 0x4d, 0, 1], channel: 6, psk: None, epoch_s: None }
+    ApConfig { ssid: "esp32sim".into(), bssid: [2, 0x53, 0x49, 0x4d, 0, 1], channel: 6, psk: None, epoch_s: None, security: ApSecurity::Open, sae_id: None }
 }
 
 fn station_frame(fc: u16, payload: &[u8]) -> Vec<u8> {
@@ -209,6 +209,114 @@ fn ap_configuration_keeps_defaults_and_recognizes_aliases() {
             assert_eq!(cfg.bssid, [2, 0xab, 0xcd, 0, 0x12, 0xff]);
         }
     }
+}
+
+#[test]
+fn ap_configuration_modes() {
+    use ApSecurity::*;
+    for (spec, want) in [
+        ("ssid=x", Open),
+        ("ssid=x,psk=12345678", Wpa2Psk),
+        ("ssid=x,psk=12345678,mode=wpa2-psk", Wpa2Psk),
+        ("ssid=x,psk=12345678,mode=wpa3-psk", Wpa3Psk),
+        ("ssid=x,psk=12345678,mode=wpa2-wpa3-psk", Wpa2Wpa3Psk),
+        ("ssid=x,psk=12345678,mode=mixed", Wpa2Wpa3Psk),
+        ("ssid=x,mode=wpa2-ent", Wpa2Ent),
+        ("ssid=x,mode=wpa3-ent", Wpa3Ent),
+        ("ssid=x,psk=12345678,mode=wpa3-psk,sae_id=home", Wpa3Psk),
+    ] {
+        assert_eq!(ApConfig::parse(spec).unwrap().security, want, "{spec}");
+    }
+    for spec in [
+        "ssid=x,mode=wpa3-psk",                       // SAE needs the passphrase
+        "ssid=x,mode=wpa2-wpa3-psk",
+        "ssid=x,mode=open,psk=12345678",
+        "ssid=x,mode=wpa2-ent,psk=12345678",          // enterprise takes no passphrase
+        "ssid=x,mode=wpa3-ent,psk=12345678",
+        "ssid=x,mode=wpa4-psk",
+        "ssid=x,mode=wpa2-psk,sae_id=home",           // sae_id only with a WPA3-Personal mode
+        "ssid=x,mode=enterprise,sae_id=home",
+    ] {
+        assert!(ApConfig::parse(spec).is_err(), "accepted {spec}");
+    }
+    let cfg = ApConfig::parse("ssid=x,psk=12345678,mode=wpa3-psk,sae_id=home").unwrap();
+    assert_eq!(cfg.sae_id.as_deref(), Some("home"));
+}
+
+/// An enterprise access point end to end at the engine level: open auth, association,
+/// the identity request, EAP packets through the host queue both ways, the PMK delivery,
+/// then the four-way handshake from that PMK and a DHCP-leased data path.
+#[test]
+fn enterprise_ap_relays_eap_and_accepts_the_delivered_pmk() {
+    let cfg = ApConfig::parse("ssid=ent,mode=wpa2-ent").unwrap();
+    assert_eq!(cfg.security, ApSecurity::Wpa2Ent);
+    let mut link = StationLink::default();
+    link.attach(Some(VirtualAp::new(cfg, false)), Some(crate::net::VirtualNet::new(false)));
+    link.set_radius_enabled(true).unwrap();
+    let bssid = link.ap().unwrap().cfg.bssid;
+    let sta = [2, 3, 4, 5, 6, 7];
+    // open authentication, then association offering AKM 1 (802.1X)
+    link.station_tx(&station_frame(11 << 4, &[0, 0, 1, 0, 0, 0]), 0);
+    let mut assoc = vec![0x21, 0x04, 10, 0, 0, 3];
+    assoc.extend_from_slice(b"ent");
+    assoc.extend_from_slice(&[48, 20, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 4, 1, 0, 0, 0x0f, 0xac, 1, 0, 0]);
+    link.station_tx(&station_frame(0, &assoc), 1_000);
+    let ap = link.ap().unwrap();
+    assert_eq!(ap.state, StaState::Associated);
+    assert_eq!(ap.eap_state, EapState::AwaitingIdentity);
+    assert!(ap.queue.iter().any(|a| a.frame.len() > 32 && a.frame[30..32] == [0x88, 0x8e]), "identity request queued");
+    // the station answers with an EAP Response/Identity: it lands in the host queue
+    let eap_identity = [2, 0, 0, 10, 1, b'b', b'o', b'b', b'@', b'x'];
+    let mut dot1x = vec![2, 0, 0, 0];
+    dot1x.extend_from_slice(&eap_identity);
+    let dot1x_len = (dot1x.len() - 4) as u16;
+    dot1x[2..4].copy_from_slice(&dot1x_len.to_be_bytes());
+    let mut payload = vec![0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e];
+    payload.extend_from_slice(&dot1x);
+    link.station_tx(&station_frame(0x0108, &payload), 2_000);
+    assert_eq!(link.take_radius_packets(), vec![eap_identity.to_vec()]);
+    // the host answers with an EAP Success, then delivers the PMK (MSK form)
+    let pmk = [0x07; 32];
+    link.receive_radius_packet(&[3, 1, 0, 4]).unwrap();
+    link.deliver_radius_pmk(&pmk).unwrap();
+    let ap = link.ap().unwrap();
+    assert_eq!(ap.eap_state, EapState::Done);
+    assert_eq!(ap.wpa.state, WpaState::AwaitingMessage2);
+    assert_eq!(ap.wpa.akm, Akm::Ent);
+    let m1 = ap.queue.iter().rev().find(|a| a.frame.len() > 40 && a.frame[30..32] == [0x88, 0x8e]).expect("message 1").frame.clone();
+    let m1_body = &m1[32..];
+    assert_eq!(u16::from_be_bytes([m1_body[5], m1_body[6]]) & 7, 2, "802.1X descriptor version 2");
+    let mut anonce = [0u8; 32];
+    anonce.copy_from_slice(&m1_body[17..49]);
+    // message 2 under the delivered PMK (SHA-1 hierarchy), then 3 and 4
+    let snonce = [0x5au8; 32];
+    let ptk = pairwise_keys(&pmk, bssid, sta, anonce, snonce);
+    let mut m2 = vec![0u8; 99];
+    m2[0] = 2; m2[1] = 3;
+    m2[2..4].copy_from_slice(&95u16.to_be_bytes());
+    m2[4] = 2;
+    m2[5..7].copy_from_slice(&0x010au16.to_be_bytes());
+    m2[9..17].copy_from_slice(&m1_body[9..17]);
+    m2[17..49].copy_from_slice(&snonce);
+    let mic = esp_periph::crypto::hmac_sha1(&ptk[..16], &m2);
+    m2[81..97].copy_from_slice(&mic[..16]);
+    let mut payload = vec![0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e];
+    payload.extend_from_slice(&m2);
+    link.station_tx(&station_frame(0x0108, &payload), 3_000);
+    assert_eq!(link.ap().unwrap().wpa.state, WpaState::AwaitingMessage4);
+    let mut m4 = vec![0u8; 99];
+    m4[0] = 2; m4[1] = 3;
+    m4[2..4].copy_from_slice(&95u16.to_be_bytes());
+    m4[4] = 2;
+    m4[5..7].copy_from_slice(&0x030au16.to_be_bytes());
+    let mut payload = vec![0xaa, 0xaa, 3, 0, 0, 0, 0x88, 0x8e];
+    payload.extend_from_slice(&m4);
+    link.station_tx(&station_frame(0x0108, &payload), 4_000);
+    assert_eq!(link.ap().unwrap().wpa.state, WpaState::Installed);
+    // a second PMK delivery is refused, and the relay gates on enterprise APs existing
+    assert!(link.deliver_radius_pmk(&pmk).is_err());
+    let mut plain = StationLink::default();
+    assert!(plain.set_radius_enabled(true).is_err());
 }
 
 #[test]

@@ -102,6 +102,29 @@ impl esp_soc::SocBus for SocBus {
     fn receive_ethernet_frame(&mut self, frame: &[u8]) -> Result<(), String> {
         self.periph.wifi.link.receive_relay_frame(frame)
     }
+    fn set_wifi_radius(&mut self, enabled: bool) -> Result<(), String> {
+        let r = self.periph.wifi.link.set_radius_enabled(enabled);
+        self.periph.refresh_work();
+        r
+    }
+    fn take_wifi_radius_packets(&mut self) -> Vec<Vec<u8>> {
+        self.periph.wifi.link.take_radius_packets()
+    }
+    fn receive_wifi_radius_packet(&mut self, packet: &[u8]) -> Result<(), String> {
+        let r = self.periph.wifi.link.receive_radius_packet(packet);
+        self.periph.refresh_work();
+        r
+    }
+    fn deliver_wifi_radius_pmk(&mut self, pmk: &[u8; 32]) -> Result<(), String> {
+        let r = self.periph.wifi.link.deliver_radius_pmk(pmk);
+        self.periph.refresh_work();
+        r
+    }
+    fn set_wifi_radius_client(&mut self, client: esp_soc::wifi::radius::RadiusClient) -> Result<(), String> {
+        let r = self.periph.wifi.link.set_radius_client(Some(client));
+        self.periph.refresh_work();
+        r
+    }
     fn set_mac(&mut self, mac: [u8; 6]) {
         // BLK1 words 0x44/0x48 hold the factory MAC (esp_periph::Efuse::new layout); keep the
         // rest of word 0x48 (the bits efuse_c3 leaves over the MAC bytes).

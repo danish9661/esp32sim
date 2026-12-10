@@ -272,6 +272,63 @@ as the option leaves it out, and `host_log` says why. 0, or 1 without the access
 text the option would refuse (an unknown key, two networks on one BSSID, more than 32), with the
 reason on `host_log` and the networks unchanged ([EX267](evidence/wifi-nearby-wasm/README.md)).
 
+## WPA3 and Wi-Fi Enterprise
+
+The `--wifi` spec's `mode=` (and therefore `esp32sim_wifi`'s) selects how a station proves
+itself; with no `mode=` a passphrase is WPA2-PSK and no passphrase is open, as before:
+
+| `mode=` | AKMs advertised | PMK from | 4-way handshake |
+|---|---|---|---|
+| `wpa2-psk` (default with `psk=`) | PSK (2) | PBKDF2 passphrase | SHA-1 PRF, HMAC-SHA1 MIC, descriptor v2 |
+| `wpa3-psk` | SAE (8) | SAE exchange | SHA-256 PRF, AES-CMAC MIC, descriptor v0 |
+| `wpa2-wpa3-psk` (`mixed`) | PSK (2), SAE (8) | SAE if the station completed it, else the passphrase | by the negotiated AKM |
+| `wpa2-ent` | 802.1X (1) | the host (below) | SHA-1 PRF, HMAC-SHA1 MIC, descriptor v2 |
+| `wpa3-ent` | 802.1X-SHA256 (5) | the host (below) | SHA-256 PRF, AES-CMAC MIC, descriptor v3 |
+
+WPA3-Personal (`wpa3-psk`, `wpa2-wpa3-psk`) is answered by the emulator itself: SAE commit
+and confirm over group 19 (P-256), Hash-to-Element when the station asks for it (auth status
+126, which ESP-IDF's `WPA3_SAE_PWE_BOTH`/`HASH_TO_ELEMENT` do because the beacon's RSNX
+element advertises SAE H2E capability) and hunting-and-pecking otherwise, then the 4-way
+handshake above and DHCP. Group 20 (P-384) is answered for hunting-and-pecking only (ESP-IDF
+offers group 19 only, and its H2E form needs SHA-384 HKDF plus a P-384 SSWU Z, which IDF's
+`sae.c` does not implement either). An optional `sae_id=` names the H2E password identifier
+the access point expects. FFC groups, SAE-PK, OWE and FT are not answered (a commit for them
+is refused, status 77/1). SAE commit randomness is derived deterministically from the
+passphrase, SSID and both MACs, as the emulator's WPA2 nonces are — right for a test access
+point, not a production one. Protected management frames are negotiated (and an IGTK is
+delivered in message 3) but, as with CCMP data here, management frames themselves are not
+actually protected: the air carries them in the clear behind the same plaintext framing the
+WPA2 path uses.
+
+Enterprise modes (`wpa2-ent`, `wpa3-ent`) do no EAP themselves: the access point asks for
+the station's identity after association, then passes every EAP packet between the station
+and the host untouched, and starts the 4-way handshake only when the host delivers the PMK.
+The engine never sees a RADIUS server address or shared secret; a host outside the emulator
+(the gateway) speaks RADIUS to a real server and moves EAP packets and keys across this
+contract, mirroring the Ethernet relay's shape:
+
+| export | effect |
+|---|---|
+| `esp32sim_wifi_radius(e, ptr, len)` | spec ``/`enable=1`/`1` enables, `enable=0`/`0` disables; 0, or 1 with the reason on `host_log` |
+| `esp32sim_wifi_radius_take(e)` | drain EAP packets from the station; returns the count |
+| `esp32sim_wifi_radius_ptr(e, index)` / `_len(e, index)` | one drained packet's bytes/length; valid until the next take |
+| `esp32sim_wifi_radius_receive(e, ptr, len)` | hand one complete EAP packet (4–2048 bytes) from the host to the station; 0, or 1 |
+| `esp32sim_wifi_radius_pmk(e, ptr, len)` | deliver the PMK (32 bytes) or MSK (64 bytes, first 32 used); starts the handshake; 0, or 1 |
+
+Each packet is one complete EAP packet (code, identifier, length, type), oldest first, no
+802.1X or 802.11 framing. The expected gateway sequence per authentication: enable the relay
+(after `esp32sim_wifi` with an enterprise mode, before or after boot); forward each taken
+packet into an Access-Request (echoing `State`); forward each answer's EAP packet back with
+`_receive`; on Access-Accept, deliver the MSK from the MPPE-Send-Key/Recv-Key attributes
+with `_pmk` (after handing the station the EAP-Success if the answer carried one — if it
+did not, the authenticator sends a Success itself, with the next identifier, before message
+1). One station at a time, as everywhere here. The worker carries the same contract:
+`{op:'wifi-radius', id, spec}` → `{wifiRadiusDone:id, ok}`, packets arrive as
+`{radiusEap: ArrayBuffer}` messages, `{op:'wifi-radius-rx', id, data}` →
+`{wifiRadiusRxDone:id, ok, rc}`, `{op:'wifi-radius-pmk', id, data}` →
+`{wifiRadiusPmkDone:id, ok, rc}`. On the CLI the same queue is driven by the built-in
+RADIUS client instead: `--wifi-radius HOST:PORT,secret=SECRET` with an enterprise `--wifi`.
+
 ## Host Ethernet relay
 
 S3, C3 and C6 provide an optional Ethernet transport behind their virtual AP.

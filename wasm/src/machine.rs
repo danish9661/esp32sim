@@ -37,6 +37,12 @@ pub(super) trait MachineApi {
     /// station's host (`StationLink::sta_relayed`); beside access points it is a host on the
     /// guest's network in its own right.
     fn attach_wifi_station(&mut self, cfg: esp_soc::wifi::sta::StaConfig) -> Result<(), String> { self.bus().attach_wifi_station(cfg) }
+    /// The packet-level RADIUS relay for an enterprise AP (`esp32sim_wifi_radius*`):
+    /// EAP packets pass between the station and the host; the PMK comes back by delivery.
+    fn set_wifi_radius(&mut self, enabled: bool) -> Result<(), String> { self.bus().set_wifi_radius(enabled) }
+    fn take_wifi_radius_packets(&mut self) -> Vec<Vec<u8>> { self.bus().take_wifi_radius_packets() }
+    fn receive_wifi_radius_packet(&mut self, packet: &[u8]) -> Result<(), String> { self.bus().receive_wifi_radius_packet(packet) }
+    fn deliver_wifi_radius_pmk(&mut self, pmk: &[u8; 32]) -> Result<(), String> { self.bus().deliver_wifi_radius_pmk(pmk) }
     /// The station's Ethernet frames into `tap`, and from it to the page as the machine runs (the
     /// Network panel of a `--web` run with `--wifi`).
     fn net_monitor(&mut self, tap: esp_soc::netcap::NetTap) -> Result<(), String>;
@@ -192,6 +198,11 @@ impl<R: esp32p4::Revision> MachineApi for esp32p4::coproc::CoSim<R> {
     fn add_wifi_ap(&mut self, cfg: esp_soc::wifi::ApConfig) -> Result<(), String> { self.c6.borrow_mut().m.bus.add_wifi_ap(cfg) }
     /// The C6 has the radio and so the station that joins the guest's access point.
     fn attach_wifi_station(&mut self, cfg: esp_soc::wifi::sta::StaConfig) -> Result<(), String> { self.c6.borrow_mut().m.bus.attach_wifi_station(cfg) }
+    /// The enterprise access point is the C6's, as its WiFi is.
+    fn set_wifi_radius(&mut self, enabled: bool) -> Result<(), String> { self.c6.borrow_mut().m.bus.set_wifi_radius(enabled) }
+    fn take_wifi_radius_packets(&mut self) -> Vec<Vec<u8>> { self.c6.borrow_mut().m.bus.take_wifi_radius_packets() }
+    fn receive_wifi_radius_packet(&mut self, packet: &[u8]) -> Result<(), String> { self.c6.borrow_mut().m.bus.receive_wifi_radius_packet(packet) }
+    fn deliver_wifi_radius_pmk(&mut self, pmk: &[u8; 32]) -> Result<(), String> { self.c6.borrow_mut().m.bus.deliver_wifi_radius_pmk(pmk) }
     /// The C6 has the station; the P4's web push, which the page drains, carries its frames.
     fn net_monitor(&mut self, tap: esp_soc::netcap::NetTap) -> Result<(), String> {
         self.c6.borrow_mut().m.bus.set_net_tap(tap.clone())?;

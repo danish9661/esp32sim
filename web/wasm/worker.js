@@ -49,6 +49,7 @@ function drainRadio154() {
     postMessage({ radio154: buf, radio154Ch: ch }, [buf]);
   }
 }
+<<<<<<< HEAD
 // The guest's TWAI/CAN controllers (docs/wasm.md): frames a controller starts sending are
 // posted as { can: [{ ctrl, id, ext, rtr, fd, brs, len, data }] } after each run slice
 // (data is the payload byte array, len its length), and { op: 'can', id, ctrl, canId,
@@ -75,11 +76,31 @@ function drainCan() {
     });
   }
   postMessage({ can: frames });
+=======
+// The enterprise access point's EAP pass-through (docs/wasm.md, "WPA3 and Wi-Fi
+// Enterprise"): EAP packets from the station are posted as { radiusEap } after each run
+// slice while the relay is on; { op: 'wifi-radius-rx', data } hands one of the host's
+// answers back, and { op: 'wifi-radius-pmk', data } delivers the PMK/MSK from its
+// Access-Accept. The gateway outside speaks RADIUS; the emulator never sees the secret.
+function drainRadiusEap() {
+  if (!emu || !wasm.esp32sim_wifi_radius_take) return;
+  const n = wasm.esp32sim_wifi_radius_take(emu);
+  for (let i = 0; i < n; i++) {
+    const p = wasm.esp32sim_wifi_radius_ptr(emu, i), len = wasm.esp32sim_wifi_radius_len(emu, i);
+    const buf = new ArrayBuffer(len);
+    new Uint8Array(buf).set(mem().subarray(p, p + len));
+    postMessage({ radiusEap: buf }, [buf]);
+  }
+>>>>>>> fix/wpa3
 }
 function drain() {
   if (bleVirtual) drainBle();
   drainRadio154();
+<<<<<<< HEAD
   drainCan();
+=======
+  drainRadiusEap();
+>>>>>>> fix/wpa3
   const n = wasm.esp32sim_out_take(emu);
   for (let i = 0; i < n; i++) {
     const kind = wasm.esp32sim_out_kind(emu, i), p = wasm.esp32sim_out_ptr(emu, i), len = wasm.esp32sim_out_len(emu, i);
@@ -246,6 +267,29 @@ onmessage = async (ev) => {
       if (!emu || !wasm.esp32sim_wifi_sta) postMessage({ log: '[worker] wifi-sta: no emulator with a virtual station' });
       else ok = withBytes(enc.encode(String(m.spec ?? '')), (p, n) => wasm.esp32sim_wifi_sta(emu, p, n)) === 0;
       postMessage({ wifiStaDone: m.id, ok });
+    }
+    // The enterprise access point's RADIUS relay (docs/wasm.md, "WPA3 and Wi-Fi
+    // Enterprise"): 'wifi-radius' switches it (spec as esp32sim_wifi_radius takes it),
+    // 'wifi-radius-rx' hands one EAP packet from the host's endpoint to the station,
+    // 'wifi-radius-pmk' delivers the PMK (32 bytes) or MSK (64) from an Access-Accept.
+    // Answered { wifiRadiusDone / wifiRadiusRxDone / wifiRadiusPmkDone: id, ok, rc }.
+    else if (m.op === 'wifi-radius') {
+      let ok = false;
+      if (!emu || !wasm.esp32sim_wifi_radius) postMessage({ log: '[worker] wifi-radius: no emulator or no such export' });
+      else ok = withBytes(enc.encode(String(m.spec ?? '')), (p, n) => wasm.esp32sim_wifi_radius(emu, p, n)) === 0;
+      postMessage({ wifiRadiusDone: m.id, ok });
+    }
+    else if (m.op === 'wifi-radius-rx') {
+      let rc = 1;
+      if (!emu || !wasm.esp32sim_wifi_radius_receive) postMessage({ log: '[worker] wifi-radius-rx: no emulator or no such export' });
+      else rc = withBytes(new Uint8Array(m.data), (p, n) => wasm.esp32sim_wifi_radius_receive(emu, p, n));
+      postMessage({ wifiRadiusRxDone: m.id, ok: rc === 0, rc });
+    }
+    else if (m.op === 'wifi-radius-pmk') {
+      let rc = 1;
+      if (!emu || !wasm.esp32sim_wifi_radius_pmk) postMessage({ log: '[worker] wifi-radius-pmk: no emulator or no such export' });
+      else rc = withBytes(new Uint8Array(m.data), (p, n) => wasm.esp32sim_wifi_radius_pmk(emu, p, n));
+      postMessage({ wifiRadiusPmkDone: m.id, ok: rc === 0, rc });
     }
     // Console source shown on the page (both|uart0|usb), esp32sim_set_console; answered
     // { consoleDone: id, ok } in the ble style. Default (never called) is both, as before.

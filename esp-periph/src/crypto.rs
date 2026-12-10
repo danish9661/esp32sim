@@ -68,6 +68,168 @@ pub fn pbkdf2_sha1(password: &[u8], salt: &[u8], iterations: u32, out_len: usize
     out
 }
 
+// ------------------------------------------------------------------ SHA-256
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// SHA-256 (FIPS 180-4): the host side of WPA3-SAE and the SHA256 AKMs' key hierarchy.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut msg = data.to_vec();
+    let bits = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 { msg.push(0); }
+    msg.extend_from_slice(&bits.to_be_bytes());
+    for block in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 { w[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]); }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) = (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA256_K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1); d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        for (word, v) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) { *word = word.wrapping_add(v); }
+    }
+    let mut out = [0u8; 32];
+    for i in 0..8 { out[4 * i..4 * i + 4].copy_from_slice(&h[i].to_be_bytes()); }
+    out
+}
+
+/// HMAC-SHA-256 (RFC 2104) over the concatenation of `parts`.
+pub fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 { k[..32].copy_from_slice(&sha256(key)); } else { k[..key.len()].copy_from_slice(key); }
+    let mut inner = Vec::with_capacity(64 + parts.iter().map(|p| p.len()).sum::<usize>());
+    let mut outer = Vec::with_capacity(96);
+    for &ki in &k { inner.push(ki ^ 0x36); outer.push(ki ^ 0x5c); }
+    for p in parts { inner.extend_from_slice(p); }
+    outer.extend_from_slice(&sha256(&inner));
+    sha256(&outer)
+}
+
+/// HKDF-Extract with SHA-256 (RFC 5869): PRK = HMAC-SHA256(salt, IKM) over the parts.
+pub fn hkdf_extract_sha256(salt: &[u8], parts: &[&[u8]]) -> [u8; 32] { hmac_sha256(salt, parts) }
+
+/// HKDF-Expand with SHA-256 (RFC 5869): T(i) = HMAC(PRK, T(i-1) || info || i), i from 1.
+pub fn hkdf_expand_sha256(prk: &[u8], info: &[u8], out_len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(out_len);
+    let mut t: Vec<u8> = Vec::new();
+    let mut i = 1u8;
+    while out.len() < out_len {
+        let h = hmac_sha256(prk, &[&t, info, &[i]]);
+        t = h.to_vec();
+        out.extend_from_slice(&t);
+        i += 1;
+    }
+    out.truncate(out_len);
+    out
+}
+
+/// IEEE 802.11 SHA-256 PRF (hostapd `sha256_prf_bits`, `src/crypto/sha256-prf.c`):
+/// HMAC-SHA256(key, counter16LE || label || data || bits16LE) for counter 1, 2, ...,
+/// the unused low bits of the last octet masked off.
+pub fn sha256_prf_bits(key: &[u8], label: &str, data: &[u8], bits: usize) -> Vec<u8> {
+    let len = bits.div_ceil(8);
+    let mut out = Vec::with_capacity(len);
+    let mut counter = 1u16;
+    while out.len() < len {
+        let h = hmac_sha256(key, &[&counter.to_le_bytes(), label.as_bytes(), data, &(bits as u16).to_le_bytes()]);
+        out.extend_from_slice(&h);
+        counter += 1;
+    }
+    out.truncate(len);
+    if bits.is_multiple_of(8) || out.is_empty() { return out; }
+    let last = out.len() - 1;
+    out[last] &= 0xffu8 << (8 - bits % 8);
+    out
+}
+
+/// `sha256_prf_bits` at a whole number of bytes.
+pub fn sha256_prf(key: &[u8], label: &str, data: &[u8], out_len: usize) -> Vec<u8> {
+    sha256_prf_bits(key, label, data, out_len * 8)
+}
+
+// ------------------------------------------------------------------ MD5 (RADIUS)
+
+const MD5_K: [u32; 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+];
+const MD5_S: [u32; 64] = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+];
+
+/// MD5 (RFC 1321): only for the host RADIUS authenticator (Response Authenticator,
+/// Message-Authenticator, MPPE key unwrap); nothing on the guest side needs it.
+pub fn md5(data: &[u8]) -> [u8; 16] {
+    let (mut a0, mut b0, mut c0, mut d0): (u32, u32, u32, u32) = (0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476);
+    let mut msg = data.to_vec();
+    let bits = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 { msg.push(0); }
+    msg.extend_from_slice(&bits.to_le_bytes());
+    for block in msg.chunks(64) {
+        let mut m = [0u32; 16];
+        for i in 0..16 { m[i] = u32::from_le_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]); }
+        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
+        for i in 0..64 {
+            let (f, g) = match i / 16 {
+                0 => ((b & c) | (!b & d), i),
+                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+                2 => (b ^ c ^ d, (3 * i + 5) % 16),
+                _ => (c ^ (b | !d), (7 * i) % 16),
+            };
+            let tmp = f.wrapping_add(a).wrapping_add(MD5_K[i]).wrapping_add(m[g]);
+            a = d; d = c; c = b;
+            b = b.wrapping_add(tmp.rotate_left(MD5_S[i]));
+        }
+        a0 = a0.wrapping_add(a); b0 = b0.wrapping_add(b); c0 = c0.wrapping_add(c); d0 = d0.wrapping_add(d);
+    }
+    let mut out = [0u8; 16];
+    for (i, w) in [a0, b0, c0, d0].iter().enumerate() { out[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
+    out
+}
+
+/// HMAC-MD5 (RFC 2104) over the concatenation of `parts`: the RADIUS Message-Authenticator.
+pub fn hmac_md5(key: &[u8], parts: &[&[u8]]) -> [u8; 16] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 { k[..16].copy_from_slice(&md5(key)); } else { k[..key.len()].copy_from_slice(key); }
+    let mut inner = Vec::with_capacity(64 + parts.iter().map(|p| p.len()).sum::<usize>());
+    let mut outer = Vec::with_capacity(80);
+    for &ki in &k { inner.push(ki ^ 0x36); outer.push(ki ^ 0x5c); }
+    for p in parts { inner.extend_from_slice(p); }
+    outer.extend_from_slice(&md5(&inner));
+    md5(&outer)
+}
+
 /// IEEE 802.11 PRF: HMAC-SHA1 expanded to `bits` bits over label || 0x00 || data || counter.
 pub fn prf(key: &[u8], label: &str, data: &[u8], bits: usize) -> Vec<u8> {
     let mut out = Vec::new();
@@ -285,6 +447,44 @@ pub fn aes_key_wrap(kek: &[u8; 16], plain: &[u8]) -> Vec<u8> {
     out
 }
 
+/// AES-CMAC (NIST SP 800-38B; hostapd's OMAC1, `omac1_aes_128`): the EAPOL-Key MIC of the
+/// AKM-defined (SAE, descriptor version 0) and AES-128-CMAC (descriptor version 3,
+/// 802.1X-SHA256) key hierarchies.
+pub fn aes_cmac(key: &[u8; 16], data: &[u8]) -> [u8; 16] {
+    fn dbl(block: &[u8; 16]) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        let mut carry = 0u8;
+        for i in (0..16).rev() {
+            out[i] = (block[i] << 1) | carry;
+            carry = block[i] >> 7;
+        }
+        if block[0] & 0x80 != 0 { out[15] ^= 0x87; }
+        out
+    }
+    let l = aes128_encrypt_block(key, &[0u8; 16]);
+    let k1 = dbl(&l);
+    let k2 = dbl(&k1);
+    let complete = !data.is_empty() && data.len().is_multiple_of(16);
+    let nblocks = if data.is_empty() { 1 } else { data.len().div_ceil(16) };
+    let mut x = [0u8; 16];
+    for i in 0..nblocks {
+        let mut block = [0u8; 16];
+        let chunk = &data[i * 16..((i + 1) * 16).min(data.len())];
+        block[..chunk.len()].copy_from_slice(chunk);
+        if i == nblocks - 1 {
+            if complete {
+                for j in 0..16 { block[j] ^= k1[j]; }
+            } else {
+                block[chunk.len()] = 0x80;
+                for j in 0..16 { block[j] ^= k2[j]; }
+            }
+        }
+        for j in 0..16 { block[j] ^= x[j]; }
+        x = aes128_encrypt_block(key, &block);
+    }
+    x
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +520,52 @@ mod tests {
         assert_eq!(aes_key_wrap(&k, &pt), hex("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5"));
     }
     fn hex(s: &str) -> Vec<u8> { (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect() }
+
+    #[test] fn sha256_known_answers() {
+        // FIPS 180-4 examples, plus the 56-byte two-block message of FIPS 180-4 appendix B.2
+        assert_eq!(sha256(b"")[..], hex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")[..]);
+        assert_eq!(sha256(b"abc")[..], hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")[..]);
+        assert_eq!(sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")[..], hex("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")[..]);
+        assert_eq!(sha256(&[b'a'; 1_000_000])[..], hex("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")[..]);
+    }
+
+    #[test] fn hmac_sha256_rfc4231_and_hkdf_rfc5869() {
+        // RFC 4231 test case 1, and RFC 5869 test case 1 (SHA-256)
+        assert_eq!(hmac_sha256(&[0x0b; 20], &[b"Hi There"])[..], hex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")[..]);
+        let prk = hkdf_extract_sha256(&hex("000102030405060708090a0b0c"), &[&[0x0b; 22][..]]);
+        assert_eq!(prk[..], hex("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5")[..]);
+        let okm = hkdf_expand_sha256(&prk, &hex("f0f1f2f3f4f5f6f7f8f9"), 42);
+        assert_eq!(okm[..], hex("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")[..]);
+    }
+
+    #[test] fn md5_rfc1321_and_hmac_md5() {
+        // RFC 1321 section A.5 test suite, and RFC 2202 HMAC-MD5 case 1
+        for (msg, digest) in [
+            (b"" as &[u8], "d41d8cd98f00b204e9800998ecf8427e"),
+            (b"a", "0cc175b9c0f1b6a831c399e269772661"),
+            (b"abc", "900150983cd24fb0d6963f7d28e17f72"),
+            (b"message digest", "f96b697d7cb7938d525a2f31aaf161d0"),
+            (b"abcdefghijklmnopqrstuvwxyz", "c3fcd3d76192e4007dfb496cca67e13b"),
+            (b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", "d174ab98d277d9f5a5611c2c9f419d9f"),
+            (b"12345678901234567890123456789012345678901234567890123456789012345678901234567890", "57edf4a22be3c955ac49da2e2107b67a"),
+        ] {
+            assert_eq!(md5(msg)[..], hex(digest)[..], "{msg:?}");
+        }
+        assert_eq!(hmac_md5(&[0x0b; 16], &[b"Hi There"])[..], hex("9294727a3638bb1c13f48ef8158bfc9d")[..]);
+    }
+
+    #[test] fn aes_cmac_rfc4493() {
+        // RFC 4493 section 4 examples 1-2, plus 1/40/64-octet messages generated with Python
+        // `cryptography`'s CMAC (an independent implementation) over the same RFC key.
+        let key: [u8; 16] = hex("2b7e151628aed2a6abf7158809cf4f3c").try_into().unwrap();
+        assert_eq!(aes_cmac(&key, &[])[..], hex("bb1d6929e95937287fa37d129b756746")[..]);
+        let m16 = hex("6bc1bee22e409f96e93d7e117393172a");
+        assert_eq!(aes_cmac(&key, &m16)[..], hex("070a16b46b4d4144f79bdd9dd04a287c")[..]);
+        let range = |n: usize| (0..n as u8).collect::<Vec<u8>>();
+        assert_eq!(aes_cmac(&key, &range(1))[..], hex("2beceaa81bbd0f09a26bc4ad28b7dd18")[..]);
+        assert_eq!(aes_cmac(&key, &range(40))[..], hex("e54a9f1335b8fbc47a6ebbbbf6c52e45")[..]);
+        assert_eq!(aes_cmac(&key, &range(64))[..], hex("95e64c86f13f39a1e8015c2e920159ea")[..]);
+    }
 
     /// CCM known answers generated with Python `cryptography`'s AESCCM (an
     /// independent implementation): key 00..0f, nonce 00..0c (13 bytes, the

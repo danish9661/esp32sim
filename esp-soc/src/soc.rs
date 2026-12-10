@@ -179,6 +179,17 @@ pub trait SocBus: Bus {
     /// Queue a 14..=1518-byte Ethernet frame without FCS. Requires relay mode and an AP.
     /// At most 64 frames may await delivery; a full queue returns an error without changing it.
     fn receive_ethernet_frame(&mut self, _frame: &[u8]) -> Result<(), String> { Err("this chip has no Ethernet transport".into()) }
+    /// Switch the packet-level RADIUS relay on or off (`StationLink::set_radius_enabled`):
+    /// EAP packets from the station then queue for the host instead of being dropped.
+    fn set_wifi_radius(&mut self, _enabled: bool) -> Result<(), String> { Err("this chip has no WiFi".into()) }
+    /// Drain queued EAP packets from the station, oldest first (enterprise mode).
+    fn take_wifi_radius_packets(&mut self) -> Vec<Vec<u8>> { Vec::new() }
+    /// Queue one EAP packet from the host's RADIUS endpoint for the station.
+    fn receive_wifi_radius_packet(&mut self, _packet: &[u8]) -> Result<(), String> { Err("this chip has no WiFi".into()) }
+    /// Deliver the PMK from the host's RADIUS endpoint: starts the four-way handshake.
+    fn deliver_wifi_radius_pmk(&mut self, _pmk: &[u8; 32]) -> Result<(), String> { Err("this chip has no WiFi".into()) }
+    /// Attach the native RADIUS authenticator client (`--wifi-radius`, CLI only).
+    fn set_wifi_radius_client(&mut self, _client: crate::wifi::radius::RadiusClient) -> Result<(), String> { Err("this chip has no WiFi".into()) }
     /// Drain raw 802.11 ESP-NOW Action frames without FCS, in transmit order.
     fn take_espnow_frames(&mut self) -> Vec<Vec<u8>> { Vec::new() }
     /// Queue a raw 802.11 ESP-NOW Action frame without FCS for delivery to the guest.

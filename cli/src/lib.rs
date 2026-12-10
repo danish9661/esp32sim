@@ -43,7 +43,8 @@ fn help(chip: &str, code: i32) -> ! {
     eprintln!("  --console usb|uart0|both|none   which consoles to print (uart0 shows the ROM and bootloader)");
     eprintln!("  --imu-motion N        scripted sensor motion: 0 at rest, 1 the 30 s tilt/flip/shake script");
     eprintln!("                        (amoled18-v2, mosaico; on --board custom it drives lsm6ds3 and mpu6500/mpu6886/mpu9250 and drifts aht20)");
-    eprintln!("  --wifi ssid=…,psk=…   a virtual access point with DHCP, DNS, NTP and NAT to the host network");
+    eprintln!("  --wifi ssid=…,psk=…[,mode=wpa3-psk|wpa2-wpa3-psk|wpa2-ent|wpa3-ent]   a virtual access point with DHCP, DNS, NTP and NAT to the host network");
+    eprintln!("  --wifi-radius H:P,secret=S   RADIUS server for an enterprise --wifi AP (EAP pass-through; secret is the shared secret)");
     eprintln!("  --wifi-sta ssid=…,psk=…   a virtual station that joins the guest's own access point (not the P4;");
     eprintln!("                        with --wifi too the guest is both, AP+STA)");
     eprintln!("  --pcap F              write the station's Ethernet frames (both ways) to pcap F (needs --wifi or --wifi-sta)");
@@ -214,6 +215,9 @@ pub struct Opts {
     pub pcap: Option<String>,
     /// `--wifi-sta SPEC`: a virtual station that joins the guest's own access point
     pub wifi_sta: Option<String>,
+    /// `--wifi-radius HOST:PORT,secret=SECRET`: the native RADIUS authenticator for an
+    /// enterprise `--wifi` access point (`mode=wpa2-ent`/`wpa3-ent`)
+    pub wifi_radius: Option<String>,
     /// whether `--net` was given, which `--wifi-sta` alone refuses: it configures `--wifi`'s network
     pub net_given: bool,
     pub board: String, pub devices: Vec<String>, pub wifi: Vec<String>, pub wifi_nearby: Vec<String>, pub ble_nearby: Vec<String>, pub ble: bool, pub ble_full: bool, pub ble_observe: bool, pub ble_scan: bool, pub net: String, pub hostfwd: Vec<String>, pub cam_image: Option<String>, pub cam_stream: Option<String>, pub cam_size: Option<String>, pub cam_fps: f64,
@@ -284,6 +288,7 @@ pub fn parse(args: &[String], default_chip: &str) -> Opts {
             "--hostfwd" => o.hostfwd.push(next()),
             "--wifi-nearby" => o.wifi_nearby.push(next()),
             "--wifi-sta" => if o.wifi_sta.replace(next()).is_some() { usage_error("--wifi-sta: one for now, a second station is not modelled") },
+            "--wifi-radius" => if o.wifi_radius.replace(next()).is_some() { usage_error("--wifi-radius: one RADIUS server is modelled") },
             "--ble-nearby" => o.ble_nearby.push(next()),
             "--ble-scan" => o.ble_scan = true,
             "--ble-observe" => o.ble_observe = true,
@@ -373,6 +378,15 @@ pub fn parse(args: &[String], default_chip: &str) -> Opts {
             if aps.iter().any(|a| a.bssid == sta.mac) { usage_error("--wifi-sta: its mac is the BSSID of a --wifi access point"); }
         }
         if matches!(o.chip.as_str(), "p4" | "esp32p4") { usage_error("--wifi-sta: the P4 has no WiFi of its own, and its co-processor's station is not modelled"); }
+    }
+    if let Some(spec) = &o.wifi_radius {
+        if o.wifi.is_empty() { usage_error("--wifi-radius needs an enterprise --wifi access point (mode=wpa2-ent or wpa3-ent)"); }
+        if let Err(e) = esp_soc::wifi::radius::RadiusClient::parse_spec(spec, false) { usage_error(&format!("--wifi-radius: {e}")); }
+        match esp_soc::wifi::ApConfig::parse_all(&o.wifi) {
+            Ok(aps) if aps.iter().any(|a| a.security.enterprise()) => {}
+            Ok(_) => usage_error("--wifi-radius needs an enterprise --wifi access point (mode=wpa2-ent or wpa3-ent)"),
+            Err(e) => usage_error(&format!("--wifi: {e}")),
+        }
     }
     // through the virtual station the forwards have a NAT of their own, whatever `--wifi`'s network is
     if !o.hostfwd.is_empty() && o.wifi_sta.is_none() && !matches!(o.net.split(',').next(), Some("nat" | "user")) { usage_error("--hostfwd requires --net nat"); }
@@ -714,7 +728,7 @@ fn wifi_config(specs: &[String], net: &str, net_log: bool, hostfwd: &[String]) -
     }
     let nat = mode == "nat" || mode == "user";
     for cfg in &cfgs {
-        eprintln!("[emu] virtual AP '{}' bssid {} channel {} ({})", cfg.ssid, esp_soc::wifi::mac_str(&cfg.bssid), cfg.channel, if cfg.psk.is_some() { "WPA2-PSK" } else { "open" });
+        eprintln!("[emu] virtual AP '{}' bssid {} channel {} ({})", cfg.ssid, esp_soc::wifi::mac_str(&cfg.bssid), cfg.channel, cfg.security.label());
     }
     // `--hostfwd` listens on the host sockets, so the NAT takes a `StdTransport` that already listens.
     let nat = nat.then(|| {
@@ -738,6 +752,11 @@ fn attach_wifi<B: SocBus>(bus: &mut B, o: &Opts, net_log: bool) {
     let first = cfgs.next().expect("at least one --wifi");
     bus.attach_wifi(first, nat).unwrap_or_else(|e| { eprintln!("--wifi: {e}"); std::process::exit(2) });
     for cfg in cfgs { bus.add_wifi_ap(cfg).unwrap_or_else(|e| { eprintln!("--wifi: {e}"); std::process::exit(2) }); }
+    if let Some(spec) = &o.wifi_radius {
+        let client = esp_soc::wifi::radius::RadiusClient::parse_spec(spec, net_log).unwrap_or_else(|e| usage_error(&format!("--wifi-radius: {e}")));
+        bus.set_wifi_radius_client(client).unwrap_or_else(|e| { eprintln!("--wifi-radius: {e}"); std::process::exit(2) });
+        eprintln!("[emu] RADIUS authenticator for the enterprise AP: {} (shared secret not shown)", spec.split(',').next().unwrap_or(""));
+    }
 }
 
 /// `--hostfwd SPEC`; through the virtual station (`--wifi-sta`) an empty guest address, or
