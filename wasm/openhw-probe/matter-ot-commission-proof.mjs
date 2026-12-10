@@ -336,7 +336,27 @@ if (process.env.MATTER_OT_TRACE) traceOn = true;
 sendLine(node0, 'ot commissioner stop');
 {
   const t = guestSeconds(node0);
-  pumpUntil(node0, node1, () => guestSeconds(node0) > t + 3, { phase: 'phase4-settle', capGuestSec: 60, capNode: node0 });
+  pumpUntil(node0, node1, () => guestSeconds(node0) > t + 3, { phase: 'phase4-settle', capGuestSec: guestSeconds(node0) + 60, capNode: node0 });
+}
+// Restart the leader's Thread interface so its neighbor table is cleared
+// before the joiner attaches. Observed failure without this: the leader's
+// neighbor entry for the joiner (created during the DTLS commissioning
+// session) is already authenticated, so its Child ID Response goes out
+// MAC-secured (security level 5, encrypted, fragmented) — and the joiner
+// never processes it (no child role, no MLE warnings, attach timeouts
+// forever; see docs/wasm.md). A fixed-dataset attach with no prior
+// commissioning session sends that response unsecured in one frame.
+if (process.env.MATTER_OT_LEADER_RESTART !== '0') {
+  const leaderLines = () => (node0.serial.match(/Role detached -> leader/g) || []).length;
+  const before = leaderLines();
+  sendLine(node0, 'ot thread stop');
+  {
+    const t = guestSeconds(node0);
+    pumpUntil(node0, node1, () => guestSeconds(node0) > t + 2, { phase: 'phase4-leader-stop', capGuestSec: t + 30, capNode: node0 });
+  }
+  sendLine(node0, 'ot thread start');
+  pumpUntil(node0, node1, () => leaderLines() > before, { phase: 'phase4-leader-restart', capGuestSec: guestSeconds(node0) + 120, capNode: node0 });
+  console.log('[phase4] leader restarted (neighbor table cleared) before joiner attach');
 }
 // Diagnostic (also useful evidence): both ends' active datasets after
 // commissioning — the joiner's must be the commissioner's, received over DTLS.
