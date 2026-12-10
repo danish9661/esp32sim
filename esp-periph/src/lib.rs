@@ -40,6 +40,7 @@ pub mod clic;
 pub mod sdmmc;
 pub mod usb_otg;
 pub mod twai;
+pub mod twaifd;
 
 pub use device::{Device, WriteEffect};
 pub use mmio::{DeviceSet, Dispatch, Misc, NO_SOURCE};
@@ -65,6 +66,7 @@ pub use i2s::I2s;
 pub use rmt::{Rmt, RmtTxCh, RMT_MEM_WORDS};
 pub use gpspi::{GpSpi, GpSpiTransfer};
 pub use twai::{CanFrame, Twai};
+pub use twaifd::TwaiFd;
 pub use rng::Rng;
 pub use etm::{Etm, EtmEvent, EtmLayout, EtmTask};
 
