@@ -695,30 +695,39 @@ slices (`MATTER_OT_SLICE_CYCLES=16000`, the script default) — at 1 ms slices
 the hardware ACKs for the attach exchange arrive after the sender's 1728 µs
 ACK window (host injection+delivery quantization), reproducibly rc=3.
 
-Phase 4 (the joiner attaching with its commissioned dataset) currently
-stalls and the script exits 2 there; phases 5 (mesh-local ping / UDP echo)
-are unreachable until it is fixed. The evidence, all from the script's
-`MATTER_OT_TRACE=1` frame trace and serial dumps: every attach attempt
-completes at MAC layer with rc=0 — Parent Request, Parent Response, Child ID
-Request, then the leader's Child ID Response as MAC-secured (security level
-5, encrypted) fragments, each fragment ACKed — yet the joiner stays
-`detached` through 9 backoff attempts with no MLE warning on either guest.
-Ruled out by A/B runs: EUI-64/PSKd mismatch (the join itself succeeds),
-dataset key/PAN mismatch (verified equal), CCA busy (channel 15, rc maps
-clean), the 1 ms ACK-window race (gone at 0.1 ms), commissioner-stop timing
-(active or stopped, same stall), and clearing the leader's neighbor table by
-Thread restart (worse: the new partition forces joiner channel scans and
-rc=4 losses). It is also the first coverage of this combination: the
-fixed-dataset two-instance attach never produces a secured/fragmented Child
-ID Response (all of its frames are security-off single frames). The
-remaining suspects are below-OT-notice drops of that response — 6LoWPAN
-reassembly of the link-secured fragments, the radio model's TX AES-CCM*
-engine vs OpenThread's software RX decryption interop (nonce/AAD/key-id
-construction matches on inspection), or an OT silent exit in
-`HandleChildIdResponse` (its state and Network-Data-TLV checks exit with no
-error logged). Follow-up needs receiver-side debug visibility at the
-MeshForwarder/driver seam, which the stock firmware's NOTICE-level logging
-does not provide (a debug-logged rebuild perturbs joiner discovery itself).
+Phase 4 (the joiner attaching with its commissioned dataset) stalled
+deterministically on the base above — every attach attempt completed at MAC
+layer with rc=0 (Parent Request, Parent Response, Child ID Request, then the
+leader's Child ID Response as MAC-secured level-5 encrypted fragments, each
+ACKed) yet the joiner stayed `detached` through 9 backoff attempts with no
+MLE warning. That is fixed (`fix/ot-attach`, on `b75ae3e9`): all five phases
+now pass, ping 3/3 and the UDP echo both legs included. The root cause was
+the radio model's TX-security nonce address byte order. It read
+`SECURITY_ADDR0/1` little-endian in order; the hardware nonce takes the two
+words big-endian, ADDR1 first — the full reverse of the byte array the IDF LL
+setters pack LSB-first. OT core hands the platform the extended address
+already reversed (`Radio::SetExtendedAddress`, reversed again by the
+multipan programming), so the driver packs on-air-order bytes, while OT's
+software RX builder (`Frame::GetSrcAddr` with `kReverseByteOrder`, then
+`GenerateNonce`) expects the reverse of the on-air source. The model
+therefore encrypted every key-id-mode-1 frame under the reversed address and
+the receiver dropped it at the MIC check (`Mac::ProcessReceiveSecurity` →
+`kErrorSecurity`, and likewise the synthesised secured enhanced ACK path,
+which shares the engine). Mode-0 frames (key-id mode 0, encrypted in OT
+software with its own address) and unsecured frames never showed it — which
+is why the fixed-dataset two-instance attach (security-off single frames)
+stayed green throughout, and why the earlier suspects did not fit: offline
+decryption of the captured fragments with the known Network Key verified
+the MIC under the model's (wrong) nonce, the 6LoWPAN fragment headers
+(size 215, tag, offset 128 in OT's uncompressed-coordinate scheme) were
+consistent, and an instrumented firmware rebuild put the drop exactly in
+`ProcessReceiveAesCcm` with the frame-counter/key-sequence checks passing.
+Two script bugs sat behind the fix and are also corrected: the ping
+interval argument is in seconds (`PingSender::ParsePingInterval` — "1000"
+scheduled the second request 1000 guest-seconds out), and the ML-EID parser
+now requires a full eight-group address instead of accepting a six-group
+fragment of the doubled serial interleave. `thread-two-instance-proof`
+still passes unchanged.
 
 Gateway/frontend contract this implies: a real Matter-over-Thread deployment
 needs a border router owning the Thread commissioning role, NAT64/DNS64 and

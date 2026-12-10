@@ -28,16 +28,23 @@
 // a joiner that forms its own partition, no ping reply, either UDP leg — is a
 // loud exit 2 with serial tails, never a silent pass.
 //
-// Status (2026-12-10, md 26eb9077 base): phases 1-3 pass end-to-end on this
-// harness ("Join success" with the dataset delivered over DTLS, datasets
-// verified equal on Network Key/PAN ID/Channel). Phase 4 currently stalls:
-// the joiner stays `detached` across all attach attempts — the leader's
-// Child ID Response (MAC-secured level 5, fragmented) is ACKed at MAC layer
-// on every attempt but never processed into a child role, with no MLE
-// warnings on either guest. Phases 5 (ping/UDP) are therefore unreachable
-// in this configuration; see docs/wasm.md ("Matter over Thread") for the
-// trace evidence, ruled-out causes, and open hypotheses. The script exits 2
-// at the phase-4 cap until that is resolved — it does not fake a pass.
+// Status (2026-12-10, fix/ot-attach on md b75ae3e9): all five phases pass
+// end-to-end. Phase 4 once stalled deterministically (joiner detached through
+// every attach attempt, Child ID Response ACKed at MAC but never processed):
+// the radio model's TX-security nonce address was byte-reversed — it read
+// SECURITY_ADDR0/1 little-endian in order, but the hardware nonce takes the
+// words big-endian, ADDR1 first, which is the reverse of the byte array the
+// IDF LL setters pack (OT core hands the platform the extended address
+// already reversed; OT's RX nonce builder reverses the on-air source back).
+// Every mode-1 secured frame therefore failed OT's software MIC check
+// (`ProcessReceiveSecurity` → `kErrorSecurity`) while mode-0 (software-
+// encrypted) and unsecured frames passed, which is why the fixed-dataset
+// attach never showed it. See esp32c6/src/radio.rs `apply_tx_security`.
+// Two script bugs hid behind that fix: the ping interval argument is in
+// seconds ("1000" scheduled seq2 1000 guest-seconds out; "1" is 1 s), and
+// the ML-EID parser accepted a six-group fragment of the doubled serial
+// interleave as an address. The script exits 2 loudly at any phase cap —
+// it does not fake a pass.
 //
 //   node wasm/openhw-probe/matter-ot-commission-proof.mjs
 //
@@ -167,7 +174,7 @@ function pump(from, to) {
     if (to) {
       const rc = to.withBytes(frame, (wp, wn) => to.wasm.esp32sim_radio154_receive_ch(to.emu, wp, wn, -65, 255, ch));
       to.rc[rc] = (to.rc[rc] || 0) + 1;
-      if (traceOn) console.log(`[trace] ${from.label}->${to.label} ch=${ch} len=${len} type=${frame[0] & 7} seq=${len > 2 ? frame[2] : '-'} rc=${rc} guest=${guestSeconds(from).toFixed(2)}s hex=${[...frame.slice(0, 40)].map((b) => b.toString(16).padStart(2, '0')).join('')}`);
+      if (traceOn) console.log(`[trace] ${from.label}->${to.label} ch=${ch} len=${len} type=${frame[0] & 7} seq=${len > 2 ? frame[2] : '-'} rc=${rc} guest=${guestSeconds(from).toFixed(2)}s hex=${[...frame.slice(0, Number(process.env.MATTER_OT_TRACE_HEX || 40))].map((b) => b.toString(16).padStart(2, '0')).join('')}`);
     }
   }
   return n;
@@ -193,10 +200,9 @@ function runSlice(node, cycles) {
 // exceeds the turnaround budget for those frame sizes; both MACs retry until
 // the attach backoff loop stalls forever in `detached`. Default slice is
 // 0.1 ms (MATTER_OT_SLICE_CYCLES): host quantization ≪ the ACK budget and
-// ACKs land in-window (verified in trace). Note the commissioned attach
-// still stalls after that point — the leader's MAC-secured, fragmented
-// Child ID Response is ACKed at MAC but never processed into a child role
-// (see docs/wasm.md for the trace evidence and open hypotheses).
+// ACKs land in-window (verified in trace). The commissioned attach then
+// completes on the first attempt (see the header status note for the
+// TX-security nonce-order bug that once stalled it after the ACKs landed).
 function pumpUntil(a, b, done, { phase, capGuestSec, capNode, onTick } = {}) {
   let lastReport = guestSeconds(capNode || a);
   while (!done()) {
@@ -218,11 +224,16 @@ function pumpUntil(a, b, done, { phase, capGuestSec, capNode, onTick } = {}) {
   }
 }
 
-const IPV6_RE = /[0-9a-f]{1,4}(?::[0-9a-f]{0,4}){2,7}/gi;
+// Exactly eight groups: `ot ipaddr` prints full uncompressed addresses, and
+// the looser match once accepted a six-group fragment spanning the interleave
+// of two serial copies ("fd4e:…:0:fffd") as node0's ML-EID — the UDP ack leg
+// then sent to a nonexistent address. A full match exists in the second copy.
+const IPV6_RE = /[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7}/gi;
 function meshLocalEid(segment) {
   // ML-EID: mesh-local unicast, not link-local, not an RLOC/locator (…:ff:fe00:…).
   for (const m of segment.matchAll(IPV6_RE)) {
     const a = m[0].toLowerCase();
+    if (a.split(':').length !== 8) continue;
     if (a.startsWith('fe80') || a.includes(':ff:fe00:') || a.endsWith(':fc00')) continue;
     if (!/^fd[0-9a-f]{2}:/.test(a)) continue;
     return a;
@@ -349,14 +360,17 @@ if (process.env.MATTER_OT_STOP_COMMISSIONER !== '0') {
   const t = guestSeconds(node0);
   pumpUntil(node0, node1, () => guestSeconds(node0) > t + 3, { phase: 'phase4-settle', capGuestSec: t + 60, capNode: node0 });
 }
-// Restart the leader's Thread interface so its neighbor table is cleared
-// before the joiner attaches. Observed failure without this: the leader's
+// Optional diagnostic (env-gated, off by default): restart the leader's
+// Thread interface so its neighbor table is cleared before the joiner
+// attaches. This was once tried against the phase-4 stall: the leader's
 // neighbor entry for the joiner (created during the DTLS commissioning
 // session) is already authenticated, so its Child ID Response goes out
-// MAC-secured (security level 5, encrypted, fragmented) — and the joiner
-// never processes it (no child role, no MLE warnings, attach timeouts
-// forever; see docs/wasm.md). A fixed-dataset attach with no prior
-// commissioning session sends that response unsecured in one frame.
+// MAC-secured (security level 5, encrypted, fragmented) where a
+// fixed-dataset attach sends it unsecured in one frame — and that secured
+// response was indeed the failing frame. The cause turned out to be the
+// radio model's TX-security nonce address byte order (see the header
+// status note), not the neighbor state: with the model fixed, no restart
+// is needed and the secured, fragmented response attaches on attempt 1.
 if (process.env.MATTER_OT_LEADER_RESTART === '1') {
   const leaderLines = () => (node0.serial.match(/Role detached -> leader/g) || []).length;
   const before = leaderLines();
@@ -412,7 +426,11 @@ if (prefixOf(mle0) !== prefixOf(mle1)) fail(`phase5: ML-EID mesh-local prefixes 
 console.log(`[phase5] shared mesh-local prefix ${prefixOf(mle0)}::/64`);
 
 const pingStartLen = node0.serial.length;
-sendLine(node0, `ot ping ${mle1} 8 3 1000`);
+// CLI argument order is <addr> <size> <count> <interval>, and the interval is
+// in seconds (`PingSender::ParsePingInterval`): "1" is 1 s between requests.
+// (Passing "1000" here once scheduled seq2 1000 guest-seconds out, so the run
+// timed out in phase 5 with exactly one reply received — the guest was right.)
+sendLine(node0, `ot ping ${mle1} 8 3 1`);
 let pingReplies = 0, pingStats = null;
 pumpUntil(node0, node1, () => {
   const seg = node0.serial.slice(pingStartLen);
@@ -430,7 +448,7 @@ sendLine(node1, `ot udp bind :: ${UDP_PORT}`);
 // Wait until the bind's "Done" has printed on node1 after the bind line.
 {
   const startLen = node1.serial.length;
-  pumpUntil(node0, node1, () => node1.serial.slice(startLen).includes('Done'), { phase: 'phase5-udp-bind', capGuestSec: 30, capNode: node1 });
+  pumpUntil(node0, node1, () => node1.serial.slice(startLen).includes('Done'), { phase: 'phase5-udp-bind', capGuestSec: guestSeconds(node1) + 30, capNode: node1 });
 }
 sendLine(node0, 'ot udp open');
 sendLine(node0, `ot udp send ${mle1} ${UDP_PORT} ${UDP_HELLO}`);
