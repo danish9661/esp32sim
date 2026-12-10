@@ -1932,3 +1932,21 @@ link only, and its `Disconnected` end does not name a handle.
   `&[u16]` TxPower API during integration.
 - Artifact rebuilt: `wasm/esp32sim-bridge.wasm` 4,874,929 bytes, SHA-256
   `4860889a982f93b9b656d237411ba53bb4c54db62c18d933421b411734a4dde1`.
+
+## 34. Eight-workstream batch: TWAI, IPv6, WPA3, USB FIFO, ETM, LP core (2026-12-09)
+
+Six of eight parallel agents merged into `md` (Secure Boot and Matter/BLE
+Mesh still running at this writing): TWAI/CAN (`d5d99c2b`, classic CAN on
+classic/C3/S3/C6/P4; FD typed but unmounted — S31/C5 headers unavailable),
+IPv6 (`1b4387f1`, NDP/RA/SLAAC in built-in net + 0x86DD relay pass-through),
+WPA3/Enterprise (`6e9b5010`, SAE H2E+H&P firmware-proven, EAP-TLS proven via
+in-script RADIUS, `esp32sim_wifi_radius_*` ABI), USB TinyUSB FIFO
+(`de853bf1`, slave FIFO enumeration + CDC echo native and WASM page-host ABI),
+ETM (`187a7acc`, C6/P4 mounted, exact-cycle dispatch), C6 LP core
+(`32c3bf01`, second RV32 hart; IDF lp_core examples pass). Merge conflicts
+resolved keeping both sides (worker ops, lib.rs Emu initializer, peripherals
+rows, C6/P4 constructor lines).
+
+**Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 5,102,423 bytes, SHA-256
+`1ea7e4e977db57c482a5cb23f4feeaa02ec9d78f3710657ae8e793a0286d218e`, 150 exports;
+`wasm/openhw-bridge-exports.json` refreshed.
