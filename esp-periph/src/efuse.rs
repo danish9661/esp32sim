@@ -148,24 +148,20 @@ pub fn flash_tweaked_key(key: &[u8; 32], offset: u32, crypt_config: u32) -> [u8;
     let addr = offset >> 5;
     let p1 = mul256x32(&MUL1, addr);
     let p2 = mul256x32(&MUL2, addr);
-    let mut tweak = [0u64; 4];
     let mut range = [0u64; 4];
-    for bit in 0..4 {
+    for (bit, range_bits) in TWEAK_RANGE.iter().enumerate() {
         if crypt_config & (1 << bit) != 0 {
-            for i in 0..4 {
-                range[i] |= TWEAK_RANGE[bit][i];
+            for (r, t) in range.iter_mut().zip(range_bits.iter()) {
+                *r |= *t;
             }
         }
     }
-    for i in 0..4 {
-        tweak[i] = (p1[i] | (p2[i] & MUL2_MASK[i])) & range[i];
-    }
-    // key integer is big-endian; LE limb i is bytes [24-8i .. 32-8i)
+    let tweak: [u64; 4] = std::array::from_fn(|i| (p1[i] | (p2[i] & MUL2_MASK[i])) & range[i]);
+    // key integer is big-endian; LE limb 0 is the last 8 bytes
     let mut out = [0u8; 32];
-    for i in 0..4 {
-        let seg = 24 - 8 * i;
-        let k = u64::from_be_bytes(key[seg..seg + 8].try_into().unwrap()) ^ tweak[i];
-        out[seg..seg + 8].copy_from_slice(&k.to_be_bytes());
+    for ((out_chunk, key_chunk), t) in out.as_chunks_mut::<8>().0.iter_mut().rev().zip(key.as_chunks::<8>().0.iter().rev()).zip(tweak.iter()) {
+        let k = u64::from_be_bytes(*key_chunk) ^ t;
+        out_chunk.copy_from_slice(&k.to_be_bytes());
     }
     out
 }
@@ -403,8 +399,8 @@ mod tests {
         let key = hardware_key(&storage24, 1);
         // un-reversed 24 bytes (23..0), then bytes [8..16] of that (15..8)
         let mut expected = [0u8; 32];
-        for i in 0..24 {
-            expected[i] = (23 - i) as u8;
+        for (i, slot) in expected.iter_mut().take(24).enumerate() {
+            *slot = (23 - i) as u8;
         }
         expected[24..].copy_from_slice(&[15, 14, 13, 12, 11, 10, 9, 8]);
         assert_eq!(key, expected);

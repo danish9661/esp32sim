@@ -1316,7 +1316,6 @@ mod tests {
     /// through the real WDATA+PGM_CMD path at 0x3ff5a000.
     #[test]
     fn flash_cache_decrypts_when_crypt_cnt_is_odd() {
-        use esp_periph::Device as _;
         let mut b = SocBus::new(4 << 20, [0; 6]);
         // BLK1 (flash key storage = reversed keyfile bytes) via WDATA 0x98
         let storage: [u8; 32] = std::array::from_fn(|i| (31 - i) as u8);

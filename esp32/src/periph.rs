@@ -964,6 +964,12 @@ pub struct SecureBootEngine {
     sha: Option<esp_periph::Sha512>,
     rng: u64,
 }
+impl Default for SecureBootEngine {
+    fn default() -> Self {
+        Self { key: [0; 32], v1_enabled: false, iv: [0; 128], data: [0; 128], abstract_: [0; 64],
+               expected: [0; 64], result: 0, sha: None, rng: 0x9e37_79b9_7f4a_7c15 }
+    }
+}
 impl SecureBootEngine {
     pub fn new() -> Self {
         Self { key: [0; 32], v1_enabled: false, iv: [0; 128], data: [0; 128], abstract_: [0; 64],
@@ -1050,6 +1056,7 @@ impl Device for SecureBootEngine {
 /// the first-boot in-place encryption. Only the encrypt direction is
 /// modelled: encrypted reads go through the MMU cache path, not this
 /// peripheral (documented scope cut).
+#[derive(Default)]
 pub struct SpiEncrypt {
     key: [u8; 32],
     crypt_config: u32,
