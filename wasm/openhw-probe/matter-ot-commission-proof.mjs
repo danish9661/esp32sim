@@ -306,6 +306,19 @@ console.log(`[phase3] node1 "Join success" at guest ${guestSeconds(node1).toFixe
 // poll `ot state` periodically and report the guests' own answers. The hard
 // proof that both guests ended in ONE network is phase 5 (shared mesh-local
 // prefix + ping/UDP replies), not the role lines alone.
+// Stop the Commissioner before the joiner attaches. Observed failure without
+// this: the leader keeps retransmitting DTLS session traffic to the (now
+// joined) node; the remaining guest task load delays its MLE answers, and its
+// Child ID Responses arrive while node1's radio is in Tx/RxAck retry state —
+// dropped with NoAck on every attach attempt, "Role detached" forever. The
+// commissioning session is over at "Join success"; a commissioner that has
+// finished its joiner may legitimately stop (a border router keeps its role,
+// but nothing in the attach depends on it — phase 5 re-proves the network).
+sendLine(node0, 'ot commissioner stop');
+{
+  const t = guestSeconds(node0);
+  pumpUntil(node0, node1, () => guestSeconds(node0) > t + 3, { phase: 'phase4-settle', capGuestSec: 60, capNode: node0 });
+}
 sendLine(node1, 'ot thread start');
 let lastStateQuery = guestSeconds(node1);
 let stateQueryStartLen = -1;
@@ -316,7 +329,7 @@ pumpUntil(node0, node1, () => {
     const doneIdx = seg.indexOf('Done');
     if (doneIdx >= 0) {
       const role = seg.slice(0, doneIdx).replace(/\r/g, '').split('\n').map((s) => s.trim()).filter((s) => /^(leader|router|child|detached|disabled)$/.test(s)).at(-1);
-      console.log(`[phase4] node1 state poll -> ${role || '(unparsed)'} at guest ${guestSeconds(node1).toFixed(1)}s leaderSeen=${isLeader(node1.serial)}`);
+      console.log(`[phase4] node1 state poll -> ${role || '(unparsed)'} at guest ${guestSeconds(node1).toFixed(1)}s leaderSeen=${isLeader(node1.serial)} rc0=${JSON.stringify(node0.rc)} rc1=${JSON.stringify(node1.rc)}`);
       stateQueryStartLen = -1;
     }
   }
