@@ -175,6 +175,27 @@ impl BridgeState {
         slot.rx.extend(data.iter().copied());
         slot.regfile = None;
     }
+    /// Append host MISO bytes for `host` behind any unconsumed tail; the consumed
+    /// prefix is dropped. Reactive hosts (exchange taken txns, set replies) rely on
+    /// the reply stream staying sequential across batches: replacing the queue here
+    /// would discard the unconsumed tail and shift every later byte.
+    fn spi_append(&mut self, host: u8, data: &[u8]) {
+        let slot = self.spi.entry(host).or_default();
+        let drop = slot.pos.min(slot.rx.len());
+        if drop > 0 { slot.rx.drain(..drop); slot.pos = 0; }
+        slot.rx.extend_from_slice(data);
+    }
+    /// Next `rx_len` MISO bytes for `host`, padded with 0xff past the supplied tail.
+    /// Padded bytes do not advance the cursor, so replies appended later are not skipped.
+    fn spi_reply_bytes(&mut self, host: u8, rx_len: usize) -> Option<Vec<u8>> {
+        let slot = self.spi.get_mut(&host)?;
+        let start = slot.pos.min(slot.rx.len());
+        let end = start.saturating_add(rx_len).min(slot.rx.len());
+        let mut rx = slot.rx[start..end].to_vec();
+        slot.pos = end;
+        rx.resize(rx_len, 0xff);
+        Some(rx)
+    }
     /// Register-file mode for `key`: replaces the reply queue with a shadow seeded from
     /// `data` (index 0 = register 0, truncated at the address space), pointer at register 0.
     fn set_regfile(&mut self, key: (u8, u8), reg_width: u8, data: &[u8]) {
@@ -267,15 +288,12 @@ impl BridgeBoard {
         stream.begin(host, rx_len.min(255) as u8, rx_len > 0, false);
         for &b in tx { stream.byte(b); }
         stream.finish(true, false);
-        let slot = s.spi.get_mut(&host)?;
-        let room = MAX_CAPTURE.saturating_sub(slot.writes.len());
-        if room > 0 { slot.writes.extend_from_slice(&tx[..tx.len().min(room)]); }
-        let start = slot.pos.min(slot.rx.len());
-        let end = start.saturating_add(rx_len).min(slot.rx.len());
-        let mut rx = slot.rx[start..end].to_vec();
-        slot.pos = start.saturating_add(rx_len);
-        rx.resize(rx_len, 0xff);
-        Some(rx)
+        {
+            let slot = s.spi.get_mut(&host)?;
+            let room = MAX_CAPTURE.saturating_sub(slot.writes.len());
+            if room > 0 { slot.writes.extend_from_slice(&tx[..tx.len().min(room)]); }
+        }
+        s.spi_reply_bytes(host, rx_len)
     }
 }
 
@@ -599,7 +617,8 @@ pub unsafe extern "C" fn esp32sim_bridge_i2c_txn_take(e: *mut Emu, ptr: *mut u8,
     s.i2c_txns.take(out) as u32
 }
 
-/// Set the MISO bytes a GP-SPI host (2 or 3) returns. 0 on success.
+/// Append MISO bytes a GP-SPI host (2 or 3) returns, behind any unconsumed tail
+/// (see `BridgeState::spi_append`). 0 on success.
 ///
 /// # Safety
 /// `e` must point to a live emulator to which the caller has exclusive access;
@@ -611,10 +630,7 @@ pub unsafe extern "C" fn esp32sim_bridge_spi_set(e: *mut Emu, host: u32, ptr: *c
     let Some(mut s) = state(e) else { return 1 };
     // SAFETY: the caller supplies a readable buffer of `len` bytes.
     let data = unsafe { bytes(ptr, len) };
-    let slot = s.spi.entry(host as u8).or_default();
-    slot.rx.clear();
-    slot.rx.extend_from_slice(data);
-    slot.pos = 0;
+    s.spi_append(host as u8, data);
     0
 }
 
@@ -915,5 +931,18 @@ mod tests {
         assert!(d.start(true));
         assert_eq!(d.read(), 0x99, "back in queue mode");
         assert_eq!(d.read(), 0xff, "an empty queue still reads 0xff");
+    }
+
+    #[test]
+    fn spi_append_keeps_the_unconsumed_tail_ahead_of_new_replies() {
+        let mut s = BridgeState::default();
+        s.spi_append(2, &[1, 2, 3, 4]);
+        assert_eq!(s.spi_reply_bytes(2, 2), Some(vec![1, 2]));
+        s.spi_append(2, &[5, 6]);
+        assert_eq!(s.spi_reply_bytes(2, 3), Some(vec![3, 4, 5]), "the old tail precedes the appended bytes");
+        assert_eq!(s.spi_reply_bytes(2, 4), Some(vec![6, 0xff, 0xff, 0xff]), "past the tail reads 0xff");
+        s.spi_append(2, &[7]);
+        assert_eq!(s.spi_reply_bytes(2, 2), Some(vec![7, 0xff]), "padding did not consume the appended byte");
+        assert_eq!(s.spi_reply_bytes(3, 1), None, "an untouched host has no slot");
     }
 }

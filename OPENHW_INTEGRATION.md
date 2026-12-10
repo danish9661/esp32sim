@@ -133,7 +133,7 @@ allocated. The rebuilt artifact carrying them is
    | `esp32sim_bridge_i2c_set(e,bus,addr,ptr,len)` | Bytes returned to guest I2C reads in order (0xff when exhausted). Refreshes the bus device list when the machine has not booted, so a new address works before `start`. |
    | `esp32sim_bridge_i2c_take(e,bus,addr,ptr,cap)` | Drains bytes the guest wrote to that device. |
    | `esp32sim_bridge_i2c_nack(e,bus,addr,nack)` | Selects ACK/NACK for address and data bytes. |
-   | `esp32sim_bridge_spi_set(e,host,ptr,len)` | Scripted MISO bytes for GP-SPI host 2 or 3, consumed one transfer at a time, padded with 0xff, cursor reset here. |
+   | `esp32sim_bridge_spi_set(e,host,ptr,len)` | MISO bytes for GP-SPI host 2 or 3, appended behind any unconsumed tail (consumed prefix dropped), consumed one transfer at a time, padded with 0xff past the supplied tail without consuming later appends. |
    | `esp32sim_bridge_spi_take(e,host,ptr,cap)` | Drains MOSI bytes from that host. |
    | `esp32sim_bridge_pwm_hz(e,pin)` / `esp32sim_bridge_pwm_duty(e,pin)` | Routed LEDC/MCPWM snapshot from `SocBus::pwm_output`; -1 / `u32::MAX` when none. |
    | `esp32sim_bridge_adc_set(e,pin,raw)` / `esp32sim_bridge_adc_get(e,pin)` | Post-attenuation 12-bit ADC input and `(generation<<16)|raw` observation. |
