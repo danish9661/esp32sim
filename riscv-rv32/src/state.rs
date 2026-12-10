@@ -155,6 +155,10 @@ pub struct Cpu {
     /// sits at 0xFB1, as on the ESP32-P4 rev >= 3. Without it the SoC applies a memory-mapped
     /// threshold and `mintstatus` is at 0x346, as on rev < 3.
     pub clic_std: bool,
+    /// Interrupts always vector to `mtvec + 4*line`, whatever mtvec's mode bits say (the ESP32-C6
+    /// LP core: its start.S writes the bare table base and entry 30 is the interrupt handler).
+    /// Off everywhere else, where vectoring is mtvec mode 1 as the privileged spec describes.
+    pub vec_always: bool,
     /// mintthresh.th when `clic_std`: an interrupt is taken only above it (and above `mil`)
     pub mintthresh: u32,
     /// the hardware-vectoring table base (CSR 0x307), 64-byte aligned
@@ -201,7 +205,7 @@ impl Cpu {
             mstatus: 0x1800,          // MPP = machine
             mtvec: 0, mepc: 0, mcause: 0, mtval: 0, mie: 0, mscratch: 0,
             insn_count: 0, retired_count: 0, cycle_count: 0, cycle_base: 0, instret_base: 0, waiting: false, irq: None, misa: MISA_RV32IMC, isa_ext: 0,
-            has_ext_ill: false, f: [0; 32], fcsr: 0, ext_ill: 0, ext_ill_all_fp: false, user_counters: false, clic: false, clic_std: false, mintthresh: 0, mtvt: 0, hartid: 0, mil: 0, clint_levels: Vec::new(), reservation: None, boundary_bloom: 0, csr_other: HashMap::new(),
+            has_ext_ill: false, f: [0; 32], fcsr: 0, ext_ill: 0, ext_ill_all_fp: false, user_counters: false, clic: false, clic_std: false, vec_always: false, mintthresh: 0, mtvt: 0, hartid: 0, mil: 0, clint_levels: Vec::new(), reservation: None, boundary_bloom: 0, csr_other: HashMap::new(),
             q: [0; 8], pie_sar: 0, pie_sar_byte: 0, pie_cfg: 0, pie_state: 0,
             hwlp_start: [0; 2], hwlp_end: [0; 2], hwlp_count: [0; 2], hwlp_state: 0, blocks: crate::block::Blocks::default(),
         }
@@ -237,14 +241,14 @@ impl Cpu {
         // report a negative instruction rate). The architectural cycle counter is separately
         // monotonic and firmware reads its reset-relative value.
         let (insns, retired, cycles, misa, ext_ill, counters, clic, clic_std, hart, bloom) = (self.insn_count, self.retired_count, self.cycle_count, self.misa, self.has_ext_ill, self.user_counters, self.clic, self.clic_std, self.hartid, self.boundary_bloom);
-        let (all_fp, isa_ext) = (self.ext_ill_all_fp, self.isa_ext);
+        let (all_fp, isa_ext, vec_always) = (self.ext_ill_all_fp, self.isa_ext, self.vec_always);
         let mut blocks = std::mem::take(&mut self.blocks);
         blocks.flush();
         *self = Cpu::new();
         self.blocks = blocks;
         self.insn_count = insns; self.retired_count = retired; self.cycle_count = cycles;
         self.cycle_base = cycles; self.instret_base = retired;
-        self.misa = misa; self.has_ext_ill = ext_ill; self.user_counters = counters; self.clic = clic; self.clic_std = clic_std; self.hartid = hart; self.boundary_bloom = bloom; self.ext_ill_all_fp = all_fp; self.isa_ext = isa_ext;
+        self.misa = misa; self.has_ext_ill = ext_ill; self.user_counters = counters; self.clic = clic; self.clic_std = clic_std; self.hartid = hart; self.boundary_bloom = bloom; self.ext_ill_all_fp = all_fp; self.isa_ext = isa_ext; self.vec_always = vec_always;
     }
 
     /// The ISA word the decoder takes: `misa` and `isa_ext`.
@@ -392,7 +396,8 @@ impl Cpu {
 
     /// Enter the trap handler. `cause` has bit 31 set for interrupts; `tval` goes to `mtval`.
     /// `mtvec` mode 1 vectors interrupts to `base + 4*line` — how the C3 dispatches its 31 lines —
-    /// while exceptions always enter at the base. In CLIC mode an exception enters at the
+    /// while exceptions always enter at the base (a `vec_always` core vectors interrupts in any
+    /// mode). In CLIC mode an exception enters at the
     /// 64-byte-aligned base and records the current level in MPIL; the level does not change.
     pub fn trap(&mut self, cause: u32, tval: u32, epc: u32) {
         // An SC after the handler returns must not succeed over the handler's own stores; the
@@ -410,7 +415,7 @@ impl Cpu {
         let mpie = if self.mstatus & mstatus::MIE != 0 { mstatus::MPIE } else { 0 };
         self.mstatus = (self.mstatus & !(mstatus::MIE | mstatus::MPIE)) | mpie | mstatus::MPP;
         let base = if self.clic_mode() { self.mtvec & !0x3f } else { self.mtvec & !3 };
-        self.pc = if self.mtvec & 3 == 1 && cause & 0x8000_0000 != 0 {
+        self.pc = if cause & 0x8000_0000 != 0 && (self.mtvec & 3 == 1 || self.vec_always) {
             base.wrapping_add(4 * (cause & 0x1f))
         } else {
             base
