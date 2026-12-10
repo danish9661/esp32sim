@@ -662,14 +662,11 @@ fn setup_s3(o: &Opts) -> esp32s3::Machine {
     if psram_mb != 2 { m.bus.set_psram_size(psram_mb << 20).unwrap(); }
     if o.flash_octal { m.bus.set_flash_octal(true); }
     if let Some(p) = &o.efuse_regs {
-        let txt = std::fs::read_to_string(p).expect("efuse file");
-        let mut n = 0;
-        for line in txt.lines() {
-            let line = line.trim(); if line.is_empty() { continue; }
-            let (addr_s, rest) = match line.split_once(':') { Some(x) => x, None => continue };
-            let Ok(mut a) = u32::from_str_radix(addr_s.trim().trim_start_matches("0x"), 16) else { continue };
-            for w in rest.split_whitespace() { if let Ok(v) = u32::from_str_radix(w, 16) { let off = if a >= 0x6000_7000 { a - 0x6000_7000 } else { a }; m.bus.periph.efuse.ram.write(off, v); a += 4; n += 1; } }
-        }
+        // eFuse register dump at the chip's DR_REG_EFUSE_BASE (S3 0x60007000,
+        // IDF v5.5.4 soc/esp32s3/register/soc/reg_base.h:13): the host-side
+        // equivalent of an espefuse burn (e.g. a provisioned Secure Boot V2
+        // key digest in KEY0 with KEY_PURPOSE_0 = SECURE_BOOT_DIGEST0).
+        let n = load_shared_efuse_regs(&mut m.bus.periph.efuse.ram, 0x6000_7000, p);
         eprintln!("[emu] loaded {} efuse words from {}", n, p);
         m.bus.periph.route_usb_phy();   // eFuse USB_PHY_SEL may give the internal PHY to USB-OTG
     }
@@ -796,6 +793,24 @@ fn attach_wifi_station<B: SocBus>(bus: &mut B, o: &Opts, net_log: bool) {
     bus.attach_nat(Some(nat), false).unwrap_or_else(|e| usage_error(&format!("--hostfwd: {e}")));
 }
 
+/// Load a shared-controller eFuse register dump (`--efuse-regs`): lines of
+/// `ADDR: word...` at the chip's DR_REG_EFUSE_BASE (or bare register
+/// offsets), written straight into the model's register RAM — the host-side
+/// equivalent of an espefuse burn, e.g. a provisioned Secure Boot V2 key
+/// digest (KEY0..2 PURPOSE = SECURE_BOOT_DIGEST0..2, SECURE_BOOT_EN,
+/// IDF v5.5.4 esp_efuse_table.csv per chip). Returns the word count.
+fn load_shared_efuse_regs(ram: &mut esp_periph::RegRam, base: u32, path: &str) -> usize {
+    let txt = std::fs::read_to_string(path).expect("efuse file");
+    let mut n = 0;
+    for line in txt.lines() {
+        let line = line.trim(); if line.is_empty() { continue; }
+        let (addr_s, rest) = match line.split_once(':') { Some(x) => x, None => continue };
+        let Ok(mut a) = u32::from_str_radix(addr_s.trim().trim_start_matches("0x"), 16) else { continue };
+        for w in rest.split_whitespace() { if let Ok(v) = u32::from_str_radix(w, 16) { let off = if a >= base { a - base } else { a }; ram.write(off, v); a += 4; n += 1; } }
+    }
+    n
+}
+
 fn setup_c3(o: &Opts) -> esp32c3::Machine {
     let mut m = esp32c3::machine(o.mac.unwrap_or([0x60, 0x55, 0xf9, 0x00, 0x11, 0x22]), o.flash_mb.unwrap_or(4) << 20);
     m.bus.set_flash_size(o.flash_mb.unwrap_or(4) << 20);   // the JEDEC capacity follows the size
@@ -808,8 +823,14 @@ fn setup_c3(o: &Opts) -> esp32c3::Machine {
     if !o.wifi.is_empty() { attach_wifi(&mut m.bus, o, net_log); }
     attach_wifi_station(&mut m.bus, o, net_log);
     attach_nearby_networks(&mut m.bus.periph.wifi.link, o);
-    for (flag, on) in [("--board", o.board != "atech14" && o.board != "none"), ("--cam-image", o.cam_image.is_some()), ("--cam-stream", o.cam_stream.is_some()), ("--cam-size", o.cam_size.is_some()), ("--psram-mb", o.psram_mb.is_some()), ("--flash-octal", o.flash_octal), ("--efuse-regs", o.efuse_regs.is_some()), ("--regs-init", o.regs_init.is_some()), ("--regstat", o.regstat.is_some())] {
+    for (flag, on) in [("--board", o.board != "atech14" && o.board != "none"), ("--cam-image", o.cam_image.is_some()), ("--cam-stream", o.cam_stream.is_some()), ("--cam-size", o.cam_size.is_some()), ("--psram-mb", o.psram_mb.is_some()), ("--flash-octal", o.flash_octal), ("--regs-init", o.regs_init.is_some()), ("--regstat", o.regstat.is_some())] {
         if on { eprintln!("{} is not available on the C3", flag); std::process::exit(2); }
+    }
+    if let Some(p) = &o.efuse_regs {
+        // C3 DR_REG_EFUSE_BASE 0x60008800 (IDF v5.5.4
+        // soc/esp32c3/register/soc/reg_base.h:34).
+        let n = load_shared_efuse_regs(&mut m.bus.periph.efuse.ram, 0x6000_8800, p);
+        eprintln!("[emu] loaded {} efuse words from {}", n, p);
     }
     m
 }
@@ -877,8 +898,14 @@ fn setup_c6(o: &Opts) -> esp32c6::Machine {
     let mut m = esp32c6::machine(o.mac.unwrap_or([0xdc, 0x1e, 0xd5, 0x6e, 0x8c, 0xdc]), o.flash_mb.unwrap_or(4) << 20);
     m.bus.set_flash_size(o.flash_mb.unwrap_or(4) << 20);   // the JEDEC capacity follows the size
     // refused before the board is made: a socket board would already have its peer's `hello`
-    for (flag, on) in [("--cam-image", o.cam_image.is_some()), ("--cam-stream", o.cam_stream.is_some()), ("--cam-size", o.cam_size.is_some()), ("--psram-mb", o.psram_mb.is_some()), ("--flash-octal", o.flash_octal), ("--efuse-regs", o.efuse_regs.is_some()), ("--regs-init", o.regs_init.is_some()), ("--regstat", o.regstat.is_some())] {
+    for (flag, on) in [("--cam-image", o.cam_image.is_some()), ("--cam-stream", o.cam_stream.is_some()), ("--cam-size", o.cam_size.is_some()), ("--psram-mb", o.psram_mb.is_some()), ("--flash-octal", o.flash_octal), ("--regs-init", o.regs_init.is_some()), ("--regstat", o.regstat.is_some())] {
         if on { eprintln!("{} is not available on the C6", flag); std::process::exit(2); }
+    }
+    if let Some(p) = &o.efuse_regs {
+        // C6 DR_REG_EFUSE_BASE 0x600b0800 (IDF v5.5.4
+        // soc/esp32c6/register/soc/reg_base.h:63).
+        let n = load_shared_efuse_regs(&mut m.bus.periph.efuse.ram, 0x600b_0800, p);
+        eprintln!("[emu] loaded {} efuse words from {}", n, p);
     }
     if !o.debug.is_empty() { let mut f = esp_soc::DebugFlags::from_env(); for d in &o.debug { f.parse(d); } m.set_debug(&f); }
     let name = if o.board == "atech14" { "none" } else { o.board.as_str() };   // the S3 default means "bare module" here
