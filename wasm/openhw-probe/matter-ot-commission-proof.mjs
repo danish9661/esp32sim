@@ -336,7 +336,7 @@ sendLine(node0, 'ot commissioner stop');
 for (const n of [node0, node1]) {
   const startLen = n.serial.length;
   sendLine(n, 'ot dataset active');
-  pumpUntil(node0, node1, () => n.serial.slice(startLen).includes('Done'), { phase: 'phase4-dataset-dump', capGuestSec: 30, capNode: n });
+  pumpUntil(node0, node1, () => n.serial.slice(startLen).includes('Done'), { phase: 'phase4-dataset-dump', capGuestSec: guestSeconds(n) + 30, capNode: n });
   const seg = n.serial.slice(startLen);
   const lines = seg.split('\n').map((s) => s.trim()).filter((s) => /^(Active Timestamp|Channel|Channel Mask|Ext PAN ID|Mesh Local Prefix|Network Key|Network Name|PAN ID|PSKc|Security Policy):/.test(s));
   console.log(`[phase4] ${n.label} dataset active:\n  ${lines.join('\n  ')}`);
