@@ -432,6 +432,80 @@ for them); to be a virtual Thread node instead, synthesise the peer's frames in 
 and inject them the same way. Deterministic hosts may skip the worker and call the ABI
 directly around `esp32sim_run`.
 
+### Matter over Thread: SDK audit and the OT-commissioning fallback proof
+
+No Matter SDK exists on the reference machine, so there is no Matter guest to
+run: ESP-IDF v5.5.4 (`~/esp-idf-v5.5.4`, git `73550728`) has no
+`examples/matter` (its examples are bluetooth/build_system/mesh/openthread/…)
+and its `components/` carry `openthread` but no `esp_matter`/`chip` component
+(ESP-Matter is a separate repository — no `~/esp-matter` checkout); a
+home-directory search finds no `connectedhomeip` tree, `chip-tool` is not on
+PATH or in `/usr`/`~/snap`, and no network installs were attempted. (Bumble
+0.0.231 *is* installed for Python, and `~/Downloads/MATTER.md` documents a
+chip-tool/VHCI flow for a different emulator, but there is no Matter firmware
+or controller here to pair with.) Building the IDF Matter light example is
+therefore not possible on this machine; this is an SDK-availability limit,
+not an emulator limit.
+
+What is proven instead is the Thread commissioning leg such a device needs,
+with OpenThread's own Commissioner/Joiner protocol (DTLS with a PSKd,
+operational dataset delivered to the joiner) — honestly **not** Matter (no
+PASE/CASE, TLV, or OnOff cluster): `wasm/openhw-probe/matter-ot-commission-proof.mjs`
+(two WASM C6 instances, `radio154` pumping between them, IDF `ot_cli` firmware
+rebuilt outside the repo with `CONFIG_OPENTHREAD_COMMISSIONER=y` and
+`CONFIG_OPENTHREAD_JOINER=y`; build commands are in the script header).
+Observed on md `26eb9077`: node0 forms the network as Leader, the Commissioner
+petitions and goes active, node1's EUI-64 (`ot eui64`) is added with PSKd
+`J01NME`, and node1 prints `Join success` — no dataset is ever injected by
+the host; afterwards both guests' active datasets agree on Network Key, PAN
+ID and Channel (the joiner by design extracts only those three from the
+commissioning exchange, OT `joiner.cpp`). Two host-side necessities came out
+of the traces: pin the leader's dataset channel to a quiet 802.15.4 channel
+(15) — `dataset init new` picks randomly, and the radio's synthetic energy
+scene holds the Wi-Fi-overlapping channels tens of dB above the floor, which
+keeps energy CCA busy and aborts every MLE advertisement/discovery transmit
+(`ChannelAccessFailure`, `Join failed [NotFound]`); and pump with 0.1 ms
+slices (`MATTER_OT_SLICE_CYCLES=16000`, the script default) — at 1 ms slices
+the hardware ACKs for the attach exchange arrive after the sender's 1728 µs
+ACK window (host injection+delivery quantization), reproducibly rc=3.
+
+Phase 4 (the joiner attaching with its commissioned dataset) currently
+stalls and the script exits 2 there; phases 5 (mesh-local ping / UDP echo)
+are unreachable until it is fixed. The evidence, all from the script's
+`MATTER_OT_TRACE=1` frame trace and serial dumps: every attach attempt
+completes at MAC layer with rc=0 — Parent Request, Parent Response, Child ID
+Request, then the leader's Child ID Response as MAC-secured (security level
+5, encrypted) fragments, each fragment ACKed — yet the joiner stays
+`detached` through 9 backoff attempts with no MLE warning on either guest.
+Ruled out by A/B runs: EUI-64/PSKd mismatch (the join itself succeeds),
+dataset key/PAN mismatch (verified equal), CCA busy (channel 15, rc maps
+clean), the 1 ms ACK-window race (gone at 0.1 ms), commissioner-stop timing
+(active or stopped, same stall), and clearing the leader's neighbor table by
+Thread restart (worse: the new partition forces joiner channel scans and
+rc=4 losses). It is also the first coverage of this combination: the
+fixed-dataset two-instance attach never produces a secured/fragmented Child
+ID Response (all of its frames are security-off single frames). The
+remaining suspects are below-OT-notice drops of that response — 6LoWPAN
+reassembly of the link-secured fragments, the radio model's TX AES-CCM*
+engine vs OpenThread's software RX decryption interop (nonce/AAD/key-id
+construction matches on inspection), or an OT silent exit in
+`HandleChildIdResponse` (its state and Network-Data-TLV checks exit with no
+error logged). Follow-up needs receiver-side debug visibility at the
+MeshForwarder/driver seam, which the stock firmware's NOTICE-level logging
+does not provide (a debug-logged rebuild perturbs joiner discovery itself).
+
+Gateway/frontend contract this implies: a real Matter-over-Thread deployment
+needs a border router owning the Thread commissioning role, NAT64/DNS64 and
+IPv6 routing between the host network and the Thread mesh, and mDNS
+(`_matter._tcp`) discovery if a host controller is to reach the device —
+the emulator side supplies the `radio154` frame relay above plus the guest;
+the border-router stack and host IPv6 reachability are the gateway's. Note
+the Thread mesh-local IPv6 here is the *guest OT stack's own* IPv6 over
+802.15.4 and needs nothing from `esp-soc`'s `VirtualNet`; the Wi-Fi IPv6 in
+`VirtualNet` (ethertype 0x86DD) landed on md in `1b4387f1`, after this
+branch's base, and is a dependency only of a Wi-Fi Matter commissioning path,
+not of this proof.
+
 ## NAT through the page
 
 The other way to give the guest the real network keeps `VirtualNet` and its NAT in the emulator

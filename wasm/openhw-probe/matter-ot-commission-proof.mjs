@@ -28,6 +28,17 @@
 // a joiner that forms its own partition, no ping reply, either UDP leg — is a
 // loud exit 2 with serial tails, never a silent pass.
 //
+// Status (2026-12-10, md 26eb9077 base): phases 1-3 pass end-to-end on this
+// harness ("Join success" with the dataset delivered over DTLS, datasets
+// verified equal on Network Key/PAN ID/Channel). Phase 4 currently stalls:
+// the joiner stays `detached` across all attach attempts — the leader's
+// Child ID Response (MAC-secured level 5, fragmented) is ACKed at MAC layer
+// on every attempt but never processed into a child role, with no MLE
+// warnings on either guest. Phases 5 (ping/UDP) are therefore unreachable
+// in this configuration; see docs/wasm.md ("Matter over Thread") for the
+// trace evidence, ruled-out causes, and open hypotheses. The script exits 2
+// at the phase-4 cap until that is resolved — it does not fake a pass.
+//
 //   node wasm/openhw-probe/matter-ot-commission-proof.mjs
 //
 // Firmware (outside the repo, ~1.2 MB app; not committed):
@@ -57,7 +68,7 @@ const t0 = Date.now();
 const timedOut = () => Date.now() - t0 > wallCapMs;
 const dumpPrefix = process.env.MATTER_OT_DUMP || '';
 
-const SLICE_CYCLES = Number(process.env.MATTER_OT_SLICE_CYCLES || 80_000);
+const SLICE_CYCLES = Number(process.env.MATTER_OT_SLICE_CYCLES || 16_000);
 const PSKD = 'J01NME';
 const UDP_PORT = 12345;
 const UDP_HELLO = 'matter-ot-hello';
@@ -181,11 +192,11 @@ function runSlice(node, cycles) {
 // quantization (up to one slice) plus delivery quantization (up to one slice)
 // exceeds the turnaround budget for those frame sizes; both MACs retry until
 // the attach backoff loop stalls forever in `detached`. Default slice is
-// 0.5 ms (MATTER_OT_SLICE_CYCLES): quantization ≤1 ms stays inside the ACK
-// budget while fragment/attach timing stays close to the 1 ms behaviour
-// the fixed-dataset attach proof passes with. (0.1 ms slices fix the ACKs
-// but the commissioned attach still stalls — Child ID Response fragments
-// are ACKed yet never processed into a child role; see docs/wasm.md.)
+// 0.1 ms (MATTER_OT_SLICE_CYCLES): host quantization ≪ the ACK budget and
+// ACKs land in-window (verified in trace). Note the commissioned attach
+// still stalls after that point — the leader's MAC-secured, fragmented
+// Child ID Response is ACKed at MAC but never processed into a child role
+// (see docs/wasm.md for the trace evidence and open hypotheses).
 function pumpUntil(a, b, done, { phase, capGuestSec, capNode, onTick } = {}) {
   let lastReport = guestSeconds(capNode || a);
   while (!done()) {
@@ -389,7 +400,7 @@ pumpUntil(node0, node1, () => {
     sendLine(node1, 'ot state');
   }
   return false;
-}, { phase: 'phase4-attach', capGuestSec: 300, capNode: node1 });
+}, { phase: 'phase4-attach', capGuestSec: 120, capNode: node1 });
 console.log(`[phase4] node1 attached (child/router) at guest ${guestSeconds(node1).toFixed(1)}s; node0 leader in log: ${isLeader(node0.serial)}; node1 leader ever in log: ${isLeader(node1.serial)} (merge is fine, phase 5 decides)`);
 
 // --- Phase 5: mesh-local IPv6 — ping from the commissioner, then UDP echo. ---
