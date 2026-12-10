@@ -23,12 +23,15 @@
 //! storage selected by reset mode (filter writes happen in reset, TX/RX accesses while
 //! running), which is what every driver sequence does.
 //!
-//! CAN FD: `CanFrame` carries the full FD shape (64 data bytes, FDF/BRS, the FD DLC table)
-//! end to end, and a controller built with `Twai::new_fd` accepts such frames into its RX
-//! FIFO and out of its TX queue. No chip in this tree mounts one yet: the ESP32-C5 (IDF v5.5.4
-//! soc/esp32c5 twaifd_reg.h) has no crate here, and the ESP32-S31's headers are IDF v6.1,
-//! not on this machine, so its bases/interrupts cannot be verified yet. On a classic
-//! controller an FD frame is unrepresentable and the host ABI refuses it (rc 2).
+//! CAN FD frames: `CanFrame` carries the full FD shape (64 data bytes, FDF/BRS, the FD
+//! DLC table) end to end. The register-level FD controller is the separate model in
+//! `twaifd.rs` (ESP32-C5, IDF v5.5.4 twaifd headers), ready to mount but mounted on no
+//! chip here: the ESP32-C5 has no crate in this tree, and the ESP32-S31's bases/
+//! interrupts cannot be verified (its headers are IDF v6.1, not on this machine, and
+//! this tree's S31 references no CAN registers), so no S31 address is invented. A
+//! controller built with `Twai::new_fd` accepts FD frames into its RX FIFO and out of
+//! its TX queue over this classic layout; on a classic controller an FD frame is
+//! unrepresentable and the host ABI refuses it (rc 2).
 use crate::RegRam;
 use std::collections::VecDeque;
 

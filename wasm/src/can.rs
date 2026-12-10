@@ -2,8 +2,12 @@
 //! started sending out. The CAN counterpart of `radio154.rs`: a page can act as a virtual
 //! CAN peer (answer OBD-II requests, inject faults), or pump frames between two emulators
 //! in one page. Frames are classic CAN 2.0B on every chip in this tree (data frames carry
-//! 0..=8 bytes); CAN FD frames (FDF, up to 64 bytes, BRS) are typed end to end for the FD
-//! controllers that will mount later, and refused on a classic controller.
+//! 0..=8 bytes); CAN FD frames (FDF, up to 64 bytes, BRS) are typed end to end and the
+//! register-level FD controller now exists as `esp_periph::twaifd::TwaiFd` (ESP32-C5,
+//! IDF v5.5.4 headers), but no chip mounts it yet — the C5 has no crate here and the
+//! S31's bases are unverified against IDF v6.1 headers (absent on the reference
+//! machine) — so FD flags are still refused (rc 2) on every machine here. Mounting
+//! TwaiFd on a chip means adding its branch to the dispatch below.
 //!
 //! `flags` bitmask (shared with `esp_periph::twai::FLAG_*`): 1 = extended (29-bit) ID,
 //! 2 = remote frame (RTR; `len` is the requested length, no data bytes are read),
@@ -12,8 +16,9 @@ use super::{bytes, Emu, MachineKind};
 use esp_periph::twai::{CanFrame, Twai, FLAG_BRS, FLAG_EXT, FLAG_FD, FLAG_RTR};
 
 /// The controller `ctrl` of a machine, if the chip has one: S3/C3/classic have TWAI0 only,
-/// the C6 TWAI0/1, the P4 TWAI0/1/2. The P4+C6 co-simulation and the S31 (whose memory map
-/// this tree has not verified against IDF v6.1 headers yet) answer `None` — unsupported.
+/// the C6 TWAI0/1, the P4 TWAI0/1/2. The P4+C6 co-simulation and the S31 (no CAN base or
+/// interrupt is verified for it in this tree: IDF v6.1 headers are absent here, and
+/// `esp32s31` references no TWAI/CAN register) answer `None` — unsupported.
 fn ctrl_mut(m: &mut MachineKind, ctrl: u32) -> Option<&mut Twai> {
     match m {
         MachineKind::S3(m) if ctrl == 0 => Some(&mut m.bus.periph.twai),
@@ -141,4 +146,28 @@ pub unsafe extern "C" fn esp32sim_can_id(e: *const Emu, index: usize) -> u32 {
 pub unsafe extern "C" fn esp32sim_can_flags(e: *const Emu, index: usize) -> u32 {
     if e.is_null() { return 0; }
     unsafe { &*e }.can_out.get(index).map_or(0, |f| f.1.flags())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{esp32sim_delete, esp32sim_new};
+
+    /// The classic-controller side of the FD ABI contract, unchanged by the TwaiFd
+    /// model: FD flags (4|8) and over-long classic frames are rc 2, an unknown
+    /// controller is rc 1. (The FD-accept side is proven on `TwaiFd` itself in
+    /// esp-periph; no machine here mounts an FD controller yet.)
+    #[test]
+    fn fd_flags_refused_on_classic_s3() {
+        let data = [7u8; 32];
+        // SAFETY: board name and data outlive the call; the emulator is deleted below.
+        unsafe {
+            let e = esp32sim_new(b"none".as_ptr(), 4, 1, 0);
+            assert!(!e.is_null(), "bare S3 emulator must construct");
+            assert_eq!(esp32sim_can_receive(e, 0, data.as_ptr(), 32, 0x100, FLAG_FD | FLAG_BRS), 2, "FD frame on a classic controller");
+            assert_eq!(esp32sim_can_receive(e, 0, data.as_ptr(), 9, 0x100, 0), 2, "9-byte classic frame");
+            assert_eq!(esp32sim_can_receive(e, 9, data.as_ptr(), 1, 0x100, 0), 1, "no such controller");
+            esp32sim_delete(e);
+        }
+    }
 }
