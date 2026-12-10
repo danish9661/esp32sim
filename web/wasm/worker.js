@@ -49,7 +49,6 @@ function drainRadio154() {
     postMessage({ radio154: buf, radio154Ch: ch }, [buf]);
   }
 }
-<<<<<<< HEAD
 // The guest's TWAI/CAN controllers (docs/wasm.md): frames a controller starts sending are
 // posted as { can: [{ ctrl, id, ext, rtr, fd, brs, len, data }] } after each run slice
 // (data is the payload byte array, len its length), and { op: 'can', id, ctrl, canId,
@@ -76,7 +75,7 @@ function drainCan() {
     });
   }
   postMessage({ can: frames });
-=======
+}
 // The enterprise access point's EAP pass-through (docs/wasm.md, "WPA3 and Wi-Fi
 // Enterprise"): EAP packets from the station are posted as { radiusEap } after each run
 // slice while the relay is on; { op: 'wifi-radius-rx', data } hands one of the host's
@@ -91,16 +90,12 @@ function drainRadiusEap() {
     new Uint8Array(buf).set(mem().subarray(p, p + len));
     postMessage({ radiusEap: buf }, [buf]);
   }
->>>>>>> fix/wpa3
 }
 function drain() {
   if (bleVirtual) drainBle();
   drainRadio154();
-<<<<<<< HEAD
   drainCan();
-=======
   drainRadiusEap();
->>>>>>> fix/wpa3
   const n = wasm.esp32sim_out_take(emu);
   for (let i = 0; i < n; i++) {
     const kind = wasm.esp32sim_out_kind(emu, i), p = wasm.esp32sim_out_ptr(emu, i), len = wasm.esp32sim_out_len(emu, i);
