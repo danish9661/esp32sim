@@ -30,6 +30,15 @@ impl emu_core::Core for Cpu {
     /// `--no-jit`: the interpreter alone, the oracle for the blocks.
     fn set_jit(&mut self, on: bool) { self.blocks.on = on; self.blocks.flush(); }
     fn code_cache_stats(&self) -> Option<(u64, u64, u64, usize)> { Some((self.blocks.builds, self.blocks.flushes, self.blocks.compiled(), self.blocks.code_bytes())) }
+    /// No retired-through-JIT, translated-instruction, resident or alias counters are
+    /// kept here: those fields stay zero, `interpreted_instructions`/`fallbacks` are
+    /// `insn_count` by the `JitStats` definition.
+    fn jit_stats(&self) -> emu_core::JitStats {
+        emu_core::JitStats { jit_enabled: self.blocks.on, builds: self.blocks.builds, flushes: self.blocks.flushes,
+            compiled: self.blocks.compiled(), code_bytes: self.blocks.code_bytes() as u64,
+            interpreted_instructions: self.insn_count, fallbacks: self.insn_count, insn_count: self.insn_count,
+            ..Default::default() }
+    }
     /// One instruction at a time, but like a block: stop when the bus reports that an interrupt
     /// line may have moved, so the machine re-derives the core's input before the next instruction,
     /// and at a pc the machine wants to see first (a stub or a probe), so it is exact there too.

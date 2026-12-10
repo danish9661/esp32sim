@@ -528,6 +528,50 @@ pub unsafe extern "C" fn esp32sim_block_jit_insns(e: *mut Emu) -> f64 {
     e.m.xtensa_jit_instructions().map_or(0.0, |n| n as f64)
 }
 
+/// Number of fields `esp32sim_jit_stats` writes (append-only ABI order, docs/wasm.md).
+pub const ESP32SIM_JIT_STATS_FIELDS: usize = 13;
+
+/// Aggregated JIT/block counters for the whole machine (all cores, both chips of a
+/// P4+C6 pair), in `emu_core::JitStats::fields` order: 0 jit_enabled, 1 blocks_built,
+/// 2 block_flushes, 3 blocks_compiled, 4 resident_blocks, 5 translated_instructions,
+/// 6 jit_retired_instructions, 7 interpreted_instructions, 8 fallbacks, 9 cache_hits,
+/// 10 code_bytes, 11 fused_loop_fires, 12 insn_count. `fallbacks` is defined as
+/// field 7 (instructions retired without compiled code; see `JitStats`). A null
+/// emulator is accepted: the buffer (when valid) is zero-filled and 0 is returned.
+/// Returns the number of fields written, `min(out_len, 13)`; a null `out` or zero
+/// `out_len` writes nothing and returns 0. Always present (not feature-gated), like
+/// `esp32sim_block_jit_insns`.
+///
+/// # Safety
+/// `e` must be null or point to a live emulator with exclusive access. For nonzero
+/// `out_len`, `out` must be non-null and writable for `out_len` u64s throughout the call.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_jit_stats(e: *mut Emu, out: *mut u64, out_len: usize) -> usize {
+    if out.is_null() || out_len == 0 { return 0; }
+    // SAFETY: the caller guarantees `out_len` writable u64s at `out` (checked above).
+    let buf = unsafe { std::slice::from_raw_parts_mut(out, out_len) };
+    if e.is_null() { buf.fill(0); return 0; }
+    // SAFETY: the caller guarantees a live exclusive handle (checked above).
+    let fields = unsafe { &*e }.m.jit_stats().fields();
+    let n = out_len.min(fields.len());
+    buf[..n].copy_from_slice(&fields[..n]);
+    n
+}
+
+/// One aggregated JIT/block counter by field index (the `esp32sim_jit_stats` order),
+/// as f64 — the house counter-export shape (`esp32sim_approximate_cache_counter`).
+/// Returns NaN for a null emulator or a field index past the last defined field.
+///
+/// # Safety
+/// `e` must be null or point to a live emulator with exclusive access.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_jit_stat(e: *mut Emu, field: u32) -> f64 {
+    if e.is_null() { return f64::NAN; }
+    // SAFETY: the caller guarantees a live exclusive handle (checked above).
+    let fields = unsafe { &*e }.m.jit_stats().fields();
+    fields.get(field as usize).map_or(f64::NAN, |&v| v as f64)
+}
+
 /// Emit the optional statistical block profile through host_log.
 ///
 /// # Safety
@@ -624,6 +668,84 @@ mod block_jit_insns_tests {
             // SAFETY: created above, not used again.
             unsafe { esp32sim_delete(e) };
         }
+    }
+}
+
+#[cfg(test)]
+mod jit_stats_tests {
+    use super::*;
+    use crate::machine::MachineKind;
+    use crate::{esp32sim_delete, esp32sim_new};
+
+    /// The struct-out and field exports agree, aggregate both Xtensa cores (fields
+    /// poked directly, as in `block_jit_insns_tests`), report the RISC-V counters
+    /// that exist, and read zeros/NaN for a null emulator.
+    #[test]
+    fn jit_stats_counts_both_xtensa_chips_and_null_reads_zero() {
+        for (board, xtensa) in [("none", true), ("esp32", true), ("c3", false)] {
+            // SAFETY: the board name is readable for the call; the emulator is deleted below.
+            let e = unsafe { esp32sim_new(board.as_ptr(), board.len(), 4, 0) };
+            assert!(!e.is_null(), "{board}");
+            {
+                // SAFETY: the test owns the live emulator.
+                let emu = unsafe { &mut *e };
+                match &mut emu.m {
+                    MachineKind::S3(m) => for (i, c) in m.cores.iter_mut().enumerate() {
+                        c.insn_count = 100 + i as u64;
+                        c.blocks.jit_instructions = 30 + i as u64;
+                        c.blocks.builds = 7 + i as u64;
+                        c.blocks.compiled = 5;
+                        c.blocks.translated_instructions = 40 + i as u64;
+                        c.blocks.fused_loop_fires = 2 + i as u64;
+                        c.blocks.alias_hits = 3 + i as u64;
+                    },
+                    MachineKind::Esp32(m) => for (i, c) in m.cores.iter_mut().enumerate() {
+                        c.insn_count = 100 + i as u64;
+                        c.blocks.jit_instructions = 30 + i as u64;
+                        c.blocks.builds = 7 + i as u64;
+                        c.blocks.compiled = 5;
+                        c.blocks.translated_instructions = 40 + i as u64;
+                        c.blocks.fused_loop_fires = 2 + i as u64;
+                        c.blocks.alias_hits = 3 + i as u64;
+                    },
+                    MachineKind::C3(m) => for c in &mut m.cores { c.insn_count = 55; c.blocks.builds = 9; c.blocks.flushes = 1; },
+                    _ => {}
+                }
+            }
+            let mut buf = [9u64; ESP32SIM_JIT_STATS_FIELDS + 2];
+            // SAFETY: `buf` is writable for `buf.len()` u64s; the emulator is live and exclusively owned.
+            assert_eq!(unsafe { esp32sim_jit_stats(e, buf.as_mut_ptr(), buf.len()) }, ESP32SIM_JIT_STATS_FIELDS, "{board}");
+            // SAFETY: as above.
+            assert_eq!(unsafe { esp32sim_jit_stat(e, 6) }, buf[6] as f64, "{board}: field and struct agree");
+            if xtensa {
+                assert_eq!(buf[1], 15, "{board}: builds 7+8");           // 7 + 8
+                assert_eq!(buf[3], 10, "{board}: compiled 5+5");
+                assert_eq!(buf[5], 81, "{board}: translated 40+41");
+                assert_eq!(buf[6], 61, "{board}: jit retired 30+31");
+                assert_eq!(buf[12], 201, "{board}: insns 100+101");
+                assert_eq!(buf[7], 140, "{board}: interpreted = insns - jit");
+                assert_eq!(buf[8], buf[7], "{board}: fallbacks defined as interpreted");
+                assert_eq!(buf[9], 7, "{board}: alias hits 3+4");
+                assert_eq!(buf[11], 5, "{board}: fused fires 2+3");
+                // SAFETY: the emulator is live; field 6 is jit_retired_instructions.
+                assert_eq!(unsafe { esp32sim_block_jit_insns(e) }, 61.0, "{board}");
+            } else {
+                assert_eq!((buf[1], buf[2], buf[6], buf[7], buf[12]), (9, 1, 0, 55, 55), "{board}: RISC-V kept counters");
+            }
+            // SAFETY: a field past the defined order reads NaN, on any chip.
+            assert!(unsafe { esp32sim_jit_stat(e, ESP32SIM_JIT_STATS_FIELDS as u32) }.is_nan(), "{board}");
+            // SAFETY: created above, not used again.
+            unsafe { esp32sim_delete(e) };
+        }
+        // Null emulator: zeros in the buffer, 0 written, NaN per-field; nothing is dereferenced.
+        let mut buf = [9u64; 4];
+        // SAFETY: `buf` is writable u64s; null `e` is the case under test.
+        assert_eq!(unsafe { esp32sim_jit_stats(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len()) }, 0);
+        assert_eq!(buf, [0; 4]);
+        // SAFETY: as above.
+        assert!(unsafe { esp32sim_jit_stat(std::ptr::null_mut(), 0) }.is_nan());
+        // SAFETY: null out / zero length write nothing.
+        assert_eq!(unsafe { esp32sim_jit_stats(std::ptr::null_mut(), std::ptr::null_mut(), 4) }, 0);
     }
 }
 

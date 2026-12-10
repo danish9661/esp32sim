@@ -243,6 +243,7 @@ impl Core for Lx106 {
         let d = self.cpu.ccompare[0].wrapping_sub(self.cpu.ccount);
         Some(if d == 0 { 1u64 << 32 } else { d as u64 })
     }
+    fn jit_stats(&self) -> emu_core::JitStats { emu_core::Core::jit_stats(&self.cpu) }
     fn step<B: Bus>(&mut self, bus: &mut B) -> StepOutcome {
         let pc = self.pc();
         let mut out = StepOutcome { pc, next_pc: pc, bytes: None, length: 0, kind: StepKind::Idle, control: None };

@@ -46,6 +46,15 @@ impl emu_core::Core for Cpu {
     fn flush_caches(&mut self) { self.blocks.flush(); }
     fn set_jit(&mut self, on: bool) { self.blocks.jit_enabled = on; }
     fn code_cache_stats(&self) -> Option<(u64, u64, u64, usize)> { Some((self.blocks.builds, self.blocks.flushes, self.blocks.compiled, self.blocks.code_bytes())) }
+    fn jit_stats(&self) -> emu_core::JitStats {
+        let b = &self.blocks;
+        let interpreted = self.insn_count.saturating_sub(b.jit_instructions);
+        emu_core::JitStats { jit_enabled: b.jit_enabled, builds: b.builds, flushes: b.flushes, compiled: b.compiled,
+            resident_blocks: b.resident_blocks(), translated_instructions: b.translated_instructions,
+            jit_retired_instructions: b.jit_instructions, interpreted_instructions: interpreted, fallbacks: interpreted,
+            cache_hits: b.alias_hits, code_bytes: b.code_bytes() as u64, fused_loop_fires: b.fused_loop_fires,
+            insn_count: self.insn_count }
+    }
     fn regs(&self, out: &mut Vec<(&'static str, u32)>) {
         for (i, n) in AR.iter().enumerate() { out.push((n, self.get_ar(i as u8))); }
         out.push(("ps", self.ps)); out.push(("wb", self.windowbase));

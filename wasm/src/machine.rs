@@ -241,6 +241,25 @@ impl MachineKind {
         }
     }
 
+    /// Aggregated per-core JIT/block counters (`Core::jit_stats`, summed over cores;
+    /// the P4+C6 pair sums both chips).
+    pub fn jit_stats(&self) -> emu_core::JitStats {
+        fn sum<S: Soc>(m: &Machine<S>) -> emu_core::JitStats {
+            m.cores.iter().fold(emu_core::JitStats::default(), |mut a, c| { a.add(emu_core::Core::jit_stats(c)); a })
+        }
+        match self {
+            Self::S3(m) => sum(m),
+            Self::C3(m) => sum(m),
+            Self::C6(m) => sum(m),
+            Self::Esp32(m) => sum(m),
+            Self::P4(m) => sum(m),
+            Self::P4Rev3(m) => sum(m),
+            Self::P4C6(m) => { let mut s = sum(&m.p4); s.add(sum(&m.c6.borrow().m)); s }
+            Self::P4Rev3C6(m) => { let mut s = sum(&m.p4); s.add(sum(&m.c6.borrow().m)); s }
+            Self::S31(m) => sum(m),
+        }
+    }
+
     /// Instructions retired by compiled blocks on the Xtensa chips; `None` where no core counts them.
     pub fn xtensa_jit_instructions(&self) -> Option<u64> {
         match self {
