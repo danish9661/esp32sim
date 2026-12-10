@@ -2012,3 +2012,60 @@ BLE 20/20, hello_world goldens 13/13 byte-identical, WASM differential
 **Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 5,150,633 bytes, SHA-256
 `27ce1d05988cc7f8c05339bbfcbcc977c1ede094f1a3aeaecf329b8c59d0cd57`, 152 exports;
 `wasm/openhw-bridge-exports.json` refreshed.
+
+## 36. Final limits close-out: SBv2, CAN-FD models, C3 multi-link, OT attach, frontend+gateway surfacing (2026-12-10)
+
+Six agents integrated: `fix/sbv2` (`39d0158a` merge), `fix/canfd-mounts`
+(`dc5f314e`), `fix/c3-multilink` (`a1724aba`), `fix/ot-attach`
+(`19448023`), frontend `fix/frontend-surfacing` (merged `f5beffce`), gateway
+`fix/gateway-canradius` (`4e4893a` merge) + RTR wire fix (`a03bb40`).
+
+**SBv2.** Audit correction: classic ECO3+/S3/C3 are RSA-PSS only (no ECDSA in
+their ROMs); C6 adds ECDSA P-192/P-256. Real gaps were only `--efuse-regs`
+loading on C3/C6 and C6 ECC P-192 key-length honouring (ROM P-192 verifies
+hung forever). Proven native per mode (S3/C3/C6 RSA, C6 ECDSA P-256/P-192,
+classic ECO3 RSA): provisioning boot, ROM-verified boot, and tamper refusals
+(signature-block CRC/signature, app checksum) all with unmodified ROMs.
+
+**CAN FD mounts.** Complete C5 `twaifd` register model in `esp-periph`
+(12 tests) from IDF 5.5.4 headers; nothing mounted — S31 has no CAN evidence
+in-repo and no IDF v6.1 checkout exists on this machine (no base invented),
+C5 has no crate. FD frames remain refused (rc 2) on classic controllers.
+
+**C3-full multi-link.** The 1-link cap was ours (IDF defaults: 6 activities,
+3 NimBLE connections). `ble_lc` now holds 2 links: guest CSs bound at first
+connection event (ROM dedupes CONNECT_IND by InitA — per-central InitAs),
+concurrent activities stepped earliest-due, disconnect isolation, TX-power
+CONN independence proven in full mode (NimBLE fixture + MicroPython
+advertise2). Single-link goldens unchanged.
+
+**OT attach after commissioning — root-caused and fixed.** The TX-security
+nonce address must be SECURITY_ADDR1/0 big-endian (full reverse of the
+LSB-first register packing); the model read it little-endian, so every
+key-id-mode-1 frame failed OT's MIC check (`ProcessReceiveSecurity` ->
+`kErrorSecurity`) while mode-0/unsecured traffic passed. Fix shares the
+synthesised-ACK engine. `matter-ot-commission-proof` now passes phases 1-5
+(join -> attach attempt 1 -> ping rx=3 -> UDP echo); thread-two-instance
+regression clean. Wire RTR semantics aligned everywhere it mattered:
+gateway CAN now treats RTR len as requested length with no payload bytes
+(and strips payload on SocketCAN write), matching frontend/engine.
+
+**Frontend + gateway surfacing.** Runner: CAN room pump (`can:1`), USB
+page-host enumeration/CDC pump (`usb:1`), RADIUS EAP relay + PMK delivery
+(`wifiRadius:1` + `wifiMode`), `threadSetPending`/`threadPending`,
+`create.mac`/`create.console`, worker `console` op. Gateway: CAN room +
+SocketCAN bridge (vcan unavailable here — translation unit-tested, live
+smoke room-only), RADIUS proxy with RFC2548/flat MPPE unwrap and
+`0x01||key` delivery (frontend parser aligned to gateway-canonical form).
+Serial prod-preview e2e vs patched gateway: gateway, BLE HCI 3/3, guest-AP
+(1 attempt, 0 RSTs) pass.
+
+**Checks:** both Clippy steps (`-D warnings`) pass on merged md; BLE 20/20,
+C6 radio_thread + wasm suites green, hello goldens unchanged, plain-HCI
+(c3/s3/c6/esp32) + classic plain/compat + two-link proofs exit 0,
+thread-two-instance + matter-ot-commission proofs OK on rebuilt WASM,
+evidence-privacy passes.
+
+**Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 5,152,423 bytes, SHA-256
+`97ccace351a4287e4990fb8dbe3a227af2717ec316dec5aa7008bb4dc2484e12`, 152 exports;
+`wasm/openhw-bridge-exports.json` refreshed.
