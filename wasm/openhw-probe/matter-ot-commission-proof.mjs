@@ -342,11 +342,12 @@ sendLine(node0, 'ot commissioner stop');
 // commissioning — the joiner's must be the commissioner's, received over DTLS.
 for (const n of [node0, node1]) {
   const startLen = n.serial.length;
-  sendLine(n, 'ot dataset active -x');
+  sendLine(n, 'ot dataset active');
   pumpUntil(node0, node1, () => n.serial.slice(startLen).includes('Done'), { phase: 'phase4-dataset-dump', capGuestSec: guestSeconds(n) + 30, capNode: n });
-  const seg = n.serial.slice(startLen).replace(/\r/g, '');
-  const hex = seg.match(/\b([0-9a-f]{40,})\b/i)?.[1];
-  console.log(`[phase4] ${n.label} dataset active -x: ${hex || '(unparsed)'}`);
+  const seg = n.serial.slice(startLen).replace(/\r/g, '').split('Done')[0];
+  const fields = [...seg.matchAll(/(Active Timestamp|Channel|Channel Mask|Ext PAN ID|Mesh Local Prefix|Network Key|Network Name|PAN ID|PSKc|Security Policy):\s*([^\n]+)/g)]
+    .map((m) => `${m[1]}: ${m[2].trim()}`);
+  console.log(`[phase4] ${n.label} dataset active:\n  ${[...new Set(fields)].join('\n  ')}`);
 }
 sendLine(node1, 'ot thread start');
 let lastStateQuery = guestSeconds(node1);
