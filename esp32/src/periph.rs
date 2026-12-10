@@ -750,43 +750,394 @@ impl Device for ClassicRtc {
 // ECO3's third revision bit, which hal/esp32/efuse_hal.c:20 combines with the two eFuse ones below.
 const SYSCON_DATE_ECO3: u32 = 0x1604_2000 | 1 << 31;
 
-// Read-only factory eFuses include revision bits and the MAC address.
+// Classic ESP32 eFuse controller with physical bit storage, programming
+// by WDATA + PGM_CMD, 3/4 and REPEAT coding for BLK1..3, and WR_DIS/RD_DIS
+// protection. Register map and field protection bits: IDF v5.5.4
+// components/soc/esp32/register/soc/efuse_reg.h (RDATA/WDATA bases, CMD at
+// 0x104 with PGM_CMD bit 1 / READ_CMD bit 0, DEC_STATUS at 0x11c) and
+// components/efuse/esp32/esp_efuse_table.csv (per-field wr_dis/rd_dis,
+// mirrored in espefuse's esp32.yaml). Burns are synchronous (CMD always
+// reads back 0 — the ROM and IDF poll it the same way). The CONF
+// op_code word is stored but not gated on: IDF always sets it
+// (efuse_ll_set_conf_*_op_code), and gating it would only fake failures
+// for drivers that burn without it (documented scope cut).
 pub struct ClassicEfuse {
+    /// Misc registers (CLK, CONF, STATUS, interrupts, DAC, DATE).
     pub ram: RegRam,
-    cmd: u32,
+    /// Physical eFuse bits per block (BLK0 uses words 0..7, only 0..6 read).
+    phys: [[u32; 8]; 4],
+    /// Pending programming words (WDATA registers).
+    wdata: [[u32; 8]; 4],
 }
+const BLK_RDATA: [u32; 4] = [0x00, 0x38, 0x58, 0x78];
+const BLK_WDATA: [u32; 4] = [0x1c, 0x98, 0xb8, 0xd8];
+const BLK_WORDS: [usize; 4] = [7, 8, 8, 8];
+/// (word, pos, len, wr_dis bit) for BLK0 fields that carry write
+/// protection; bits whose wr_dis bit is set in the physical WR_DIS word
+/// cannot be burned again (espefuse esp32.yaml / IDF esp_efuse_table.csv).
+const BLK0_FIELDS: [(usize, u32, u32, u32); 26] = [
+    (0, 0, 16, 1), (0, 16, 4, 0), (0, 20, 7, 2), (0, 27, 1, 2),
+    (1, 0, 32, 3), (2, 16, 8, 3),
+    (3, 0, 1, 3), (3, 1, 1, 3), (3, 3, 1, 3), (3, 14, 1, 10),
+    (4, 0, 8, 4), (4, 8, 5, 4),
+    (4, 14, 1, 5), (4, 15, 1, 5), (4, 16, 1, 5),
+    (5, 0, 5, 6), (5, 5, 5, 6), (5, 10, 5, 6), (5, 15, 5, 6), (5, 22, 2, 3), (5, 28, 4, 10),
+    (6, 0, 2, 10), (6, 2, 1, 15), (6, 4, 1, 12), (6, 5, 1, 13), (6, 10, 1, 10),
+];
 impl ClassicEfuse {
     pub(crate) fn new(mac: [u8; 6]) -> Self {
-        let mut r = RegRam::new();
-        r.write(0x04, u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]));
+        let mut e = ClassicEfuse { ram: RegRam::new(), phys: [[0; 8]; 4], wdata: [[0; 8]; 4] };
+        e.phys[0][1] = u32::from_be_bytes([mac[2], mac[3], mac[4], mac[5]]);
         let mut crc = 0u8;
         for byte in mac {
             crc ^= byte;
             for _ in 0..8 { crc = (crc >> 1) ^ if crc & 1 != 0 { 0x8c } else { 0 }; }
         }
-        r.write(0x08, (crc as u32) << 16 | (mac[0] as u32) << 8 | mac[1] as u32);
-        r.write(0x0c, 1 << 15); // ECO1+
+        e.phys[0][2] = (crc as u32) << 16 | (mac[0] as u32) << 8 | mac[1] as u32;
+        e.phys[0][3] = 1 << 15; // ECO1+
         // IDF v5.5.4 register/soc/efuse_reg.h:221,251: CHIP_VER_REV2 in EFUSE_BLK0_RDATA5_REG. With
         // CHIP_VER_REV1 above (efuse_reg.h:88,156) and SYSCON_DATE bit 31: v3.0, the ECO3 the ROM is for.
-        r.write(0x14, 1 << 20);
+        e.phys[0][5] = 1 << 20;
         // IDF v5.5.4 register/soc/efuse_reg.h:169,177-183: EFUSE_BLK0_RDATA4_REG EFUSE_RD_ADC_VREF
         // [12:8]. 0x10 is nominal 1100 mV Vref, sign-magnitude negative zero.
-        r.write(0x10, 0x10 << 8);
-        Self { ram: r, cmd: 0 }
+        e.phys[0][4] = 0x10 << 8;
+        e
+    }
+
+    /// Raw CODING_SCHEME bits (BLK0 RDATA6 [1:0]); 3 is NONE-recovery.
+    pub fn coding_scheme(&self) -> u32 { self.phys[0][6] & 3 }
+    fn scheme(&self) -> u32 {
+        match self.coding_scheme() { 3 => 0, s => s }
+    }
+    /// FLASH_CRYPT_CNT parity: odd popcount means flash is encrypted
+    /// (IDF v5.5.4 hal/esp32/include/hal/efuse_ll.h
+    /// efuse_ll_get_flash_crypt_cnt + bootloader_support flash_encrypt.c).
+    pub fn flash_encryption_enabled(&self) -> bool {
+        ((self.phys[0][0] >> 20) & 0x7f).count_ones() % 2 == 1
+    }
+    pub fn flash_crypt_config(&self) -> u32 { (self.phys[0][5] >> 28) & 0xf }
+    pub fn secure_boot_v1_enabled(&self) -> bool { self.phys[0][6] & (1 << 4) != 0 }
+    pub fn secure_boot_v2_enabled(&self) -> bool { self.phys[0][6] & (1 << 5) != 0 }
+
+    /// Decoded logical block bytes, bypassing RD_DIS masking (the
+    /// hardware engines read the key this way even when software reads
+    /// are protected).
+    pub fn decoded_block(&self, blk: usize) -> Vec<u8> {
+        let mut physical = [0u8; 32];
+        for (i, w) in self.phys[blk].iter().enumerate() {
+            physical[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        match (blk, self.scheme()) {
+            (0, _) => physical[..28].to_vec(),
+            (_, 1) => esp_periph::coding34_decode(&physical).0.to_vec(),
+            (_, 2) => esp_periph::coding_repeat_decode(&physical).0.to_vec(),
+            _ => physical.to_vec(),
+        }
+    }
+    /// Hardware AES key for a key block (BLK1 flash encryption, BLK2
+    /// secure boot): decoded storage, byte-reversed, 192-bit extended.
+    pub fn hardware_key(&self, blk: usize) -> [u8; 32] {
+        esp_periph::hardware_key(&self.decoded_block(blk), self.scheme())
+    }
+    fn dec_warnings(&self) -> u32 {
+        let mut out = 0;
+        for blk in 1..4 {
+            let mut physical = [0u8; 32];
+            for (i, w) in self.phys[blk].iter().enumerate() {
+                physical[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            let ok = match self.scheme() {
+                1 => esp_periph::coding34_decode(&physical).1,
+                2 => esp_periph::coding_repeat_decode(&physical).1,
+                _ => true,
+            };
+            if !ok {
+                out |= 1 << (4 * (blk - 1)); // ESP_EFUSE_BLOCK_ERROR_BITS nibble (efuse_ll.h)
+            }
+        }
+        out
+    }
+    fn blk0_protected_mask(&self) -> [u32; 8] {
+        let wr_dis = self.phys[0][0] & 0xffff;
+        let mut mask = [0u32; 8];
+        for &(word, pos, len, bit) in &BLK0_FIELDS {
+            if wr_dis & (1 << bit) == 0 {
+                continue;
+            }
+            for b in pos..pos + len {
+                let abs = word * 32 + b as usize;
+                mask[abs / 32] |= 1 << (abs % 32);
+            }
+        }
+        mask
+    }
+    fn burn(&mut self) {
+        // BLK0 with per-field protection, then BLK1..3 block protection
+        // (WR_DIS bits 7, 8, 9 — espefuse BLOCKS table).
+        let prot = self.blk0_protected_mask();
+        for w in 0..8 {
+            self.phys[0][w] |= self.wdata[0][w] & !prot[w];
+        }
+        for blk in 1..4 {
+            if self.phys[0][0] & (1 << (6 + blk)) != 0 {
+                continue;
+            }
+            for w in 0..8 {
+                self.phys[blk][w] |= self.wdata[blk][w];
+            }
+        }
+        self.ram.write(0x108, self.ram.read(0x108) | 2); // PGM_DONE_INT_RAW
+    }
+    fn read_rdata(&self, blk: usize, w: usize) -> u32 {
+        let rd_dis = (self.phys[0][0] >> 16) & 0xf;
+        if blk == 0 {
+            let mut v = self.phys[0][w];
+            if rd_dis & (1 << 3) != 0 {
+                // RD_DIS bit 3 hides FLASH_CRYPT_CONFIG, CODING_SCHEME,
+                // KEY_STATUS and BLK3_PART_RESERVE from software.
+                match w {
+                    3 => v &= !(1 << 14),
+                    5 => v &= !(0xf << 28),
+                    6 => v &= !(0x3 | (1 << 10)),
+                    _ => {}
+                }
+            }
+            return v;
+        }
+        if rd_dis & (1 << (blk - 1)) != 0 {
+            return 0;
+        }
+        match self.scheme() {
+            1 => {
+                if w >= 6 {
+                    return 0;
+                }
+                let logical = self.decoded_block(blk);
+                u32::from_le_bytes(logical[w * 4..w * 4 + 4].try_into().unwrap())
+            }
+            2 => {
+                if w >= 4 {
+                    return 0;
+                }
+                let logical = self.decoded_block(blk);
+                u32::from_le_bytes(logical[w * 4..w * 4 + 4].try_into().unwrap())
+            }
+            _ => self.phys[blk][w],
+        }
+    }
+    /// Load one word of a register dump (`--efuse-regs`): RDATA words are
+    /// physical eFuse bits (a raw register dump, as on the S3 path), WDATA
+    /// words are pending programming data, anything else is misc storage.
+    pub fn load_dump_word(&mut self, off: u32, v: u32) {
+        for blk in 0..4 {
+            if (BLK_RDATA[blk]..BLK_RDATA[blk] + 4 * BLK_WORDS[blk] as u32).contains(&off) {
+                self.phys[blk][((off - BLK_RDATA[blk]) / 4) as usize] = v;
+                return;
+            }
+            if (BLK_WDATA[blk]..BLK_WDATA[blk] + 4 * BLK_WORDS[blk] as u32).contains(&off) {
+                self.wdata[blk][((off - BLK_WDATA[blk]) / 4) as usize] = v;
+                return;
+            }
+        }
+        self.ram.write(off, v);
     }
 }
-impl Device for ClassicEfuse {
-    fn read(&mut self, off: u32) -> u32 {
-        if off == 0x104 {
-            return std::mem::take(&mut self.cmd);
+/// The DPORT secure-boot engine (DPORT + 0x4000, undocumented in IDF
+/// headers; register behaviour recovered from the mask ROM's
+/// ets_secure_boot_* functions in esp32_rev300_rom.elf): IV registers
+/// 0x000..0x07f, 128-byte data window 0x080..0x0ff, abstract (digest)
+/// 0x100..0x13f, expected digest 0x140..0x17f, result word 0x180, and
+/// trigger/status words 0x1c0 (start), 0x1c4 (hash), 0x1c8 (obtain),
+/// 0x1cc (check), 0x1d0 (finish), 0x1d4 (busy, always 0 here —
+/// synchronous). The key comes from eFuse BLK2 (synced by
+/// `Peripherals::pre_access`); the digest algorithm is the documented
+/// hardware one (see esp_periph::sbv1_feed). START generates a fresh IV
+/// into both the IV and data windows from the model's RNG stream.
+pub struct SecureBootEngine {
+    key: [u8; 32],
+    v1_enabled: bool,
+    iv: [u8; 128],
+    data: [u8; 128],
+    abstract_: [u8; 64],
+    expected: [u8; 64],
+    result: u32,
+    sha: Option<esp_periph::Sha512>,
+    rng: u64,
+}
+impl SecureBootEngine {
+    pub fn new() -> Self {
+        Self { key: [0; 32], v1_enabled: false, iv: [0; 128], data: [0; 128], abstract_: [0; 64],
+               expected: [0; 64], result: 0, sha: None, rng: 0x9e37_79b9_7f4a_7c15 }
+    }
+    pub fn set_key(&mut self, key: [u8; 32], v1_enabled: bool) {
+        self.key = key;
+        self.v1_enabled = v1_enabled;
+    }
+    fn start(&mut self) {
+        self.sha = Some(esp_periph::Sha512::new());
+        self.result = 0;
+        for slot in [&mut self.iv, &mut self.data] {
+            for b in slot.iter_mut() {
+                // xorshift64 star, same shape as the WDEV RNG model
+                let mut x = self.rng;
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                self.rng = x;
+                *b = (x >> 32) as u8;
+            }
         }
-        self.ram.read(off)
+    }
+    fn hash(&mut self) {
+        let sha = self.sha.get_or_insert_with(esp_periph::Sha512::new);
+        for chunk in self.data.as_chunks::<32>().0 {
+            esp_periph::sbv1_feed(sha, &self.key, chunk);
+        }
+    }
+    fn obtain(&mut self) {
+        let sha = self.sha.take().unwrap_or_default();
+        let digest = sha.finish();
+        for (i, w) in digest.as_chunks::<4>().0.iter().enumerate() {
+            let mut x = *w;
+            x.reverse();
+            self.abstract_[i * 4..i * 4 + 4].copy_from_slice(&x);
+        }
+    }
+}
+impl Device for SecureBootEngine {
+    fn read(&mut self, off: u32) -> u32 {
+        match off {
+            0x000..=0x07c => u32::from_le_bytes(self.iv[off as usize..off as usize + 4].try_into().unwrap()),
+            0x080..=0x0fc => u32::from_le_bytes(self.data[off as usize - 0x80..off as usize - 0x80 + 4].try_into().unwrap()),
+            0x100..=0x13c => {
+                if self.v1_enabled {
+                    0 // digest is not software-readable once ABS_DONE_0 is burned
+                } else {
+                    u32::from_le_bytes(self.abstract_[off as usize - 0x100..off as usize - 0x100 + 4].try_into().unwrap())
+                }
+            }
+            0x140..=0x17c => u32::from_le_bytes(self.expected[off as usize - 0x140..off as usize - 0x140 + 4].try_into().unwrap()),
+            0x180 => self.result,
+            0x1d4 => 0,
+            _ => 0,
+        }
     }
     fn write(&mut self, off: u32, v: u32) -> WriteEffect {
-        if off == 0x104 {
-            self.cmd = v;
-        } else {
-            self.ram.write(off, v);
+        match off {
+            0x000..=0x07c => self.iv[off as usize..off as usize + 4].copy_from_slice(&v.to_le_bytes()),
+            0x080..=0x0fc => self.data[off as usize - 0x80..off as usize - 0x80 + 4].copy_from_slice(&v.to_le_bytes()),
+            0x140..=0x17c => self.expected[off as usize - 0x140..off as usize - 0x140 + 4].copy_from_slice(&v.to_le_bytes()),
+            0x1c0 if v & 1 != 0 => self.start(),
+            0x1c4 if v & 1 != 0 => self.hash(),
+            0x1c8 if v & 1 != 0 => self.obtain(),
+            0x1cc if v & 1 != 0 => {
+                self.result = u32::from(self.abstract_ == self.expected);
+            }
+            0x1d0 if v & 1 != 0 => self.sha = None,
+            _ => {}
+        }
+        WriteEffect::NONE
+    }
+}
+
+/// The SPI flash-encryption peripheral at 0x3FF5B000 (IDF v5.5.4
+/// soc/esp32/include/soc/flash_encryption_reg.h): 8-word data buffer at
+/// 0x00, START at 0x20, ADDRESS at 0x24, DONE at 0x28 (bit 0). On START
+/// it replaces the buffer with its flash encryption (inverted AES with
+/// the tweaked BLK1 key) at ADDRESS — the transform the ROM's
+/// SPI_Prepare_Encrypt_Data / SPI_Encrypt_Write sequence drives, and
+/// what `bootloader_flash_write(..., write_encrypted=true)` uses for
+/// the first-boot in-place encryption. Only the encrypt direction is
+/// modelled: encrypted reads go through the MMU cache path, not this
+/// peripheral (documented scope cut).
+pub struct SpiEncrypt {
+    key: [u8; 32],
+    crypt_config: u32,
+    buf: [u32; 8],
+    addr: u32,
+    done: bool,
+}
+impl SpiEncrypt {
+    pub fn new() -> Self {
+        Self { key: [0; 32], crypt_config: 0, buf: [0; 8], addr: 0, done: false }
+    }
+    pub fn set_key(&mut self, key: [u8; 32], crypt_config: u32) {
+        self.key = key;
+        self.crypt_config = crypt_config;
+    }
+}
+impl Device for SpiEncrypt {
+    fn read(&mut self, off: u32) -> u32 {
+        match off {
+            0x00..=0x1c => self.buf[(off / 4) as usize],
+            0x24 => self.addr,
+            0x28 => self.done as u32,
+            _ => 0,
+        }
+    }
+    fn write(&mut self, off: u32, v: u32) -> WriteEffect {
+        match off {
+            0x00..=0x1c => self.buf[(off / 4) as usize] = v,
+            0x24 => self.addr = v,
+            0x20 if v & 1 != 0 => {
+                let mut plain = [0u8; 32];
+                for (i, w) in self.buf.iter().enumerate() {
+                    plain[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+                }
+                let cipher = esp_periph::flash_encrypt_block(&self.key, self.addr & !31, self.crypt_config, &plain);
+                for (i, w) in self.buf.iter_mut().enumerate() {
+                    *w = u32::from_le_bytes(cipher[i * 4..i * 4 + 4].try_into().unwrap());
+                }
+                self.done = true;
+            }
+            _ => {}
+        }
+        WriteEffect::NONE
+    }
+}
+
+impl Device for ClassicEfuse {
+    fn read(&mut self, off: u32) -> u32 {
+        match off {
+            0x104 => 0, // CMD: synchronous, always idle
+            0x11c => self.dec_warnings(),
+            0x10c => self.ram.read(0x108) & self.ram.read(0x110), // INT_ST = RAW & ENA
+            _ => {
+                for blk in 0..4 {
+                    if (BLK_RDATA[blk]..BLK_RDATA[blk] + 4 * BLK_WORDS[blk] as u32).contains(&off) {
+                        return self.read_rdata(blk, ((off - BLK_RDATA[blk]) / 4) as usize);
+                    }
+                    if (BLK_WDATA[blk]..BLK_WDATA[blk] + 4 * BLK_WORDS[blk] as u32).contains(&off) {
+                        return self.wdata[blk][((off - BLK_WDATA[blk]) / 4) as usize];
+                    }
+                }
+                self.ram.read(off)
+            }
+        }
+    }
+    fn write(&mut self, off: u32, v: u32) -> WriteEffect {
+        match off {
+            0x104 => {
+                if v & 2 != 0 {
+                    self.burn();
+                }
+                if v & 1 != 0 {
+                    self.ram.write(0x108, self.ram.read(0x108) | 1); // READ_DONE_INT_RAW
+                }
+            }
+            0x114 => self.ram.write(0x108, self.ram.read(0x108) & !v), // INT_CLR
+            _ => {
+                let mut handled = false;
+                for blk in 0..4 {
+                    if (BLK_WDATA[blk]..BLK_WDATA[blk] + 4 * BLK_WORDS[blk] as u32).contains(&off) {
+                        self.wdata[blk][((off - BLK_WDATA[blk]) / 4) as usize] = v;
+                        handled = true;
+                    }
+                }
+                if !handled && !(0..4).any(|blk| (BLK_RDATA[blk]..BLK_RDATA[blk] + 4 * BLK_WORDS[blk] as u32).contains(&off)) {
+                    self.ram.write(off, v);
+                }
+            }
         }
         WriteEffect::NONE
     }
@@ -837,6 +1188,10 @@ pub struct Peripherals {
     pub mcpwm: [esp_periph::Mcpwm; 2],
     pub rtc: ClassicRtc,
     pub efuse: ClassicEfuse,
+    /// DPORT secure-boot engine (DPORT+0x4000), key synced from efuse BLK2.
+    pub secure_boot: SecureBootEngine,
+    /// SPI_ENCRYPT peripheral (0x3ff5b000), key synced from efuse BLK1.
+    pub spi_encrypt: SpiEncrypt,
     pub syscon: RegRam,
     pub slc: ClassicSlc,
     pub sha: ClassicSha,
@@ -888,6 +1243,8 @@ device_set! { Peripherals; clock: (clock) CPU_HZ, [(ClockDomain::RtcSlow, 1600)]
     0x59 "LEDC" (ledc) => [SRC_LEDC];
     0x58 "SLC" (slc) => [];
     0x5a "EFUSE" (efuse) => [];
+    0x04 "SECURE_BOOT" (secure_boot) => [];
+    0x5b "SPI_ENCRYPT" (spi_encrypt) => [];
     0x5f "TIMG0" (timg[0]) => [SRC_TG0_T0, SRC_TG0_T1, SRC_TG0_WDT, SRC_TG0_LACT, SRC_TG0_T0_EDGE, SRC_TG0_T0_EDGE + 1, SRC_TG0_T0_EDGE + 2, SRC_TG0_T0_EDGE + 3];
     0x60 "TIMG1" (timg[1]) => [SRC_TG1_T0, SRC_TG1_T1, SRC_TG1_WDT, SRC_TG1_LACT, SRC_TG1_T0_EDGE, SRC_TG1_T0_EDGE + 1, SRC_TG1_T0_EDGE + 2, SRC_TG1_T0_EDGE + 3];
     0x64 "SPI2" (spi[0]) => [SRC_SPI2, SRC_SPI2_DMA];
@@ -907,6 +1264,24 @@ impl DeviceSet for Peripherals {
     }
     fn misc_mut(&mut self) -> &mut Misc {
         &mut self.misc
+    }
+    /// The two engines read their keys from eFuse hardware blocks that
+    /// software may not be able to read (RD_DIS); sync them from the
+    /// physical storage before every access to their blocks.
+    fn pre_access(&mut self, block: u32, _off: u32, _write: bool) {
+        match block {
+            0x04 => {
+                let key = self.efuse.hardware_key(2);
+                let v1 = self.efuse.secure_boot_v1_enabled();
+                self.secure_boot.set_key(key, v1);
+            }
+            0x5b => {
+                let key = self.efuse.hardware_key(1);
+                let conf = self.efuse.flash_crypt_config();
+                self.spi_encrypt.set_key(key, conf);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -939,6 +1314,8 @@ impl Peripherals {
             mcpwm: [esp_periph::Mcpwm::new(32, 9), esp_periph::Mcpwm::new(108, 9)],
             rtc: ClassicRtc::new(),
             efuse: ClassicEfuse::new(mac),
+            secure_boot: SecureBootEngine::new(),
+            spi_encrypt: SpiEncrypt::new(),
             syscon: { let mut r = RegRam::new(); r.write(0x7c, SYSCON_DATE_ECO3); r },
             slc: ClassicSlc::new(),
             sha: ClassicSha::new(),
@@ -980,6 +1357,7 @@ impl Peripherals {
             0x01 => "AES",
             0x02 => "RSA",
             0x03 => "SHA",
+            0x04 => "SECURE_BOOT",
             0x00..=0x13 => "DPORT",
             0x40 => "UART0",
             0x42 => "SPI1",
@@ -994,6 +1372,7 @@ impl Peripherals {
             0x6d => "I2S1",
             0x50 => "UART1",
             0x5a => "EFUSE",
+            0x5b => "SPI_ENCRYPT",
             0x5f => "TIMG0",
             0x60 => "TIMG1",
             0x6e => "UART2",
@@ -1836,6 +2215,139 @@ mod tests {
             p.write32(base + 0xa4, 1);
             for core in 0..2 { assert_eq!(p.cpu_lines(core), 0); }
         }
+    }
+
+    /// Burn helper in the IDF/espefuse guest pattern: write WDATA for a
+    /// block, then PGM_CMD. Addresses are the guest's (base 0x3ff5a000).
+    fn burn_blk(e: &mut ClassicEfuse, blk: usize, words: &[u32]) {
+        for (i, w) in words.iter().enumerate() {
+            Device::write(e, BLK_WDATA[blk] + 4 * i as u32, *w);
+        }
+        Device::write(e, 0x104, 2);
+    }
+
+    #[test]
+    fn classic_efuse_burns_blk0_fields_and_protects_them() {
+        let mut e = ClassicEfuse::new([0x24, 0x6f, 0x28, 0, 0x11, 0x22]);
+        // FLASH_CRYPT_CNT := 0b0000001 (bit 20) and WR_DIS bit2 (crypt cnt)
+        // in one burn, like an IDF batch burn.
+        burn_blk(&mut e, 0, &[(1 << 20) | (1 << 2), 0, 0, 0, 0, 0, 0]);
+        assert!(e.flash_encryption_enabled());
+        // protected field is immutable now: trying to set more CNT bits fails
+        burn_blk(&mut e, 0, &[(0b11 << 20), 0, 0, 0, 0, 0, 0]);
+        assert_eq!((e.phys[0][0] >> 20) & 0x7f, 1);
+        assert!(e.flash_encryption_enabled(), "parity value unchanged");
+    }
+
+    #[test]
+    fn classic_efuse_34_scheme_decodes_on_read_and_warns_on_damage() {
+        let mut e = ClassicEfuse::new([0; 6]);
+        // set CODING_SCHEME := 1 (3/4) in BLK0 word6
+        burn_blk(&mut e, 0, &[0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(e.coding_scheme(), 1);
+        // burn BLK2 with the guest/driver 3/4 encoding of key bytes 0..24
+        let logical: [u8; 24] = std::array::from_fn(|i| i as u8);
+        let physical = esp_periph::coding34_encode(&logical);
+        let words: Vec<u32> = physical.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
+        burn_blk(&mut e, 2, &words);
+        // RDATA reads back the logical (decoded) words; words 6,7 read 0
+        for i in 0..6 {
+            assert_eq!(Device::read(&mut e, BLK_RDATA[2] + 4 * i as u32), u32::from_le_bytes(logical[i * 4..i * 4 + 4].try_into().unwrap()));
+        }
+        assert_eq!(Device::read(&mut e, BLK_RDATA[2] + 24), 0);
+        assert_eq!(Device::read(&mut e, 0x11c) & 0xf0, 0, "no DEC_STATUS warning for BLK2");
+        assert_eq!(e.decoded_block(2), logical.to_vec());
+        // damage one physical parity byte via a dump load: DEC_STATUS nibble
+        e.load_dump_word(BLK_RDATA[2] + 28, e.phys[2][7] ^ 1);
+        assert_ne!(Device::read(&mut e, 0x11c) & 0xf0, 0, "BLK2 warning bit set");
+    }
+
+    #[test]
+    fn classic_efuse_read_protection_hides_key_block_and_scheme() {
+        let mut e = ClassicEfuse::new([0; 6]);
+        burn_blk(&mut e, 1, &[0xdead_beef, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(Device::read(&mut e, BLK_RDATA[1]), 0xdead_beef);
+        // RD_DIS := bit0 (BLK1) | bit3 (scheme/config fields) = 0b1001 << 16,
+        // write-protected by WR_DIS bit0 in the same burn.
+        burn_blk(&mut e, 0, &[(0b1001 << 16) | 1, 0, 0, 0, 0, 0xf << 28, 1]);
+        // CODING_SCHEME word6 was burned to 1 in the same batch (pre-WP mask).
+        assert_eq!(Device::read(&mut e, BLK_RDATA[1]), 0, "BLK1 read-protected");
+        assert_eq!(e.decoded_block(1)[..4], 0xdead_beefu32.to_le_bytes(), "engines still see the key");
+        assert_eq!(Device::read(&mut e, BLK_RDATA[0] + 24) & 3, 0, "CODING_SCHEME field hidden");
+        assert_eq!(Device::read(&mut e, BLK_RDATA[0] + 20) >> 28, 0, "FLASH_CRYPT_CONFIG hidden");
+    }
+
+    #[test]
+    fn secure_boot_engine_matches_espsecure_digest_and_check() {
+        // Guest-style register sequence: START, load IV chunk into the
+        // data window, HASH, load image chunks, HASH, OBTAIN, read
+        // abstract; then CHECK against the expected digest.
+        let mut e = ClassicEfuse::new([0; 6]);
+        // BLK2 key storage = reversed keyfile key 0x00..0x1f (espefuse burn)
+        let storage: [u8; 32] = std::array::from_fn(|i| (31 - i) as u8);
+        let words: Vec<u32> = storage.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
+        burn_blk(&mut e, 2, &words);
+        let mut eng = SecureBootEngine::new();
+        eng.set_key(e.hardware_key(2), false);
+        let iv = [0xa5u8; 128];
+        let mut image = vec![0xffu8; 256];
+        for (i, b) in image.iter_mut().take(200).enumerate() {
+            *b = (i * 7 + 3) as u8;
+        }
+        Device::write(&mut eng, 0x1c0, 1);
+        let feed = |eng: &mut SecureBootEngine, data: &[u8]| {
+            for (i, w) in data.as_chunks::<4>().0.iter().enumerate() {
+                Device::write(eng, 0x80 + 4 * i as u32, u32::from_le_bytes(*w));
+            }
+            Device::write(eng, 0x1c4, 1);
+        };
+        feed(&mut eng, &iv);
+        for c in image.chunks(128) {
+            feed(&mut eng, c);
+        }
+        Device::write(&mut eng, 0x1c8, 1);
+        let mut got = [0u8; 64];
+        for (i, slot) in got.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            slot.copy_from_slice(&Device::read(&mut eng, 0x100 + 4 * i as u32).to_le_bytes());
+        }
+        assert_eq!(got.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "f6c9306d6431a96084db86e1de1338fb6e264d530e2927b68d81f639868203936fa36f80302aa7366f1af394bce9421410f61ffce84156de0182ff6503a9b723");
+        // CHECK with a tampered expected digest refuses
+        for (i, w) in got.as_chunks::<4>().0.iter().enumerate() {
+            Device::write(&mut eng, 0x140 + 4 * i as u32, u32::from_le_bytes(*w));
+        }
+        Device::write(&mut eng, 0x1cc, 1);
+        assert_eq!(Device::read(&mut eng, 0x180), 1);
+        let first = Device::read(&mut eng, 0x140);
+        Device::write(&mut eng, 0x140, first ^ 1);
+        Device::write(&mut eng, 0x1cc, 1);
+        assert_eq!(Device::read(&mut eng, 0x180), 0);
+    }
+
+    #[test]
+    fn spi_encrypt_peripheral_encrypts_buffer_at_address() {
+        // SPI_Prepare_Encrypt_Data sequence: ADDRESS, buffer words, START.
+        let mut e = ClassicEfuse::new([0; 6]);
+        let storage: [u8; 32] = std::array::from_fn(|i| (31 - i) as u8); // reversed keyfile 0..31
+        let words: Vec<u32> = storage.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
+        burn_blk(&mut e, 1, &words);
+        burn_blk(&mut e, 0, &[0, 0, 0, 0, 0, 0xf << 28, 0]); // FLASH_CRYPT_CONFIG=0xF
+        let mut se = SpiEncrypt::new();
+        se.set_key(e.hardware_key(1), e.flash_crypt_config());
+        Device::write(&mut se, 0x24, 0x1000);
+        let plain: [u8; 32] = std::array::from_fn(|i| i as u8);
+        for (i, w) in plain.as_chunks::<4>().0.iter().enumerate() {
+            Device::write(&mut se, 4 * i as u32, u32::from_le_bytes(*w));
+        }
+        Device::write(&mut se, 0x20, 1);
+        assert_eq!(Device::read(&mut se, 0x28), 1);
+        let mut got = [0u8; 32];
+        for (i, slot) in got.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            slot.copy_from_slice(&Device::read(&mut se, 4 * i as u32).to_le_bytes());
+        }
+        // espsecure vector for key 0x00..0x1f at 0x1000 conf 0xF
+        assert_eq!(got.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "a354ea55e9d9d83cd027e80a6b03a53cfc3886d3f8090e2da27c51dbc4a61351");
     }
 
 }
