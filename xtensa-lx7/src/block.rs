@@ -108,7 +108,8 @@ pub struct BlockCache {
     /// filled on misses. The arena only grows between flushes, so an entry that still has this
     /// head and start is the same build and the index still names `pc`. Cleared by flush.
     aliases: Vec<(u32, u32, u32, u32)>,
-    #[cfg(feature = "wasm-jit-tests")]
+    /// Interior-alias hits (always counted: one increment on alias hits only, which
+    /// are WASM-only; reported as `cache_hits` by `Core::jit_stats`).
     pub alias_hits: u64,
     #[cfg(all(target_arch = "wasm32", feature = "wasm-jit-profile"))]
     profile_entry: usize,
@@ -135,6 +136,11 @@ pub struct BlockCache {
     pub compiled: u64,
     /// Instructions retired through compiled blocks (including their interpreter helpers).
     pub jit_instructions: u64,
+    /// Sum of `n` over blocks whose compilation succeeded (cumulative; region copies
+    /// of an already-compiled block are not recounted).
+    pub translated_instructions: u64,
+    /// Fused counter-loop dispatches executed by the fused path (see `fused_loop`).
+    pub fused_loop_fires: u64,
 }
 
 impl BlockCache {
@@ -154,11 +160,11 @@ impl BlockCache {
                      #[cfg(target_arch = "wasm32")]
                      memo: (1, 0, 0, 0, 1),
                      entries: vec![Entry::EMPTY; ENTRIES], arena: Vec::with_capacity(ARENA_MAX + MAX_LEN), extras: Vec::new(), resume: (0, 0, 1), alias_pc: 1, alias_head: (1, 1), aliases: vec![(1, 0, 0, 0); if ALIAS { ALIASES } else { 0 }], builds: 0, flushes: 0,
-                     #[cfg(feature = "wasm-jit-tests")]
                      alias_hits: 0,
                      #[cfg(all(target_arch = "wasm32", feature = "wasm-jit-profile"))]
                      profile_entry: 0,
-                     code, jit_enabled: crate::jit::AVAILABLE, observed: false, compiled: 0, jit_instructions: 0 }
+                     code, jit_enabled: crate::jit::AVAILABLE, observed: false, compiled: 0, jit_instructions: 0,
+                    translated_instructions: 0, fused_loop_fires: 0 }
     }
     pub fn flush(&mut self) {
         for e in self.entries.iter_mut() { *e = Entry::EMPTY; }
@@ -171,6 +177,8 @@ impl BlockCache {
     }
     /// Bytes of native code currently in use.
     pub fn code_bytes(&self) -> usize { self.code.as_ref().map(|c| c.used()).unwrap_or(0) }
+    /// Entries currently holding compiled code (validity not rechecked: no bus here).
+    pub fn resident_blocks(&self) -> u64 { self.entries.iter().filter(|e| e.pc != 1 && e.code != crate::jit::NONE).count() as u64 }
     /// Region counters, in the opt-in profile build only.
     pub fn region_report(&self) -> Option<String> {
         #[cfg(all(target_arch = "wasm32", feature = "wasm-jit-profile"))]
@@ -374,7 +382,7 @@ fn decode_block<B: Bus>(cpu: &mut Cpu, bus: &mut B, pc0: u32) -> Option<(u32, u3
     if cpu.blocks.jit_active() {
         let b = &mut cpu.blocks;
         let (s, e) = (start as usize, start as usize + n as usize);
-        if let Some(c) = crate::jit::compile(b.code.as_mut().unwrap(), &mut b.arena[s..e], pc0, fast) { code = c; b.compiled += 1; }
+        if let Some(c) = crate::jit::compile(b.code.as_mut().unwrap(), &mut b.arena[s..e], pc0, fast) { code = c; b.compiled += 1; b.translated_instructions += n as u64; }
     }
     let chain = !must_start_block(&cpu.blocks.arena[start as usize].insn);
     // EX171: a block the emitter refused may still be interpretable inside a wrapper chain.
@@ -473,7 +481,6 @@ fn alias_lookup(cpu: &mut Cpu, pv: &[u32], pc: u32) -> Option<(u32, u32, u32)> {
         let ei = BlockCache::index(head);
         let e = &b.entries[ei];
         if e.pc == head && e.start == start && e.code != crate::jit::NONE && BlockCache::valid(e, pv) {
-            #[cfg(feature = "wasm-jit-tests")]
             { b.alias_hits += 1; }
             return Some((ei as u32, k, e.start + e.n as u32));
         }
@@ -488,7 +495,6 @@ fn alias_lookup(cpu: &mut Cpu, pv: &[u32], pc: u32) -> Option<(u32, u32, u32)> {
             if p == pc {
                 let hit = (ei as u32, k, e.start + e.n as u32);
                 b.aliases[slot] = (pc, head, e.start, k);
-                #[cfg(feature = "wasm-jit-tests")]
                 { b.alias_hits += 1; }
                 return Some(hit);
             }
@@ -516,7 +522,6 @@ fn head_lookup<B: Bus>(cpu: &mut Cpu, bus: &mut B, pc: u32) -> Option<(u32, u32,
     for k in start..start + n as u32 {
         if p == pc {
             b.aliases[BlockCache::index(pc) & (ALIASES - 1)] = (pc, head, start, k);
-            #[cfg(feature = "wasm-jit-tests")]
             { b.alias_hits += 1; }
             return Some((ei, k, start + n as u32));
         }
@@ -676,9 +681,287 @@ fn retire<B: Bus>(cpu: &mut Cpu, bus: &mut B, r: u32, ei: u32, k: u32, end: u32)
     }
 }
 
+/// Fused counter loops (bench shape): register+RAM counter loops retire whole
+/// iterations in one Rust step, with the same `insn_count`/CCOUNT accounting the
+/// per-instruction path would charge. Two shapes, as GCC `-Os` emits them for
+/// `for (unsigned long i = 0; i < N; i++) total = total + 1;` (hardware `LOOP` over
+/// `memw; l32i; addi 1; memw; s32i`) and for `for (volatile int i = 0; i < 4000; i++) {}`
+/// (load/add1/store of a stack slot, then a conditional branch back: in the same block,
+/// or via a trailing `j` to a 2-3 instruction condition block). Detection is a strict
+/// whitelist (see `fused_body`/`fused_branch`); anything unproven bails to the ordinary
+/// path BEFORE any state changes (the only pre-bail bus access is the counter read,
+/// after the RAM proof, and a failed bail after it replays nothing: the ordinary path
+/// loads again, so the read must be side-effect-free, which the proof guarantees).
+///
+/// Bail conditions (any one returns `None`): not at a block head; `price_control`,
+/// `approximate_cpi > 1` or PIE pricing (per-instruction prices/cache penalties are
+/// not bulk-reproducible); a machine observer; a defer-armed (virtual-quantum) bus;
+/// a boundary-bloom pc inside the loop (probe/stub); a window overflow on any loop
+/// instruction; the counter address unaligned, unmapped, read-only, or on a code page
+/// of the loop blocks (self-modifying); a bound register the body writes; bit-test or
+/// wrap-dependent branch conditions; fewer than one iteration of credit.
+struct FusedLoop { p: u8, off: u32, v: u8, per_iter: u32, hw_total: Option<u64>, branch: Option<(u8, FusedRel, FusedBound, u32)> }
+#[derive(Clone, Copy, PartialEq)]
+enum FusedRel { Eq, Ne, LtS, LeS, GtS, GeS, LtU, LeU, GtU, GeU }
+#[derive(Clone, Copy)]
+enum FusedBound { Reg(u8), Imm(i32) }
+
+/// Parse `memw?; l32i v, p, off; addi v, v, 1; memw?; s32i v, p, off` at arena
+/// `start..end`; returns the operands and the index just past the store.
+fn fused_body(cpu: &Cpu, start: u32, end: u32) -> Option<(u8, u32, u8, u32)> {
+    use Op::*;
+    let mut j = start;
+    let next = |cpu: &Cpu, j: &mut u32| -> Option<Insn> { let i = cpu.blocks.arena.get(*j as usize)?.insn; *j += 1; Some(i) };
+    let mut i = next(cpu, &mut j)?;
+    if i.op == Memw { i = next(cpu, &mut j)?; }
+    if !matches!(i.op, L32i | L32iN) || i.imm as u32 > 0xffff { return None; }
+    let (p, off, v) = (i.s, i.imm as u32, i.t);
+    let i = next(cpu, &mut j)?;
+    let (dest, src) = match i.op { Addi => (i.t, i.s), AddiN => (i.r, i.s), _ => return None };
+    if dest != v || src != v || i.imm != 1 { return None; }
+    let mut i = next(cpu, &mut j)?;
+    if i.op == Memw { i = next(cpu, &mut j)?; }
+    if !matches!(i.op, S32i | S32iN) || i.s != p || i.t != v || i.imm as u32 != off || v == p || j > end { return None; }
+    Some((p, off, v, j))
+}
+
+/// The condition of the closing branch, normalized to `cnt <rel> bound`. `cnt` is the
+/// register the closing load wrote (`w`); a bound register the body writes (`v`) bails.
+fn fused_branch(i: &Insn, w: u8, v: u8) -> Option<(FusedRel, FusedBound)> {
+    use Op::*;
+    use FusedRel::*;
+    match i.op {
+        Beqz | BeqzN => (i.s == w).then_some((Eq, FusedBound::Imm(0))),
+        Bnez | BnezN => (i.s == w).then_some((Ne, FusedBound::Imm(0))),
+        Bltz => (i.s == w).then_some((LtS, FusedBound::Imm(0))),
+        Bgez => (i.s == w).then_some((GeS, FusedBound::Imm(0))),
+        Beqi if i.s == w => Some((Eq, FusedBound::Imm(i.imm2))),
+        Bnei if i.s == w => Some((Ne, FusedBound::Imm(i.imm2))),
+        Blti if i.s == w => Some((LtS, FusedBound::Imm(i.imm2))),
+        Bgei if i.s == w => Some((GeS, FusedBound::Imm(i.imm2))),
+        Bltui if i.s == w => Some((LtU, FusedBound::Imm(i.imm2))),
+        Bgeui if i.s == w => Some((GeU, FusedBound::Imm(i.imm2))),
+        Beq | Bne | Blt | Bge | Bltu | Bgeu => {
+            let (direct, flipped) = match i.op {
+                Beq => (Eq, Eq), Bne => (Ne, Ne), Blt => (LtS, GtS), Bge => (GeS, LeS), Bltu => (LtU, GtU), _ => (GeU, LeU),
+            };
+            if i.s == w && i.t != w && i.t != v { Some((direct, FusedBound::Reg(i.t))) }
+            else if i.t == w && i.s != w && i.s != v { Some((flipped, FusedBound::Reg(i.s))) }
+            else { None }
+        }
+        _ => None,
+    }
+}
+
+/// True when the normalized condition holds for counter value `cnt` against `bound`.
+fn fused_holds(rel: FusedRel, cnt: u32, bound: u32) -> bool {
+    use FusedRel::*;
+    match rel {
+        Eq => cnt == bound, Ne => cnt != bound,
+        LtS => (cnt as i32) < bound as i32, LeS => (cnt as i32) <= bound as i32,
+        GtS => (cnt as i32) > bound as i32, GeS => (cnt as i32) >= bound as i32,
+        LtU => cnt < bound, LeU => cnt <= bound, GtU => cnt > bound, GeU => cnt >= bound,
+    }
+}
+
+/// First `t >= 1` with `!holds(cnt0 + t)`, in u64 (the loop runs `t` iterations when
+/// entered at the body head: the body executes once before its closing test). `None`
+/// when exit needs a counter wrap (non-monotonic runaway) — the caller bails then.
+/// The result is verified against `fused_holds` (exit point, and the point before it),
+/// so a closed-form slip bails instead of retiring wrong.
+fn fused_exit(rel: FusedRel, cnt0: u32, bound: u32) -> Option<u64> {
+    use FusedRel::*;
+    let signed = matches!(rel, LtS | LeS | GtS | GeS);
+    let (c, x, max): (i128, i128, i128) = if signed {
+        (cnt0 as i32 as i128, bound as i32 as i128, i32::MAX as i128)
+    } else { (cnt0 as i128, bound as i128, u32::MAX as i128) };
+    let t: i128 = match rel {
+        LtS | LtU => if c < x { x - c } else { 1 },
+        LeS | LeU => if c <= x { x + 1 - c } else { 1 },
+        GtS | GtU => if c < x { 1 } else { return None },
+        GeS | GeU => if c < x { 1 } else { return None },
+        Eq => if c + 1 == x { 2 } else { 1 },
+        Ne => if c < x { x - c } else { return None },
+    };
+    if t < 1 || c + t > max { return None; }
+    let at = |t: i128| fused_holds(rel, (c + t) as u32, bound);
+    if at(t) || (t > 1 && !at(t - 1)) { return None; }
+    Some(t as u64)
+}
+
+/// From a closing load `l32i w, p, off` at arena `j` and the branch after it: the
+/// normalized condition and the branch fall-through pc (walked from the block head
+/// at `head_pc`/`start`). The branch must be the block's last instruction and target
+/// `head`.
+#[allow(clippy::too_many_arguments)]
+fn fused_close(cpu: &Cpu, mut j: u32, end: u32, p: u8, off: u32, v: u8, head: u32, head_pc: u32, start: u32) -> Option<(u8, FusedRel, FusedBound, u32)> {
+    use Op::*;
+    let insn = |j: u32| cpu.blocks.arena.get(j as usize).map(|b| b.insn);
+    let mut i = insn(j)?;
+    if i.op == Memw { j += 1; i = insn(j)?; }
+    if !matches!(i.op, L32i | L32iN) || i.s != p || i.imm as u32 != off || i.t == p { return None; }
+    let w = i.t;
+    j += 1;
+    let br = insn(j)?;
+    if j + 1 != end || br.imm as u32 != head { return None; }
+    let (rel, bound) = fused_branch(&br, w, v)?;
+    let mut pc = head_pc;
+    for x in start..=j { pc = pc.wrapping_add(cpu.blocks.arena[x as usize].insn.len as u32); }
+    Some((w, rel, bound, pc))
+}
+
+/// Walk `start..end` from `head_pc`: bail on a boundary-bloom pc or a window
+/// overflow any loop instruction would take. Read-only form of `check_overflow`'s
+/// trigger (the real check mutates on overflow and must not run speculatively);
+/// the loop body never rotates the window, so one check per instruction suffices.
+fn fused_clear(cpu: &Cpu, head_pc: u32, start: u32, end: u32) -> bool {
+    let mut pc = head_pc;
+    for x in start..end {
+        let max_ar = cpu.blocks.arena[x as usize].max_ar;
+        let overflow = max_ar >= 4 && cpu.woe() && !cpu.excm()
+            && (1..=(max_ar / 4) as u32).any(|n| cpu.windowstart & (1u32 << ((cpu.windowbase + n) & 7)) != 0);
+        if cpu.boundary_bloom & pc_bit(pc) != 0 || overflow { return false; }
+        pc = pc.wrapping_add(cpu.blocks.arena[x as usize].insn.len as u32);
+    }
+    true
+}
+
+/// Detect a fused counter loop at the block head (`k == start`, `cpu.pc` is the head),
+/// in arena range `start..end` of entry `ei`. Gate bails are listed on `FusedLoop`'s
+/// module comment; detection itself changes nothing.
+fn fused_detect<B: Bus>(cpu: &Cpu, bus: &mut B, ei: u32, k: u32, end: u32) -> Option<FusedLoop> {
+    let e = &cpu.blocks.entries[ei as usize];
+    if k != e.start || cpu.pc != e.pc || e.pc == 1 { return None; }
+    let (head, start) = (e.pc, e.start);
+    // Hardware-loop shape: the body ends exactly at LEND inside this block.
+    if cpu.lbeg == head && cpu.lend != head {
+        let mut pc = head;
+        let mut body_end = None;
+        for x in start..end {
+            pc = pc.wrapping_add(cpu.blocks.arena[x as usize].insn.len as u32);
+            if pc == cpu.lend { body_end = Some(x + 1); break; }
+        }
+        if let Some(body_end) = body_end.filter(|&b| fused_clear(cpu, head, start, b)) {
+            if let Some((p, off, v, used)) = fused_body(cpu, start, body_end) {
+                if used == body_end {
+                    return Some(FusedLoop { p, off, v, per_iter: body_end - start, hw_total: Some(cpu.lcount as u64 + 1), branch: None });
+                }
+            }
+        }
+    }
+    // Branch shapes: body prefix, then either the closing test in this block, or a
+    // jump to a condition block holding the closing test.
+    if !fused_clear(cpu, head, start, end) { return None; }
+    let (p, off, v, used) = fused_body(cpu, start, end)?;
+    if used == end { return None; }
+    if cpu.blocks.arena[used as usize].insn.op != Op::J {
+        // One-block form: closing load + conditional branch back to the head.
+        let (w, rel, bound, exit) = fused_close(cpu, used, end, p, off, v, head, head, start)?;
+        return Some(FusedLoop { p, off, v, per_iter: end - start, hw_total: None, branch: Some((w, rel, bound, exit)) });
+    }
+    // Two-block form: `j cond` right after the store; the condition block closes.
+    let cond_pc = cpu.blocks.arena[used as usize].insn.imm as u32;
+    let cei = BlockCache::index(cond_pc);
+    let ce = &cpu.blocks.entries[cei];
+    if ce.pc != cond_pc || !BlockCache::valid(ce, bus.page_versions()) { return None; }
+    let (cs, cend) = (ce.start, ce.start + ce.n as u32);
+    if !fused_clear(cpu, cond_pc, cs, cend) { return None; }
+    let (w, rel, bound, exit) = fused_close(cpu, cs, cend, p, off, v, head, cond_pc, cs)?;
+    Some(FusedLoop { p, off, v, per_iter: (end - start) + (cend - cs), hw_total: None, branch: Some((w, rel, bound, exit)) })
+}
+
+/// Prove the counter address is writable plain RAM on no code page of the loop
+/// blocks: a published TLB entry for it (writable, covering `[addr, addr+4)`), and
+/// its code page differs from every loop-block page (the bulk store then cannot
+/// rewrite upcoming instructions; other blocks on the page are invalidated by the
+/// store's version bump exactly as the first per-iteration store would).
+fn fused_proven<B: Bus>(bus: &mut B, addr: u32, pages: &[u32]) -> bool {
+    if addr & 3 != 0 { return false; }
+    if pages.contains(&bus.code_page(addr)) { return false; }
+    let Some(fm) = bus.fast_mem() else { return false };
+    if fm.tlb.is_null() { return false; }
+    // SAFETY: `fm` describes this live bus borrow; the entry slot for `addr` is
+    // published bus state (the same table generated code probes), read before any
+    // further bus call in this dispatch.
+    let e = unsafe { &*fm.tlb.add(emu_core::bus::tlb_index(addr)) };
+    addr.wrapping_add(4) >= addr && e.writable != 0 && addr >= e.lo && addr.wrapping_add(4) <= e.hi
+}
+
+/// Try to retire counter-loop iterations as one fused unit; returns instructions
+/// retired. Gates and proof: see the `FusedLoop` comment. On `None` nothing changed.
+fn fused_loop<B: Bus>(cpu: &mut Cpu, bus: &mut B, budget: u32, ei: u32, k: u32, end: u32) -> Option<u32> {
+    if cpu.price_control || cpu.approximate_cpi != 1 || cpu.approximate_pie_mode != 0 || cpu.blocks.observed || bus.defer_armed() { return None; }
+    // O(1) pre-filter (this runs per dispatch): every fused shape starts with an
+    // optional memw then the counter load; anything else bails on two peeks.
+    {
+        let first = cpu.blocks.arena.get(k as usize).map(|b| b.insn.op);
+        let second = cpu.blocks.arena.get((k + 1) as usize).map(|b| b.insn.op);
+        if !(matches!(first, Some(Op::L32i | Op::L32iN)) || (first == Some(Op::Memw) && matches!(second, Some(Op::L32i | Op::L32iN)))) { return None; }
+    }
+    let f = fused_detect(cpu, bus, ei, k, end)?;
+    let addr = cpu.get_ar(f.p).wrapping_add(f.off);
+    let e = &cpu.blocks.entries[ei as usize];
+    let mut pages = vec![e.vidx[0], e.vidx[1]];
+    // Two-block form: the condition block's pages join the loop's pages.
+    if f.hw_total.is_none() && f.per_iter > end - e.start {
+        let cond_pc = cpu.blocks.arena[(end - 1) as usize].insn.imm as u32;
+        let ce = &cpu.blocks.entries[BlockCache::index(cond_pc)];
+        pages.extend([ce.vidx[0], ce.vidx[1]]);
+    }
+    if !fused_proven(bus, addr, &pages) { return None; }
+    let limit = timer_limit(cpu, budget);
+    let by_credit = (limit / f.per_iter) as u64;
+    if by_credit == 0 { return None; }
+    // (iterations to retire, final counter value's start, final pc, final lcount)
+    let (cnt0, iters, final_pc, final_lcount): (u32, u64, u32, Option<u32>) = match f.hw_total {
+        Some(total) => {
+            let iters = total.min(by_credit);
+            if iters == 0 || iters >= (1u64 << 32) { return None; }
+            let cnt0 = bus.read32(addr).ok()?;
+            if iters == total { (cnt0, iters, cpu.lend, Some(0)) } else { (cnt0, iters, cpu.lbeg, Some(cpu.lcount - iters as u32)) }
+        }
+        None => {
+            let (_, rel, bound, exit) = f.branch?;
+            let bval = match bound { FusedBound::Reg(r) => cpu.get_ar(r), FusedBound::Imm(x) => x as u32 };
+            let cnt0 = bus.read32(addr).ok()?;
+            let t_exit = fused_exit(rel, cnt0, bval)?;
+            let iters = t_exit.min(by_credit);
+            if iters == 0 { return None; }
+            let last = cnt0.wrapping_add(iters as u32);
+            if iters < t_exit && !fused_holds(rel, last, bval) { return None; }
+            if iters == t_exit && fused_holds(rel, last, bval) { return None; }
+            (cnt0, iters, if iters == t_exit { exit } else { cpu.pc }, None)
+        }
+    };
+    let done64 = iters * f.per_iter as u64;
+    if done64 > u32::MAX as u64 { return None; }
+    let cnt1 = cnt0.wrapping_add(iters as u32);
+    bus.write32(addr, cnt1).ok()?;
+    // Point of no return: registers, loop state, then the per-instruction accounting
+    // (`approximate_cpi == 1` by the gate, so ccount advances by `done`).
+    cpu.set_ar(f.v, cnt1);
+    if let Some((w, _, _, _)) = f.branch { cpu.set_ar(w, cnt1); }
+    cpu.pc = final_pc;
+    if let Some(lc) = final_lcount { cpu.lcount = lc; }
+    let done = done64 as u32;
+    cpu.insn_count += done as u64;
+    cpu.advance_ccount(done);
+    cpu.blocks.fused_loop_fires += 1;
+    cpu.blocks.resume = (0, 0, 1);
+    Some(done)
+}
+
 /// One block (or WASM wrapper chain). WASM also returns the next block to continue with.
 #[inline(always)]
 fn run_decoded_once<B: Bus>(cpu: &mut Cpu, bus: &mut B, budget: u32, ei: u32, mut k: u32, end: u32) -> DecodedResult {
+    // Fused counter loops retire whole iterations here, before any compiled dispatch
+    // (the block may have code; the fused path is the faster execution for this shape).
+    if let Some(done) = fused_loop(cpu, bus, budget, ei, k, end) {
+        #[cfg(target_arch = "wasm32")]
+        return (done, None, None);
+        #[cfg(not(target_arch = "wasm32"))]
+        return (done, None);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let limit = timer_limit(cpu, (end - k).min(budget));
     // WASM code bounds itself by its block: pass the round's remaining credit so a retained
@@ -867,5 +1150,191 @@ pub(crate) mod ownership_tests {
         cpu.pc = first.0.base;
         assert_eq!(run_block(&mut cpu, &mut first, 1), (1, None));
         assert_eq!(cpu.get_ar(3), 11);
+    }
+}
+
+#[cfg(test)]
+mod fused_tests {
+    use super::*;
+    use crate::Fault;
+    use crate::bus::{FastMem, TlbEntry};
+    use emu_core::bus::tlb_index;
+
+    const BASE: u32 = 0x4037_0000;
+    const CTR: u32 = BASE + 0x8000;
+    const SIZE: u32 = 0x1_0000;
+    // LOOP body (bench_frontend shape): memw; l32i.n a9,a10; addi.n a9,1; memw; s32i.n; movi.n a2,7; j .
+    const B_CODE: [u8; 17] = [0xc0, 0x20, 0x00, 0x98, 0x0a, 0x1b, 0x99, 0xc0, 0x20, 0x00, 0x99, 0x0a, 0x0c, 0x72, 0x06, 0xff, 0xff];
+    // One-block volatile loop: memw; l32i.n a8,a1; addi.n a8,1; memw; s32i.n; memw; l32i.n; bge a9,a8,head; movi.n; j .
+    const A1_CODE: [u8; 25] = [0xc0, 0x20, 0x00, 0x88, 0x01, 0x1b, 0x88, 0xc0, 0x20, 0x00, 0x89, 0x01, 0xc0, 0x20, 0x00, 0x88, 0x01, 0x87, 0xa9, 0xeb, 0x0c, 0x72, 0x06, 0xff, 0xff];
+    const A1NE_CODE: [u8; 25] = [0xc0, 0x20, 0x00, 0x88, 0x01, 0x1b, 0x88, 0xc0, 0x20, 0x00, 0x89, 0x01, 0xc0, 0x20, 0x00, 0x88, 0x01, 0x87, 0x99, 0xeb, 0x0c, 0x72, 0x06, 0xff, 0xff];
+    // Two-block volatile loop: cond memw; l32i.n a9,a8; bge a10,a9,body; exit movi.n; j .; body memw; l32i.n; addi.n; memw; s32i.n; j cond.
+    const A2_CODE: [u8; 28] = [0xc0, 0x20, 0x00, 0x98, 0x08, 0x97, 0xaa, 0x04, 0x0c, 0x72, 0x06, 0xff, 0xff, 0xc0, 0x20, 0x00, 0x98, 0x08, 0x1b, 0x99, 0xc0, 0x20, 0x00, 0x99, 0x08, 0xc6, 0xf8, 0xff];
+
+    /// RAM with 256-byte code pages and one published writable TLB entry over the
+    /// whole range (the entry `fused_proven` requires; FlatRam publishes none).
+    struct FusedBus { mem: Vec<u8>, vers: Vec<u32>, tlb: Box<[TlbEntry; 512]>, defer: bool }
+    impl FusedBus {
+        fn new(code: &[u8], cnt: u32, defer: bool) -> Self {
+            let mut mem = vec![0u8; SIZE as usize];
+            mem[..code.len()].copy_from_slice(code);
+            mem[(CTR - BASE) as usize..(CTR - BASE) as usize + 4].copy_from_slice(&cnt.to_le_bytes());
+            let mut tlb = Box::new([TlbEntry::EMPTY; 512]);
+            let e = &mut tlb[tlb_index(BASE)];
+            e.lo = BASE; e.hi = BASE + SIZE; e.writable = 1; e.code = 0;
+            FusedBus { mem, vers: vec![0; (SIZE / 256) as usize], tlb, defer }
+        }
+        fn off(&self, a: u32, w: usize) -> usize { let o = a.wrapping_sub(BASE) as usize; assert!(o + w <= self.mem.len(), "{a:#x}"); o }
+        fn counter(&self) -> u32 { let o = (CTR - BASE) as usize; u32::from_le_bytes(self.mem[o..o + 4].try_into().unwrap()) }
+        fn bump(&mut self, a: u32) { self.vers[((a - BASE) >> 8) as usize] += 1; }
+    }
+    impl Bus for FusedBus {
+        fn note_code_page(&mut self, _vidx: u32) {}
+        fn read8(&mut self, a: u32) -> Result<u8, Fault> { Ok(self.mem[self.off(a, 1)]) }
+        fn read16(&mut self, a: u32) -> Result<u16, Fault> { let o = self.off(a, 2); Ok(u16::from_le_bytes([self.mem[o], self.mem[o + 1]])) }
+        fn read32(&mut self, a: u32) -> Result<u32, Fault> { let o = self.off(a, 4); Ok(u32::from_le_bytes(self.mem[o..o + 4].try_into().unwrap())) }
+        fn write8(&mut self, a: u32, v: u8) -> Result<(), Fault> { let o = self.off(a, 1); self.mem[o] = v; self.bump(a); Ok(()) }
+        fn write16(&mut self, a: u32, v: u16) -> Result<(), Fault> { let o = self.off(a, 2); self.mem[o..o + 2].copy_from_slice(&v.to_le_bytes()); self.bump(a); Ok(()) }
+        fn write32(&mut self, a: u32, v: u32) -> Result<(), Fault> { let o = self.off(a, 4); self.mem[o..o + 4].copy_from_slice(&v.to_le_bytes()); self.bump(a); Ok(()) }
+        fn fetch(&mut self, pc: u32) -> Result<[u8; 4], Fault> { let o = self.off(pc, 1); let mut b = [0u8; 4]; b[..(self.mem.len() - o).min(4)].copy_from_slice(&self.mem[o..o + (self.mem.len() - o).min(4)]); Ok(b) }
+        fn page_versions(&self) -> &[u32] { &self.vers }
+        fn code_page(&mut self, pc: u32) -> u32 { pc.wrapping_sub(BASE) >> 8 }
+        fn fast_mem(&mut self) -> Option<FastMem> { Some(FastMem { tlb: self.tlb.as_ptr(), page_ver: self.vers.as_mut_ptr() }) }
+        fn defer_armed(&self) -> bool { self.defer }
+    }
+
+    fn cpu_at(pc: u32) -> Cpu { let mut c = Cpu::new(0); c.pc = pc; c.ps = 0; c }
+    fn step_n(cpu: &mut Cpu, bus: &mut FusedBus, target: u64) {
+        while cpu.insn_count < target { let o = crate::exec::step_outcome(cpu, bus); assert!(o.trap().is_none(), "oracle trap at {} pc {:#x}", cpu.insn_count, cpu.pc); }
+    }
+    fn run_n(cpu: &mut Cpu, bus: &mut FusedBus, target: u64) {
+        while cpu.insn_count < target {
+            let (d, t) = run_block(cpu, bus, (target - cpu.insn_count) as u32);
+            assert!(t.is_none(), "run trap {:?} at pc {:#x}", t, cpu.pc);
+            assert!(d > 0, "no progress at pc {:#x}", cpu.pc);
+        }
+    }
+    fn run_until(cpu: &mut Cpu, bus: &mut FusedBus, exit: u32) {
+        let mut guard = 0;
+        while cpu.pc != exit { let (d, t) = run_block(cpu, bus, 256); assert!(t.is_none() && d > 0); guard += 1; assert!(guard < 100_000); }
+    }
+    fn step_until(cpu: &mut Cpu, bus: &mut FusedBus, exit: u32) {
+        let mut guard = 0u64;
+        while cpu.pc != exit { let o = crate::exec::step_outcome(cpu, bus); assert!(o.trap().is_none()); guard += 1; assert!(guard < 1_000_000); }
+    }
+    fn assert_same(a: &Cpu, ab: &FusedBus, b: &Cpu, bb: &FusedBus) {
+        assert_eq!((a.insn_count, a.ccount, a.pc, a.lcount, a.interrupt), (b.insn_count, b.ccount, b.pc, b.lcount, b.interrupt), "counters");
+        for r in 0..16u8 { assert_eq!(a.get_ar(r), b.get_ar(r), "a{r}"); }
+        assert_eq!(ab.counter(), bb.counter(), "counter memory");
+    }
+
+    #[test]
+    fn fused_exit_table() {
+        use FusedRel::*;
+        assert_eq!(fused_exit(LtS, 0xffff_fff0, 5), Some(21));
+        assert_eq!(fused_exit(LeU, 5, 5), Some(1));
+        assert_eq!(fused_exit(GeS, 5, 10), Some(1));
+        assert_eq!(fused_exit(GeS, 9, 10), None, ">= runs away to the wrap");
+        assert_eq!(fused_exit(GtU, 5, 10), Some(1));
+        assert_eq!(fused_exit(GtU, 10, 10), None);
+        assert_eq!(fused_exit(Eq, 9, 10), Some(2));
+        assert_eq!(fused_exit(Eq, 3, 10), Some(1));
+        assert_eq!(fused_exit(Ne, 3998, 4000), Some(2));
+        assert_eq!(fused_exit(Ne, 5000, 4000), None, "wrap-dependent exit bails");
+        assert_eq!(fused_exit(LtU, 0xffff_ffff, 0), None, "exit by counter wrap bails");
+    }
+
+    #[test]
+    fn hw_loop_fused_matches_oracle() {
+        for (lcount, target) in [(9u32, 50u64), (999, 10)] {
+            let setup = |c: &mut Cpu| { c.lbeg = BASE; c.lend = BASE + 0xc; c.lcount = lcount; c.set_ar(10, CTR); };
+            let (mut a, mut b) = (cpu_at(BASE), cpu_at(BASE));
+            setup(&mut a); setup(&mut b);
+            let (mut ab, mut bb) = (FusedBus::new(&B_CODE, 100, false), FusedBus::new(&B_CODE, 100, false));
+            run_n(&mut a, &mut ab, target);
+            step_n(&mut b, &mut bb, target);
+            assert_same(&a, &ab, &b, &bb);
+            assert!(a.blocks.fused_loop_fires >= 1, "fusion must fire (lcount {lcount})");
+            if lcount == 9 { assert_eq!((a.pc, a.lcount, ab.counter()), (BASE + 0xc, 0, 110)); }
+        }
+    }
+
+    #[test]
+    fn hw_loop_timer_cut_matches_oracle() {
+        let setup = |c: &mut Cpu| { c.lbeg = BASE; c.lend = BASE + 0xc; c.lcount = 999; c.set_ar(10, CTR); c.write_sr(sr::CCOMPARE0, 13); };
+        let (mut a, mut b) = (cpu_at(BASE), cpu_at(BASE));
+        setup(&mut a); setup(&mut b);
+        let (mut ab, mut bb) = (FusedBus::new(&B_CODE, 0, false), FusedBus::new(&B_CODE, 0, false));
+        run_n(&mut a, &mut ab, 13);
+        step_n(&mut b, &mut bb, 13);
+        assert_same(&a, &ab, &b, &bb);
+        assert_eq!(a.insn_count, 13);
+    }
+
+    #[test]
+    fn branch_loops_fused_match_oracle() {
+        // One-block form, cnt 3995 -> 4001 in 6 iterations of 8 instructions.
+        let setup1 = |c: &mut Cpu| { c.set_ar(1, CTR); c.set_ar(9, 4000); };
+        let (mut a, mut b) = (cpu_at(BASE), cpu_at(BASE));
+        setup1(&mut a); setup1(&mut b);
+        let (mut ab, mut bb) = (FusedBus::new(&A1_CODE, 3995, false), FusedBus::new(&A1_CODE, 3995, false));
+        run_until(&mut a, &mut ab, BASE + 0x14);
+        step_until(&mut b, &mut bb, BASE + 0x14);
+        assert_same(&a, &ab, &b, &bb);
+        assert_eq!((a.insn_count, ab.counter()), (48, 4001));
+        assert!(a.blocks.fused_loop_fires >= 1);
+        // Two-block form (Arduino shape), cnt 3998 -> 4001: initial test 3 + 3 x 9.
+        let setup2 = |c: &mut Cpu| { c.set_ar(8, CTR); c.set_ar(10, 4000); };
+        let (mut a, mut b) = (cpu_at(BASE), cpu_at(BASE));
+        setup2(&mut a); setup2(&mut b);
+        let (mut ab, mut bb) = (FusedBus::new(&A2_CODE, 3998, false), FusedBus::new(&A2_CODE, 3998, false));
+        run_until(&mut a, &mut ab, BASE + 8);
+        step_until(&mut b, &mut bb, BASE + 8);
+        assert_same(&a, &ab, &b, &bb);
+        assert_eq!((a.insn_count, ab.counter()), (30, 4001));
+        assert!(a.blocks.fused_loop_fires >= 1, "two-block fusion must fire");
+        // != form exiting at the bound.
+        let (mut a, mut b) = (cpu_at(BASE), cpu_at(BASE));
+        setup1(&mut a); setup1(&mut b);
+        let (mut ab, mut bb) = (FusedBus::new(&A1NE_CODE, 3998, false), FusedBus::new(&A1NE_CODE, 3998, false));
+        run_until(&mut a, &mut ab, BASE + 0x14);
+        step_until(&mut b, &mut bb, BASE + 0x14);
+        assert_same(&a, &ab, &b, &bb);
+        assert_eq!((a.insn_count, ab.counter()), (16, 4000));
+        assert!(a.blocks.fused_loop_fires >= 1);
+    }
+
+    #[test]
+    fn fused_bails_match_oracle_without_firing() {
+        // Wrap-dependent != exit (cnt already past the bound).
+        let setup1 = |c: &mut Cpu| { c.set_ar(1, CTR); c.set_ar(9, 4000); };
+        let (mut a, mut b) = (cpu_at(BASE), cpu_at(BASE));
+        setup1(&mut a); setup1(&mut b);
+        let (mut ab, mut bb) = (FusedBus::new(&A1NE_CODE, 5000, false), FusedBus::new(&A1NE_CODE, 5000, false));
+        run_n(&mut a, &mut ab, 16);
+        step_n(&mut b, &mut bb, 16);
+        assert_same(&a, &ab, &b, &bb);
+        assert_eq!(a.blocks.fused_loop_fires, 0, "wrap-dependent exit must bail");
+        // price_control, observed, defer-armed bus, and a boundary probe at the head.
+        for mode in 0..4 {
+            let (mut a, mut b) = (cpu_at(BASE), cpu_at(BASE));
+            setup1(&mut a); setup1(&mut b);
+            match mode { 0 => a.price_control = true, 1 => a.blocks.observed = true, 3 => a.boundary_bloom = pc_bit(BASE), _ => {} }
+            let defer = mode == 2;
+            let (mut ab, mut bb) = (FusedBus::new(&A1_CODE, 10, defer), FusedBus::new(&A1_CODE, 10, false));
+            run_n(&mut a, &mut ab, 16);
+            step_n(&mut b, &mut bb, 16);
+            assert_same(&a, &ab, &b, &bb);
+            assert_eq!(a.blocks.fused_loop_fires, 0, "mode {mode} must bail");
+        }
+        // No TLB published (FlatRam): fusion cannot prove RAM and must not fire.
+        let mut ram = crate::FlatRam::new(BASE, SIZE as usize);
+        ram.mem[..A1_CODE.len()].copy_from_slice(&A1_CODE);
+        ram.mem[(CTR - BASE) as usize..(CTR - BASE) as usize + 4].copy_from_slice(&10u32.to_le_bytes());
+        let mut a = cpu_at(BASE);
+        setup1(&mut a);
+        while a.insn_count < 16 { let (d, t) = run_block(&mut a, &mut ram, 16); assert_eq!(t, None); assert!(d > 0); }
+        assert_eq!(a.blocks.fused_loop_fires, 0);
+        assert_eq!(a.insn_count, 16);
     }
 }

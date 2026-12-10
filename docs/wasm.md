@@ -169,6 +169,24 @@ Append `&jit=0` to the page URL, or configure `esp32sim_set_jit(emu, 0)` before
 running, to compare with the interpreter;
 `esp32sim_block_jit_insns(emu)` counts retired instructions through compiled blocks, including
 memory helpers, on the S3 and the classic ESP32 (0 on the RISC-V chips, whose blocks keep no count). `createJitHost` exposes compilation, failure, release and compile-time counters.
+
+`esp32sim_jit_stats(emu, out, out_len)` writes the machine-aggregated JIT/block counters
+(all cores; both chips of a P4+C6 pair) as u64 fields in this append-only order, returning
+the number written (`min(out_len, 13)`; a null buffer or zero length writes nothing and
+returns 0, a null emulator zero-fills a valid buffer and returns 0):
+0 `jit_enabled` (JIT requested on any core), 1 `blocks_built`, 2 `block_flushes`,
+3 `blocks_compiled` (regions compiled on RISC-V), 4 `resident_blocks` (entries holding
+compiled code, Xtensa only), 5 `translated_instructions` (sum of block lengths at each
+successful per-block compilation, Xtensa only; region copies are not recounted),
+6 `jit_retired_instructions` (the `esp32sim_block_jit_insns` count),
+7 `interpreted_instructions` (`insn_count - jit_retired_instructions` on Xtensa, the
+whole `insn_count` on RISC-V, which keeps no retired-through-JIT count),
+8 `fallbacks` (defined as field 7: instructions retired without compiled code, including
+fused-loop iterations), 9 `cache_hits` (interior-alias hits, Xtensa only),
+10 `code_bytes`, 11 `fused_loop_fires` (fused counter-loop dispatches, Xtensa only),
+12 `insn_count`. `esp32sim_jit_stat(emu, field)` reads one field as f64 (NaN for a null
+emulator or an out-of-range field). Both exports are always present and additive; the
+worker does not forward them (direct ABI only).
 `ESP32SIM_NO_WASM_JIT=1 node tools/wasm-test.mjs ...` exercises the interpreter on the same build.
 
 `tools/wasm-jit-test.sh` builds a separate test-enabled module and runs generated-code

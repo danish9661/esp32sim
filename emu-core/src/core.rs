@@ -91,6 +91,73 @@ impl StepOutcome {
     }
 }
 
+/// Aggregated JIT/block counters for one core, for host diagnostics (the WASM
+/// `esp32sim_jit_stats` export). Cores without a counter report zero for that field;
+/// `interpreted_instructions` is `insn_count - jit_retired_instructions` by definition
+/// where the core keeps a retired-through-compiled count (Xtensa), and `insn_count`
+/// itself where it does not (RISC-V). `fallbacks` is defined identically to
+/// `interpreted_instructions` (instructions retired without compiled code, including
+/// fused-loop iterations retired by the Xtensa fused counter path; see
+/// `fused_loop_fires`), not as a dispatch count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct JitStats {
+    /// JIT requested/enabled on this core (`set_jit(true)`), whether or not any block
+    /// has compiled yet.
+    pub jit_enabled: bool,
+    /// Decoded blocks built (cumulative over flushes).
+    pub builds: u64,
+    /// Block-cache flushes.
+    pub flushes: u64,
+    /// Blocks (Xtensa) or regions (RISC-V) compiled (cumulative over flushes).
+    pub compiled: u64,
+    /// Entries currently holding compiled code (Xtensa; validity is not rechecked,
+    /// there is no bus here). Zero where a core keeps no resident count.
+    pub resident_blocks: u64,
+    /// Sum of the instruction counts of blocks for which compilation succeeded
+    /// (Xtensa per-block path; region copies of an already-compiled block are not
+    /// recounted). Zero where not counted.
+    pub translated_instructions: u64,
+    /// Instructions retired through compiled code (Xtensa counts these; RISC-V 0).
+    pub jit_retired_instructions: u64,
+    /// `insn_count - jit_retired_instructions` (see the type note).
+    pub interpreted_instructions: u64,
+    /// Same value as `interpreted_instructions`, by the definition in the type note.
+    pub fallbacks: u64,
+    /// Interior-alias cache hits (Xtensa; zero where not counted).
+    pub cache_hits: u64,
+    /// Bytes of compiled code held.
+    pub code_bytes: u64,
+    /// Fused counter-loop executions (Xtensa; zero elsewhere).
+    pub fused_loop_fires: u64,
+    /// Total instructions counted by the core.
+    pub insn_count: u64,
+}
+
+impl JitStats {
+    /// Add `o` into `self` (per-machine aggregation): enabled if either is, counts sum.
+    pub fn add(&mut self, o: JitStats) {
+        self.jit_enabled |= o.jit_enabled;
+        self.builds += o.builds;
+        self.flushes += o.flushes;
+        self.compiled += o.compiled;
+        self.resident_blocks += o.resident_blocks;
+        self.translated_instructions += o.translated_instructions;
+        self.jit_retired_instructions += o.jit_retired_instructions;
+        self.interpreted_instructions += o.interpreted_instructions;
+        self.fallbacks += o.fallbacks;
+        self.cache_hits += o.cache_hits;
+        self.code_bytes += o.code_bytes;
+        self.fused_loop_fires += o.fused_loop_fires;
+        self.insn_count += o.insn_count;
+    }
+    /// The fields in `esp32sim_jit_stats` ABI order (append-only; see docs/wasm.md).
+    pub fn fields(&self) -> [u64; 13] {
+        [u64::from(self.jit_enabled), self.builds, self.flushes, self.compiled, self.resident_blocks,
+         self.translated_instructions, self.jit_retired_instructions, self.interpreted_instructions,
+         self.fallbacks, self.cache_hits, self.code_bytes, self.fused_loop_fires, self.insn_count]
+    }
+}
+
 pub trait Core {
     /// Interrupt input as the SoC computes it: the Xtensa takes its 32 level lines as a mask,
     /// the RISC-V takes the one line its interrupt controller has arbitrated.
@@ -147,6 +214,8 @@ pub trait Core {
     fn set_jit(&mut self, _on: bool) {}
     /// (blocks built, cache flushes, blocks compiled, native code bytes) for the end-of-run report.
     fn code_cache_stats(&self) -> Option<(u64, u64, u64, usize)> { None }
+    /// JIT/block counters for host diagnostics; zeros unless the core counts them.
+    fn jit_stats(&self) -> JitStats { JitStats::default() }
     /// Registers worth printing in a trace line, in the core's conventional order.
     fn regs(&self, out: &mut Vec<(&'static str, u32)>);
     /// Argument `n` of the function about to be entered, per the core's calling convention

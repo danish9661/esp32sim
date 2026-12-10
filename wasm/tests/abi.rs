@@ -169,6 +169,41 @@ fn s31_boards_and_imu_motion() {
     assert_eq!(unsafe { esp32sim_cpu_hz(e.0) }, 320e6);
 }
 
+/// `esp32sim_jit_stats`/`esp32sim_jit_stat`: 13 fields in the documented order on
+/// every chip (Xtensa counters zero before boot; RISC-V keeps its builds/flushes),
+/// the field export agrees with the struct export and with
+/// `esp32sim_block_jit_insns`, a short buffer receives a prefix, and a null emulator
+/// reads zeros/NaN without being dereferenced.
+#[test]
+fn jit_stats_export_reads_all_chips_and_null() {
+    for board in ["none", "esp32", "c3", "esp32c6", "esp32p4"] {
+        let e = Emu::new(board, 4, 0);
+        let mut buf = [9u64; 16];
+        // SAFETY: `buf` is writable for its length; `e.0` is live and exclusively borrowed.
+        assert_eq!(unsafe { esp32sim_jit_stats(e.0, buf.as_mut_ptr(), buf.len()) }, 13, "{board}: full order written");
+        assert_eq!(&buf[13..], &[9, 9, 9], "{board}: nothing past the defined fields");
+        // SAFETY: as above; field 6 is jit_retired_instructions, field 12 insn_count.
+        assert_eq!(unsafe { esp32sim_jit_stat(e.0, 6) }, unsafe { esp32sim_block_jit_insns(e.0) }, "{board}");
+        assert_eq!(unsafe { esp32sim_jit_stat(e.0, 12) }, 0.0, "{board}: no instructions before boot");
+        assert_eq!(buf[6], 0, "{board}: nothing retired through compiled code before boot");
+        // SAFETY: as above, with a 3-field buffer.
+        let mut short = [9u64; 3];
+        assert_eq!(unsafe { esp32sim_jit_stats(e.0, short.as_mut_ptr(), short.len()) }, 3, "{board}: prefix written");
+        assert_eq!(short, buf[..3], "{board}: prefix is the head of the order");
+        // SAFETY: as above; an out-of-order field reads NaN.
+        assert!(unsafe { esp32sim_jit_stat(e.0, 13) }.is_nan(), "{board}");
+    }
+    // Null emulator: zeros, 0 written; a null buffer writes nothing.
+    let mut buf = [9u64; 13];
+    // SAFETY: `buf` is writable; the nulls are the bad arguments under test.
+    assert_eq!(unsafe { esp32sim_jit_stats(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len()) }, 0);
+    assert_eq!(buf, [0; 13]);
+    // SAFETY: as above.
+    assert_eq!(unsafe { esp32sim_jit_stats(std::ptr::null_mut(), std::ptr::null_mut(), 13) }, 0);
+    // SAFETY: as above.
+    assert!(unsafe { esp32sim_jit_stat(std::ptr::null_mut(), 0) }.is_nan());
+}
+
 /// The console choice: 0 both, 1 uart0 only, 2 usb only, on the S3, the C6 and the P4+C6
 /// pair; a mode outside those and a null emulator are refused with 1 and change nothing.
 #[test]

@@ -11,7 +11,7 @@ pub mod jit_a64;
 pub use bus::{Bus, Fault, FlatRam};
 pub use clock::{ClockDomain, ClockTree, Dividers};
 pub use core::{
-    CacheOperation, ControlEvent, ControlEventKind, Core, CostModel, ExecutionFacts,
+    CacheOperation, ControlEvent, ControlEventKind, Core, CostModel, ExecutionFacts, JitStats,
     LifecycleFacts, LifecycleKind, MemoryAccess, MemoryAccessKind, StepKind, StepOutcome,
     TlbOperation, Trap,
 };
