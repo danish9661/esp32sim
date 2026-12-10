@@ -170,19 +170,28 @@ function runSlice(node, cycles) {
   drain(node);
   return rc;
 }
-// Alternate 1 ms guest slices between the two nodes, pumping after each, until
+// Alternate guest slices between the two nodes, pumping after each, until
 // `done()` holds. `phase`/`capGuestSec` bound the wait; on cap, fail loud.
+//
+// Slice size matters: with 1 ms slices (as in thread-two-instance-proof.mjs)
+// the attach exchange deterministically fails — trace (MATTER_OT_TRACE=1)
+// shows every hardware ACK for the Child ID Request/Response pair delivered
+// with rc=3 after the sender's 1728 µs ACK window expired, because injection
+// quantization (up to one slice) plus delivery quantization (up to one slice)
+// exceeds the turnaround budget for those frame sizes; both MACs retry until
+// the attach backoff loop stalls forever in `detached`. At 0.1 ms slices the
+// quantization is ≪ the turnaround budget and ACKs land in-window.
 function pumpUntil(a, b, done, { phase, capGuestSec, capNode, onTick } = {}) {
   let lastReport = guestSeconds(capNode || a);
   while (!done()) {
     if (timedOut()) fail(`wall-clock cap in ${phase}`, tails(a, b));
     if (capGuestSec && guestSeconds(capNode || a) > capGuestSec) fail(`guest cap in ${phase} (>${capGuestSec}s on ${(capNode || a).label})`, tails(a, b));
     if (onTick) onTick();
-    let rc = runSlice(a, 160_000); pump(a, b);
+    let rc = runSlice(a, 16_000); pump(a, b);
     if (rc !== 0) fail(`${a.label} run rc=${rc} in ${phase}`, tails(a, b));
     if (done()) break;
     if (b) {
-      rc = runSlice(b, 160_000); pump(b, a);
+      rc = runSlice(b, 16_000); pump(b, a);
       if (rc !== 0) fail(`${b.label} run rc=${rc} in ${phase}`, tails(a, b));
     }
     if (guestSeconds(a) - lastReport >= 10) {
