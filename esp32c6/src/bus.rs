@@ -790,6 +790,7 @@ impl SocBus {
             self.radio154_ack_seen = ack;   // a chip reset recreated the radio and its counters
         }
         if self.uart_busy { self.pace_uart_input(cycles); }
+        if self.periph.etm.any_enabled() { self.irq_dirty |= self.periph.etm_dispatch(); }
         if !self.periph.gpio.input_changes.is_empty() { self.pcnt_edges(); }
         if self.board_edges { self.irq_dirty |= esp_soc::gpio::drain_board_inputs(&mut *self.board, &mut self.periph.gpio, &mut self.gpio_events, self.cycles); }
         if self.uart_pins {

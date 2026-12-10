@@ -34,6 +34,7 @@ pub mod rmt;
 pub mod rmt_compact;
 pub mod gpspi;
 pub mod rng;
+pub mod etm;
 pub mod intmtx;
 pub mod clic;
 pub mod sdmmc;
@@ -65,6 +66,7 @@ pub use rmt::{Rmt, RmtTxCh, RMT_MEM_WORDS};
 pub use gpspi::{GpSpi, GpSpiTransfer};
 pub use twai::{CanFrame, Twai};
 pub use rng::Rng;
+pub use etm::{Etm, EtmEvent, EtmLayout, EtmTask};
 
 /// Clocks the shared IP is specified against; the CPU clock differs per chip and is a parameter.
 pub const APB_HZ: u64 = 80_000_000;

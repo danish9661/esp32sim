@@ -24,13 +24,21 @@ pub struct Gpio {
     matrix_input_pins: u64,
     /// GPIO matrix input-select bit: 6 on C3, 7 on S3/C6.
     pub input_select: u32,
+    /// This chip has the GPIO ETM extension (C6, P4): the GPIO_EXT event/task binding registers
+    /// at block + 0xf60 / + 0xfa0 are live (elsewhere they stay register RAM, as before).
+    pub etm: bool,
+    /// GPIO_EXT_ETM_EVENT_CHn_CFG: bits 4:0 = pin, bit 7 = channel enable (gpio_ext_reg.h).
+    pub etm_event_cfg: [u32; 8],
+    /// GPIO_EXT_ETM_TASK_Pn_CFG: per pin, byte = enable bit 0, task channel bits 3:1 (14 words
+    /// cover the P4's 57 pins; the C6's struct has 8).
+    pub etm_task_cfg: [u32; 14],
 }
 impl Gpio {
     pub fn new() -> Self { Self::with_pins(49) }
     /// A GPIO with `pins` pins, at most `GPIO_MAX_PINS` (the P4's 57).
     pub fn with_pins(pins: u8) -> Self {
         assert!(pins as usize <= GPIO_MAX_PINS, "{pins} GPIO pins, at most {GPIO_MAX_PINS}");
-        Gpio { out: 0, enable: 0, input: (1u64 << pins) - 1, status: 0, pin: [0; GPIO_MAX_PINS], func_in_sel: [0x3c; 256], func_out_sel: [0x100; GPIO_MAX_PINS], ram: RegRam::new(), pins, changes: Vec::new(), strap: 0x0f, input_changes: Vec::new(), pull_up: 0, pull_down: 0, external_mask: 0, external_levels: 0, int_ena_pins: 0, matrix_input_pins: 0, input_select: 0x80 } }
+        Gpio { out: 0, enable: 0, input: (1u64 << pins) - 1, status: 0, pin: [0; GPIO_MAX_PINS], func_in_sel: [0x3c; 256], func_out_sel: [0x100; GPIO_MAX_PINS], ram: RegRam::new(), pins, changes: Vec::new(), strap: 0x0f, input_changes: Vec::new(), pull_up: 0, pull_down: 0, external_mask: 0, external_levels: 0, int_ena_pins: 0, matrix_input_pins: 0, input_select: 0x80, etm: false, etm_event_cfg: [0; 8], etm_task_cfg: [0; 14] } }
     /// The bits of this GPIO's pins.
     fn mask(&self) -> u64 { (1u64 << self.pins) - 1 }
     /// A PIN register by pin number (INT_TYPE 9:7, INT_ENA 17:13), for pins past the S3 map.
@@ -115,6 +123,53 @@ impl Gpio {
         if pin >= self.pins { return false; }
         self.input & (1u64 << pin) != 0
     }
+    /// Pins an enabled GPIO ETM event channel watches (their edges join `input_changes`).
+    fn etm_event_pins(&self) -> u64 {
+        if !self.etm { return 0; }
+        self.etm_event_cfg.iter().fold(0, |m, &cfg| {
+            let pin = cfg & 0x1f;
+            if cfg & 0x80 != 0 && pin < self.pins as u32 { m | (1u64 << pin) } else { m }
+        })
+    }
+    /// ETM event ids a pin edge fires, per enabled binding: rise 1+ch, fall 9+ch, any 17+ch
+    /// (soc_etm_source.h). At most two per channel.
+    pub fn etm_event_ids(&self, pin: u8, level: bool) -> ([u8; 16], usize) {
+        let mut out = [0u8; 16];
+        let mut n = 0usize;
+        if !self.etm { return (out, 0); }
+        for (ch, &cfg) in self.etm_event_cfg.iter().enumerate() {
+            if cfg & 0x80 == 0 || cfg & 0x1f != pin as u32 { continue; }
+            out[n] = if level { 1 + ch as u8 } else { 9 + ch as u8 };
+            n += 1;
+            out[n] = 17 + ch as u8;
+            n += 1;
+        }
+        (out, n)
+    }
+    /// ETM GPIO task on channel `chan` (0 set, 1 clear, 2 toggle): drives every pin whose
+    /// task binding selects this channel, through `out` (visibility follows `enable`, as a
+    /// CPU write does). Returns whether any pin was bound.
+    pub fn etm_gpio_task(&mut self, chan: u8, action: u8) -> bool {
+        if !self.etm || chan >= 8 { return false; }
+        let (old, old_enable) = (self.out, self.enable);
+        let mut bound = false;
+        for pin in 0..self.pins as usize {
+            // The binding struct has 14 words (pins 0..55; gpio_ext_struct.h): pin 56 on the
+            // P4 has no ETM task register.
+            if pin / 4 >= self.etm_task_cfg.len() { continue; }
+            let cfg = self.etm_task_cfg[pin / 4];
+            let byte = cfg >> ((pin % 4) * 8) & 0xff;
+            if byte & 1 == 0 || (byte >> 1) & 7 != chan as u32 { continue; }
+            bound = true;
+            let bit = 1u64 << pin;
+            match action { 0 => self.out |= bit, 1 => self.out &= !bit, _ => self.out ^= bit }
+        }
+        if bound {
+            self.note_out(old, old_enable);
+            self.resolve(old ^ self.out, self.matrix_input_pins | self.etm_event_pins());
+        }
+        bound
+    }
     /// `GPIO_STATUS_REG` (0x44) / `GPIO_PCPU_INT_REG` (0x5c, `soc/gpio_reg.h`, IDF v5.5.3): the
     /// latched edge bits, plus every level-type pin (`INT_TYPE` 4: low, 5: high) whose condition
     /// holds right now. A level interrupt's status stays set for as long as the level does, and
@@ -139,6 +194,8 @@ impl Gpio {
             0x74..=0x134 => self.pin[((off - 0x74) / 4) as usize],
             0x154..=0x550 => self.func_in_sel[((off - 0x154) / 4) as usize],
             0x554..=0x614 => self.func_out_sel[((off - 0x554) / 4) as usize],
+            0xf60..=0xf7c if self.etm => self.etm_event_cfg[((off - 0xf60) / 4) as usize],
+            0xfa0..=0xfd4 if self.etm => self.etm_task_cfg[((off - 0xfa0) / 4) as usize],
             0x6fc => 0x2006130,
             _ => self.ram.read(off),
         }
@@ -176,10 +233,13 @@ impl Gpio {
                 });
             },
             0x554..=0x614 => self.func_out_sel[((off - 0x554) / 4) as usize] = v,
+            // GPIO_EXT (block + 0xf00) ETM bindings, on chips that have them (C6/P4).
+            0xf60..=0xf7c if self.etm => self.etm_event_cfg[((off - 0xf60) / 4) as usize] = v,
+            0xfa0..=0xfd4 if self.etm => self.etm_task_cfg[((off - 0xfa0) / 4) as usize] = v,
             _ => self.ram.write(off, v),
         }
         // enable changes also change what's visible on pins
-        if matches!(off, 0x4 | 0x8 | 0xc | 0x10 | 0x14 | 0x18 | 0x20 | 0x24 | 0x28 | 0x2c | 0x30 | 0x34) { self.note_out(old, old_enable); self.resolve((old ^ self.out) | (old_enable ^ self.enable), self.matrix_input_pins); }
+        if matches!(off, 0x4 | 0x8 | 0xc | 0x10 | 0x14 | 0x18 | 0x20 | 0x24 | 0x28 | 0x2c | 0x30 | 0x34) { self.note_out(old, old_enable); self.resolve((old ^ self.out) | (old_enable ^ self.enable), self.matrix_input_pins | self.etm_event_pins()); }
     }
 }
 

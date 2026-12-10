@@ -19,7 +19,12 @@ pub struct TimerGroup {
     wdt_stage: usize, wdt_elapsed: u64, wdt_frac: u64,
 }
 #[derive(Default, Clone, Copy)]
-pub struct Timer { pub config: u32, pub count: u64, pub latch: u64, pub alarm: u64, pub load: u64, pub prescale_acc: u64 }
+pub struct Timer { pub config: u32, pub count: u64, pub latch: u64, pub alarm: u64, pub load: u64, pub prescale_acc: u64,
+    /// Alarm matches `step` crossed since the owner last drained it (the ETM dispatch on the
+    /// C6/P4; other chips never drain it). The `on_alarm` callback still fires once per `step`
+    /// call, so interrupt behaviour is unchanged; only this counter sees every autoreload match
+    /// a long tick crosses.
+    pub alarm_fires: u64 }
 impl Timer {
     pub fn read(&self, o: u32) -> u32 {
         match o { 0x0 => self.config, 0x4 => self.latch as u32, 0x8 => (self.latch >> 32) as u32, 0x10 => self.alarm as u32, 0x14 => (self.alarm >> 32) as u32, 0x18 => self.load as u32, 0x1c => (self.load >> 32) as u32, _ => 0 }
@@ -55,6 +60,7 @@ impl Timer {
         let reached = if inc { t.count >= alarm } else { t.count <= alarm };
         if t.config & (1 << 10) != 0 && t.config & (1 << 29) == 0 && reached {   // ALARM_EN, no autoreload
             on_alarm();
+            t.alarm_fires = t.alarm_fires.saturating_add(1);
             t.config &= !(1 << 10);
         }
         // Below the divisor no counter step is due: keep the residual and skip the division,
@@ -72,8 +78,8 @@ impl Timer {
                     // q256: a tick can be longer than the reload period, so the steps after the
                     // alarm count from `load` and cross again every `gap(load)` steps.
                     t.count = t.load;
-                    if let Some(p) = gap(t.load) { steps %= p; }
-                } else { t.count = t.alarm; t.config &= !(1 << 10); }
+                    if let Some(p) = gap(t.load) { t.alarm_fires = t.alarm_fires.saturating_add(1 + steps / p); steps %= p; } else { t.alarm_fires = t.alarm_fires.saturating_add(1); }
+                } else { t.alarm_fires = t.alarm_fires.saturating_add(1); t.count = t.alarm; t.config &= !(1 << 10); }
             }
         }
         t.count = if inc { t.count.wrapping_add(steps) & width_mask } else { t.count.wrapping_sub(steps) & width_mask };
@@ -274,7 +280,7 @@ mod prescaler_tests {
                     for residual in [0, div - 1, div, 2 * div + 1] {
                         for alarm in [97, 100, 103] {
                             let config = (field << 13) | ((flags & 1) << 31) | (((flags >> 1) & 1) << 30) | (((flags >> 2) & 1) << 29) | (((flags >> 3) & 1) << 10);
-                            let mut a = Timer { config, count: 100, latch: 123, alarm, load: 100, prescale_acc: residual };
+                            let mut a = Timer { config, count: 100, latch: 123, alarm, load: 100, prescale_acc: residual, alarm_fires: 0 };
                             let mut b = a;
                             let (mut got, mut want) = (0, 0);
                             for ticks in [0, 1, div - 1, 1, div, 3 * div, u32::MAX as u64] {
@@ -290,7 +296,7 @@ mod prescaler_tests {
         let mut seed = 0x1234_5678_9abc_def0u64;
         for i in 0..100_000 {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-            let mut a = Timer { config: seed as u32, count: seed.rotate_left(7), latch: seed, alarm: seed.rotate_left(23), load: seed.rotate_left(41), prescale_acc: (seed >> 32) & 0x1ffff };
+            let mut a = Timer { config: seed as u32, count: seed.rotate_left(7), latch: seed, alarm: seed.rotate_left(23), load: seed.rotate_left(41), prescale_acc: (seed >> 32) & 0x1ffff, alarm_fires: 0 };
             let mut b = a;
             let (mut got, mut want) = (0, 0);
             let mask = if i & 1 == 0 { u64::MAX } else { (1u64 << 54) - 1 };
