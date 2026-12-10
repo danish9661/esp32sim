@@ -57,6 +57,7 @@ const t0 = Date.now();
 const timedOut = () => Date.now() - t0 > wallCapMs;
 const dumpPrefix = process.env.MATTER_OT_DUMP || '';
 
+const SLICE_CYCLES = Number(process.env.MATTER_OT_SLICE_CYCLES || 80_000);
 const PSKD = 'J01NME';
 const UDP_PORT = 12345;
 const UDP_HELLO = 'matter-ot-hello';
@@ -179,19 +180,23 @@ function runSlice(node, cycles) {
 // with rc=3 after the sender's 1728 µs ACK window expired, because injection
 // quantization (up to one slice) plus delivery quantization (up to one slice)
 // exceeds the turnaround budget for those frame sizes; both MACs retry until
-// the attach backoff loop stalls forever in `detached`. At 0.1 ms slices the
-// quantization is ≪ the turnaround budget and ACKs land in-window.
+// the attach backoff loop stalls forever in `detached`. Default slice is
+// 0.5 ms (MATTER_OT_SLICE_CYCLES): quantization ≤1 ms stays inside the ACK
+// budget while fragment/attach timing stays close to the 1 ms behaviour
+// the fixed-dataset attach proof passes with. (0.1 ms slices fix the ACKs
+// but the commissioned attach still stalls — Child ID Response fragments
+// are ACKed yet never processed into a child role; see docs/wasm.md.)
 function pumpUntil(a, b, done, { phase, capGuestSec, capNode, onTick } = {}) {
   let lastReport = guestSeconds(capNode || a);
   while (!done()) {
     if (timedOut()) fail(`wall-clock cap in ${phase}`, tails(a, b));
     if (capGuestSec && guestSeconds(capNode || a) > capGuestSec) fail(`guest cap in ${phase} (>${capGuestSec}s on ${(capNode || a).label})`, tails(a, b));
     if (onTick) onTick();
-    let rc = runSlice(a, 16_000); pump(a, b);
+    let rc = runSlice(a, SLICE_CYCLES); pump(a, b);
     if (rc !== 0) fail(`${a.label} run rc=${rc} in ${phase}`, tails(a, b));
     if (done()) break;
     if (b) {
-      rc = runSlice(b, 16_000); pump(b, a);
+      rc = runSlice(b, SLICE_CYCLES); pump(b, a);
       if (rc !== 0) fail(`${b.label} run rc=${rc} in ${phase}`, tails(a, b));
     }
     if (guestSeconds(a) - lastReport >= 10) {
