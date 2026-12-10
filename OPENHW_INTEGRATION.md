@@ -1950,3 +1950,65 @@ rows, C6/P4 constructor lines).
 **Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 5,102,423 bytes, SHA-256
 `1ea7e4e977db57c482a5cb23f4feeaa02ec9d78f3710657ae8e793a0286d218e`, 150 exports;
 `wasm/openhw-bridge-exports.json` refreshed.
+
+## 35. Secure Boot, Matter audit, JIT stats/fusion (2026-12-10)
+
+Final three workstreams of the eight-agent batch, integrated as merges
+`fix/secure-boot` (`ca543db4`), `fix/matter-demo` (`52b2c62c` merge),
+`fix/jit-perf` (`13639feb` merge). That completes 8/8.
+
+**Secure Boot (classic ESP32).** Premise correction from evidence: SBv1 is the
+symmetric DPORT engine (AES-256 key in BLK2, IV+SHA-512 abstract at flash
+offset 0), not RSA-PDE (that is SBv2). Implemented: eFuse coding schemes 3/4
++ REPEAT and WP/RP (physical OR-burns, busy-once CMD semantics the ECO3 ROM
+anti-fault reload requires), flash encryption end-to-end (SPI_ENCRYPT
+peripheral, dedicated-PP mux, transparent cache decryption gated on
+FLASH_CRYPT_CNT parity; key generation works via the guest RNG, pre-provision
+via `--efuse-regs` also proven), and the SecureBootEngine register block
+recovered from the mask ROM so the unmodified ROM verifies. Proofs: guest
+first-boot provisioning then encrypted+verified boot to `Hello world!`,
+pre-provisioned variant, and tamper refusals (csum err / `Secure boot check
+fail` loop / partition-not-bootable). SBv2 not implemented (documented);
+S3/C3/C6 get WP/RP/burns only.
+
+**Matter.** No Matter SDK exists on this machine (no esp-matter/connectedhomeip/
+chip-tool; IDF 5.5.4 ships none), so full Matter commissioning is impossible
+here — an SDK-availability limit. Proven instead: OT Commissioner/Joiner
+commissioning over WASM 802.15.4 (`Join success`, datasets equal; channel 15
+pinned against the synthetic CCA scene, 0.1 ms pump slices for the 1728 us ACK
+window). Open blocker, precisely scoped: attach after commissioning stalls —
+the secured+fragmented Child ID Response is fully ACKed at MAC layer but the
+joiner never becomes child with no MLE warning (suspects: 6LoWPAN reassembly
+of link-secured fragments, TX AES-CCM* vs OT software RX-decrypt interop, or
+silent OT exits). The proof script exits 2 at the phase-4 cap by design.
+
+**JIT stats + fusion.** New `esp32sim_jit_stats`/`esp32sim_jit_stat` exports
+(13 fields: enabled, builds, flushes, compiled, resident blocks, translated
+insns, JIT-retired, interpreted, fallbacks [= interpreted], cache hits, code
+bytes, fused-loop fires, insn count) over `emu_core::Core::jit_stats()`.
+Fused counter-loop path for the disassembled `memw; l32i; addi; memw; s32i`
+shape (+ HW-loop and two-block branch forms): strict whitelist + closed-form
+exit count, exact accounting, extensive bails (price_control, CPI>1, observers,
+defer, bloom, window overflow, non-writable/unmapped counter, code-page
+residence); fires are rare because the HW-loop prefix + memo resume absorb
+most entries first. Per-block cost precompute deliberately NOT done:
+extras are already precomputed at decode and `retire()` charges in O(1);
+native probe shows pricing is ~25% of interpreter throughput and a cached
+total cannot be exact on cuts/traps. Measurements (ABI harness, this machine):
+base 995-1011M cyc/s (~4.55x realtime at 240MHz), fused 974-984M (layout
+noise) — i.e. engine ceiling already exceeds 2x needs; the frontend's ~73M
+cyc/s ceiling is worker pacing, not engine. Idle parity confirmed (480M
+cycles vs 6.25M insns in delay windows). Frontend Playwright throttle run not
+executed by the agent (needs full app+compile service); ABI harness used.
+
+**Merge hygiene note:** the WPA3 merge had committed literal conflict markers
+into both worker copies (drainCan vs drainRadiusEap); resolved keeping both
+functions/calls, copies byte-identical (`d5e25808`).
+
+**Checks:** both Clippy steps (`-D warnings`) pass on the merged tree;
+BLE 20/20, hello_world goldens 13/13 byte-identical, WASM differential
+111,126 cases PASS (agent run), evidence-privacy passes.
+
+**Artifact:** `wasm/esp32sim-bridge.wasm` rebuilt, 5,150,633 bytes, SHA-256
+`27ce1d05988cc7f8c05339bbfcbcc977c1ede094f1a3aeaecf329b8c59d0cd57`, 152 exports;
+`wasm/openhw-bridge-exports.json` refreshed.
