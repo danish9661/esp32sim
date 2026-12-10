@@ -826,8 +826,30 @@ fn setup_esp32(o: &Opts) -> esp32::Machine {
     let mut m = esp32::machine(o.mac.unwrap_or([0x24, 0x6f, 0x28, 0x00, 0x11, 0x22]), o.flash_mb.unwrap_or(4) << 20);
     m.bus.set_flash_size(o.flash_mb.unwrap_or(4) << 20);
     // refused before the board is made: a socket board would already have its peer's `hello`
-    for (flag, on) in [("--flash-octal", o.flash_octal), ("--efuse-regs", o.efuse_regs.is_some()), ("--regs-init", o.regs_init.is_some()), ("--regstat", o.regstat.is_some())] {
+    for (flag, on) in [("--flash-octal", o.flash_octal), ("--regs-init", o.regs_init.is_some()), ("--regstat", o.regstat.is_some())] {
         if on { eprintln!("{} is not available on the classic ESP32", flag); std::process::exit(2); }
+    }
+    // Physical eFuse dump words (0x3ff5a000-based register dump): this is
+    // how a pre-provisioned flash-encryption / secure-boot key block is
+    // loaded for a run, the host-side equivalent of an espefuse burn.
+    if let Some(p) = &o.efuse_regs {
+        let txt = std::fs::read_to_string(p).expect("efuse file");
+        let mut n = 0;
+        for line in txt.lines() {
+            let line = line.trim();
+            if line.is_empty() { continue; }
+            let (addr_s, rest) = match line.split_once(':') { Some(x) => x, None => continue };
+            let Ok(mut a) = u32::from_str_radix(addr_s.trim().trim_start_matches("0x"), 16) else { continue };
+            for w in rest.split_whitespace() {
+                if let Ok(v) = u32::from_str_radix(w, 16) {
+                    let off = if a >= 0x3ff5_a000 { a - 0x3ff5_a000 } else { a };
+                    m.bus.periph.efuse.load_dump_word(off, v);
+                    a += 4;
+                    n += 1;
+                }
+            }
+        }
+        eprintln!("[emu] loaded {} efuse words from {}", n, p);
     }
     if o.psram_mb.is_some_and(|mb| !matches!(mb, 0 | 4)) { usage_error("--psram-mb: classic ESP32 supports only 0 or 4 MiB"); }
     if !o.debug.is_empty() { let mut f = esp_soc::DebugFlags::from_env(); for d in &o.debug { f.parse(d); } m.set_debug(&f); }

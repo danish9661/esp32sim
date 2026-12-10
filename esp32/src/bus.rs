@@ -74,6 +74,10 @@ pub struct SocBus {
     pub(crate) psram: Vec<u8>,
     /// Line re-derivations left before newly enabled UART interrupt bits reach the core (see `periph_write`).
     pub(crate) ena_hold: u8,
+    /// Last decrypted flash-cache block (flash offset, plaintext),
+    /// valid only while flash encryption is enabled; cleared on any
+    /// flash or eFuse write.
+    dec_block: Option<(usize, [u8; 32])>,
 }
 
 /// Re-derivations of the interrupt lines (`refresh_irq`) a newly enabled UART interrupt waits for. The first is the
@@ -115,13 +119,46 @@ impl SocBus {
             pins_active: false,
             ble: Default::default(),
             ena_hold: 0,
+            dec_block: None,
             deep_sleep: false,
             psram: Vec::new(),
         }
     }
+    /// One decrypted flash byte at flash offset `off`. Only called when
+    /// FLASH_CRYPT_CNT has odd parity: the MMU flash cache then
+    /// transparently decrypts (IDF programming guide, "Reading from
+    /// Encrypted Flash"), with the BLK1 key tweaked by the 32-byte block
+    /// offset. The raw array (SPI reads, host image loads) is untouched.
+    fn flash_decrypted_byte(&mut self, off: usize) -> u8 {
+        let base = off & !31;
+        if !matches!(self.dec_block, Some((b, _)) if b == base) {
+            let mut cipher = [0xffu8; 32];
+            if base < self.flash.len() {
+                let end = (base + 32).min(self.flash.len());
+                cipher[..end - base].copy_from_slice(&self.flash[base..end]);
+            }
+            let key = self.periph.efuse.hardware_key(1);
+            let conf = self.periph.efuse.flash_crypt_config();
+            let plain = esp_periph::flash_decrypt_block(&key, base as u32, conf, &cipher);
+            self.dec_block = Some((base, plain));
+        }
+        self.dec_block.unwrap().1[off - base]
+    }
+    fn flash_decrypted(&self) -> bool {
+        self.periph.efuse.flash_encryption_enabled()
+    }
     fn load<const N: usize>(&mut self, a: u32) -> Result<[u8; N], Fault> {
         if Self::is_periph(a) {
             return Ok(self.periph_read(a, N as u32).to_le_bytes()[..N].try_into().unwrap());
+        }
+        if self.flash_decrypted() {
+            if let Some(off) = self.flash_off(a) {
+                let mut out = [0u8; N];
+                for (i, slot) in out.iter_mut().enumerate() {
+                    *slot = self.flash_decrypted_byte(off + i);
+                }
+                return Ok(out);
+            }
         }
         match self.memory(a) {
             Some((b, o, _)) if b.len().saturating_sub(o) >= N => Ok(b[o..o + N].try_into().unwrap()),
@@ -184,6 +221,7 @@ impl SocBus {
         for version in &mut self.page_ver[first..=last] { *version = version.wrapping_add(1); }
     }
     fn flash_written(&mut self, off: usize, len: usize) {
+        self.dec_block = None;
         if len == 0 { return; }
         for slot in 0..128 {
             let entry = self.mmu[0][slot];
@@ -325,6 +363,10 @@ impl SocBus {
         let ena_port = if a & 0xfff == 0xc { [0x3ff4_000c, 0x3ff5_000c, 0x3ff6_e00c].iter().position(|&r| a == r) } else { None };
         let old_ena = ena_port.map_or(0, |i| self.periph.uart[i].int_ena);
         self.periph.write32(a, v);
+        if (0x3ff5_a000..0x3ff5_a200).contains(&a) {
+            // An eFuse burn can change the flash key/config/enablement.
+            self.dec_block = None;
+        }
         // IDF v5.5.4 esp32/rtc_cntl_reg.h:2017-2039. Only a CRC START write
         // touches RTC memory; no new state or work in reads, ticks or instruction execution.
         if a == 0x3ff4_8100 && v & (1 << 8) != 0 {
@@ -410,6 +452,22 @@ impl SocBus {
     }
     fn run_spi(&mut self) {
         self.periph.spi_exec = false;
+        // ROM SPI_Encrypt_Write programs each prepared block with a
+        // dedicated FLASH_PP whose W-register data the hardware replaces
+        // with the SPI_ENCRYPT buffer while DPORT_SPI_ENCRYPT_ENABLE
+        // (DPORT_SLAVE_SPI_CONFIG bit 8, IDF v5.5.4 dport_reg.h:1012-1014)
+        // is set — SPI_page_program still loads W from the caller's RAM
+        // buffer, which the hardware mux discards in this mode. Mirror
+        // the mux here: a dedicated PP at the prepared block's address,
+        // with encrypt-enable set, programs the buffer words instead.
+        if self.periph.dport.ram.read(0xc8) & (1 << 8) != 0 {
+            if let Some((addr, words)) = self.periph.spi_encrypt.prepared() {
+                let spi = &mut self.periph.spi1.0;
+                if spi.pending_cmd & (1 << 25) != 0 && spi.regs.read(4) & 0xff_ffff == addr {
+                    spi.w[..8].copy_from_slice(&words);
+                }
+            }
+        }
         self.periph.spi1.0.execute(&mut self.flash, &mut self.psram);
         for (memory, off, len) in std::mem::take(&mut self.periph.spi1.0.dirty) {
             if memory == esp_periph::DirtyMem::Flash { self.flash_written(off, len); }
@@ -645,6 +703,15 @@ impl Bus for SocBus {
     fn write16(&mut self, a: u32, v: u16) -> Result<(), Fault> { self.store(a, &v.to_le_bytes()) }
     fn write32(&mut self, a: u32, v: u32) -> Result<(), Fault> { self.store(a, &v.to_le_bytes()) }
     fn fetch(&mut self, pc: u32) -> Result<[u8; 4], Fault> {
+        if self.flash_decrypted() {
+            if let Some(off) = self.flash_off(pc) {
+                let mut out = [0u8; 4];
+                for (i, slot) in out.iter_mut().enumerate() {
+                    *slot = self.flash_decrypted_byte(off + i);
+                }
+                return Ok(out);
+            }
+        }
         match self.memory(pc) {
             Some((b, o, _)) if o < b.len() => {
                 let mut out = [0; 4];
@@ -1256,5 +1323,43 @@ mod tests {
         assert_eq!(b.periph.cpu_lines(0), 0);
         b.write32(0x3ff0_00c4, 0).unwrap();
         assert!(b.periph.rmt.clock_enabled);
+    }
+
+    /// Flash-cache decryption: with FLASH_CRYPT_CNT odd, a DROM-mapped
+    /// read returns the plaintext of the ciphertext in the flash array
+    /// (espsecure vector: key 0x00..0x1f, addr 0x1000, conf 0xF), while
+    /// the raw array and SPI reads stay ciphertext. Guest burns go
+    /// through the real WDATA+PGM_CMD path at 0x3ff5a000.
+    #[test]
+    fn flash_cache_decrypts_when_crypt_cnt_is_odd() {
+        let mut b = SocBus::new(4 << 20, [0; 6]);
+        // BLK1 (flash key storage = reversed keyfile bytes) via WDATA 0x98
+        let storage: [u8; 32] = std::array::from_fn(|i| (31 - i) as u8);
+        for (i, w) in storage.as_chunks::<4>().0.iter().enumerate() {
+            Device::write(&mut b.periph.efuse, 0x98 + 4 * i as u32, u32::from_le_bytes(*w));
+        }
+        // BLK0: FLASH_CRYPT_CNT=1 (word0 bit20), FLASH_CRYPT_CONFIG=0xF (word5)
+        Device::write(&mut b.periph.efuse, 0x1c, 1 << 20);
+        Device::write(&mut b.periph.efuse, 0x30, 0xf << 28);
+        Device::write(&mut b.periph.efuse, 0x104, 2);
+        assert!(b.periph.efuse.flash_encryption_enabled());
+        assert_eq!(b.periph.efuse.flash_crypt_config(), 0xf);
+        // ciphertext of plaintext 0x00..0x1f at flash 0x1000 (espsecure)
+        let ct: [u8; 32] = [
+            0xa3, 0x54, 0xea, 0x55, 0xe9, 0xd9, 0xd8, 0x3c, 0xd0, 0x27, 0xe8, 0x0a, 0x6b, 0x03, 0xa5, 0x3c,
+            0xfc, 0x38, 0x86, 0xd3, 0xf8, 0x09, 0x0e, 0x2d, 0xa2, 0x7c, 0x51, 0xdb, 0xc4, 0xa6, 0x13, 0x51,
+        ];
+        b.flash[0x1000..0x1020].copy_from_slice(&ct);
+        // map flash page 0 at DBUS slot 0, read at 0x1000 within the page
+        b.write32(0x3ff1_0000, 0).unwrap();
+        assert_eq!(b.read32(DBUS_LOW + 0x1000), Ok(u32::from_le_bytes([0, 1, 2, 3])));
+        assert_eq!(b.read8(DBUS_LOW + 0x101f), Ok(31));
+        // raw flash (SPI/host view) is still ciphertext
+        assert_eq!(b.flash[0x1000], 0xa3);
+        // clearing parity (cnt := 0b11 burn) turns decryption off again
+        Device::write(&mut b.periph.efuse, 0x1c, 1 << 21);
+        Device::write(&mut b.periph.efuse, 0x104, 2);
+        assert!(!b.periph.efuse.flash_encryption_enabled());
+        assert_eq!(b.read32(DBUS_LOW + 0x1000), Ok(u32::from_le_bytes([0xa3, 0x54, 0xea, 0x55])));
     }
 }
