@@ -333,10 +333,10 @@ console.log(`[phase3] node1 "Join success" at guest ${guestSeconds(node1).toFixe
 // finished its joiner may legitimately stop (a border router keeps its role,
 // but nothing in the attach depends on it — phase 5 re-proves the network).
 if (process.env.MATTER_OT_TRACE) traceOn = true;
-sendLine(node0, 'ot commissioner stop');
-{
+if (process.env.MATTER_OT_STOP_COMMISSIONER !== '0') {
+  sendLine(node0, 'ot commissioner stop');
   const t = guestSeconds(node0);
-  pumpUntil(node0, node1, () => guestSeconds(node0) > t + 3, { phase: 'phase4-settle', capGuestSec: guestSeconds(node0) + 60, capNode: node0 });
+  pumpUntil(node0, node1, () => guestSeconds(node0) > t + 3, { phase: 'phase4-settle', capGuestSec: t + 60, capNode: node0 });
 }
 // Restart the leader's Thread interface so its neighbor table is cleared
 // before the joiner attaches. Observed failure without this: the leader's
@@ -346,7 +346,7 @@ sendLine(node0, 'ot commissioner stop');
 // never processes it (no child role, no MLE warnings, attach timeouts
 // forever; see docs/wasm.md). A fixed-dataset attach with no prior
 // commissioning session sends that response unsecured in one frame.
-if (process.env.MATTER_OT_LEADER_RESTART !== '0') {
+if (process.env.MATTER_OT_LEADER_RESTART === '1') {
   const leaderLines = () => (node0.serial.match(/Role detached -> leader/g) || []).length;
   const before = leaderLines();
   sendLine(node0, 'ot thread stop');
