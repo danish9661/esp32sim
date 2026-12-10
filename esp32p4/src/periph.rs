@@ -813,8 +813,6 @@ impl Peripherals {
     /// Emulated time in nanoseconds since power-on, from the device clock.
     pub fn now_ns(&self) -> u64 { ((self.cycle_base + self.clock.cycles()) as u128 * 1_000_000_000 / CPU_HZ as u128) as u64 }
 
-    /// Advance every clocked device by `cycles` CPU cycles.
-
     /// Drain every ETM source counter without firing (events predate the channel enable).
     fn etm_drain_counters(&mut self) {
         for g in &mut self.timg { for t in &mut g.t { t.alarm_fires = 0; } }
@@ -866,15 +864,17 @@ impl Peripherals {
             }
         }
         let sys = std::mem::take(&mut self.systimer.st.etm_fires);
-        if on { for c in 0..3 { for _ in 0..sys[c] { changed |= self.etm_fire((57 + c) as u8); } } }
+        if on { for (c, &fires) in sys.iter().enumerate() { for _ in 0..fires { changed |= self.etm_fire((57 + c) as u8); } } }
         let mp = [std::mem::take(&mut self.mcpwm[0].etm_fires), std::mem::take(&mut self.mcpwm[1].etm_fires)];
         if on {
-            for g in 0..2usize {
-                for t in 0..3usize {
-                    for _ in 0..mp[g][t] { changed |= self.etm_fire((63 + 36 * g + t) as u8); }
-                    for _ in 0..mp[g][3 + t] { changed |= self.etm_fire((66 + 36 * g + t) as u8); }
-                    for oper in 0..3usize { for cmp in 0..2usize { for _ in 0..mp[g][6 + oper * 2 + cmp] { changed |= self.etm_fire((69 + 36 * g + oper + 3 * cmp) as u8); } } }
+            for (g, mpg) in mp.iter().enumerate() {
+                for (t, &fires) in mpg[..3].iter().enumerate() {
+                    for _ in 0..fires { changed |= self.etm_fire((63 + 36 * g + t) as u8); }
                 }
+                for (t, &fires) in mpg[3..6].iter().enumerate() {
+                    for _ in 0..fires { changed |= self.etm_fire((66 + 36 * g + t) as u8); }
+                }
+                for oper in 0..3usize { for cmp in 0..2usize { for _ in 0..mpg[6 + oper * 2 + cmp] { changed |= self.etm_fire((69 + 36 * g + oper + 3 * cmp) as u8); } } }
             }
         }
         if on && !self.gpio.g.input_changes.is_empty() {
@@ -888,6 +888,7 @@ impl Peripherals {
         changed
     }
 
+    /// Advance every clocked device by `cycles` CPU cycles.
     pub fn tick(&mut self, cycles: u64) { Dispatch::tick(self, cycles); }
     /// CPU cycles until the earliest device deadline, `u32::MAX` when nothing is armed.
     pub fn cycles_until_timer(&self) -> u32 { Dispatch::cycles_until_deadline(self) }

@@ -87,7 +87,7 @@ fn gpio_etm_bindings_and_cpu_edge_recording() {
     // Event ch0 <- pin 3 (sel 3, en bit 7); task: pin 2 -> channel 0 set/clear/toggle family.
     Device::write(&mut g, 0x0f60, 0x80 | 3);
     assert_eq!(Device::read(&mut g, 0x0f60), 0x80 | 3);
-    Device::write(&mut g, 0x0fa0, (1 << 16) | (0 << 17));    // pin 2: en, channel 0
+    Device::write(&mut g, 0x0fa0, 1 << 16);                  // pin 2: en, channel 0
     assert_eq!(Device::read(&mut g, 0x0fa0), 1 << 16);
     // Pin 3 as input-output driven low then high by the CPU: both edges recorded.
     Device::write(&mut g, 0x24, 1 << 3);                     // ENABLE_W1TS pin 3

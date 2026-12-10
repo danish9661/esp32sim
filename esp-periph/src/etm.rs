@@ -175,7 +175,7 @@ impl Etm {
                     // g0 at 93 + 5*t, g1 at 103 + 5*t.
                     93..=112 => {
                         let r = id - 93;
-                        let (group, timer) = ((r / 10) as u8, ((r % 10) / 5) as u8);
+                        let (group, timer) = (r / 10, (r % 10) / 5);
                         Some(match r % 5 {
                             0 => EtmTask::GptimerStart { group, timer },
                             1 => EtmTask::GptimerEnAlarm { group, timer },
@@ -251,7 +251,7 @@ impl Device for Etm {
             0x04 | 0x08 | 0x10 | 0x14 => 0,                       // SET/CLR are write-only
             0x18..=0x1a4 => {
                 let i = ((off - 0x18) / 8) as usize;
-                if (off - 0x18) % 8 == 0 { self.evt[i] as u32 } else { self.task[i] as u32 }
+                if (off - 0x18).is_multiple_of(8) { self.evt[i] as u32 } else { self.task[i] as u32 }
             }
             _ if self.layout == EtmLayout::P4 => match off {
                 0x1a8..=0x21f => {
@@ -277,7 +277,7 @@ impl Device for Etm {
             0x18..=0x1a4 => {
                 let i = ((off - 0x18) / 8) as usize;
                 let value = (v & 0xff) as u8;
-                if (off - 0x18) % 8 == 0 { self.evt[i] = value; } else { self.task[i] = value; }
+                if (off - 0x18).is_multiple_of(8) { self.evt[i] = value; } else { self.task[i] = value; }
                 self.warned &= !(1u64 << i);
                 self.maybe_warn(i);
             }

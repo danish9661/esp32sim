@@ -566,9 +566,6 @@ impl Peripherals {
         if off < 0x400 { self.intc.plic_write(off, v) } else { self.cpu_sub.write(off, v) }
     }
 
-    /// Advance every clocked device by `cycles` CPU cycles (16 MHz systimer, 80 MHz APB-domain
-    /// timers, the RTC slow clock), with delivered-tick accounting so a slow clock never drifts.
-
     /// Drain every ETM source counter without firing (events predate the channel enable).
     fn etm_drain_counters(&mut self) {
         for g in &mut self.timg { for t in &mut g.t { t.alarm_fires = 0; } }
@@ -627,7 +624,7 @@ impl Peripherals {
             if on { for _ in 0..fires { changed |= self.etm_fire(48 + g as u8); } }
         }
         let sys = std::mem::take(&mut self.systimer.etm_fires);
-        if on { for c in 0..3 { for _ in 0..sys[c] { changed |= self.etm_fire(50 + c as u8); } } }
+        if on { for (c, &fires) in sys.iter().enumerate() { for _ in 0..fires { changed |= self.etm_fire(50 + c as u8); } } }
         let mp = std::mem::take(&mut self.mcpwm.etm_fires);
         if on {
             for t in 0..3 {
@@ -647,6 +644,8 @@ impl Peripherals {
         changed
     }
 
+    /// Advance every clocked device by `cycles` CPU cycles (16 MHz systimer, 80 MHz APB-domain
+    /// timers, the RTC slow clock), with delivered-tick accounting so a slow clock never drifts.
     pub fn tick(&mut self, cycles: u64) { Dispatch::tick(self, cycles); }
 
     /// CPU cycles until the earliest device deadline (systimer, TIMG, the radio's air-time and
