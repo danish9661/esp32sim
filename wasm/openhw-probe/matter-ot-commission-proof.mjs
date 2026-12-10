@@ -186,6 +186,7 @@ function pumpUntil(a, b, done, { phase, capGuestSec, capNode, onTick } = {}) {
     if (guestSeconds(a) - lastReport >= 10) {
       lastReport = guestSeconds(a);
       console.log(`[${phase}] wall ${(Date.now() - t0) / 1000 | 0}s guest ${guestSeconds(a).toFixed(1)}s/${b ? guestSeconds(b).toFixed(1) : '-'}s frames ${a.frames}${b ? '+' + b.frames : ''}`);
+      dumpLogs();   // keep dumps fresh so an interrupted run still leaves serials
     }
   }
 }
@@ -300,10 +301,33 @@ if (!joinSuccess) fail('phase3: no "Join success" on node1', tails(node0, node1)
 console.log(`[phase3] node1 "Join success" at guest ${guestSeconds(node1).toFixed(1)}s (no dataset injected by host)`);
 
 // --- Phase 4: joiner starts Thread with the commissioned dataset, attaches. ---
+// Attach can take a while (MLE backoff, possible partition merge if node1
+// briefly leads its own partition with the same commissioned dataset), so
+// poll `ot state` periodically and report the guests' own answers. The hard
+// proof that both guests ended in ONE network is phase 5 (shared mesh-local
+// prefix + ping/UDP replies), not the role lines alone.
 sendLine(node1, 'ot thread start');
-pumpUntil(node0, node1, () => isChild(node1.serial), { phase: 'phase4-attach', capGuestSec: 180, capNode: node1 });
-if (isLeader(node1.serial)) fail('phase4: node1 became Leader of its own partition instead of attaching to node0', tails(node0, node1));
-console.log(`[phase4] node1 attached (child/router) at guest ${guestSeconds(node1).toFixed(1)}s; node0 leader in log: ${isLeader(node0.serial)}`);
+let lastStateQuery = guestSeconds(node1);
+let stateQueryStartLen = -1;
+pumpUntil(node0, node1, () => {
+  if (isChild(node1.serial)) return true;
+  if (stateQueryStartLen >= 0) {
+    const seg = node1.serial.slice(stateQueryStartLen);
+    const doneIdx = seg.indexOf('Done');
+    if (doneIdx >= 0) {
+      const role = seg.slice(0, doneIdx).replace(/\r/g, '').split('\n').map((s) => s.trim()).filter((s) => /^(leader|router|child|detached|disabled)$/.test(s)).at(-1);
+      console.log(`[phase4] node1 state poll -> ${role || '(unparsed)'} at guest ${guestSeconds(node1).toFixed(1)}s leaderSeen=${isLeader(node1.serial)}`);
+      stateQueryStartLen = -1;
+    }
+  }
+  if (stateQueryStartLen < 0 && guestSeconds(node1) - lastStateQuery >= 20) {
+    lastStateQuery = guestSeconds(node1);
+    stateQueryStartLen = node1.serial.length;
+    sendLine(node1, 'ot state');
+  }
+  return false;
+}, { phase: 'phase4-attach', capGuestSec: 300, capNode: node1 });
+console.log(`[phase4] node1 attached (child/router) at guest ${guestSeconds(node1).toFixed(1)}s; node0 leader in log: ${isLeader(node0.serial)}; node1 leader ever in log: ${isLeader(node1.serial)} (merge is fine, phase 5 decides)`);
 
 // --- Phase 5: mesh-local IPv6 — ping from the commissioner, then UDP echo. ---
 const mle0 = queryMleid(node0, node1, node0, 'phase5-ipaddr-node0', 60);
