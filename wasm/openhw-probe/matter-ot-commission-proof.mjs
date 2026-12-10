@@ -156,7 +156,7 @@ function pump(from, to) {
     if (to) {
       const rc = to.withBytes(frame, (wp, wn) => to.wasm.esp32sim_radio154_receive_ch(to.emu, wp, wn, -65, 255, ch));
       to.rc[rc] = (to.rc[rc] || 0) + 1;
-      if (traceOn) console.log(`[trace] ${from.label}->${to.label} ch=${ch} len=${len} type=${frame[0] & 7} seq=${len > 2 ? frame[2] : '-'} rc=${rc} guest=${guestSeconds(from).toFixed(2)}s`);
+      if (traceOn) console.log(`[trace] ${from.label}->${to.label} ch=${ch} len=${len} type=${frame[0] & 7} seq=${len > 2 ? frame[2] : '-'} rc=${rc} guest=${guestSeconds(from).toFixed(2)}s hex=${[...frame.slice(0, 40)].map((b) => b.toString(16).padStart(2, '0')).join('')}`);
     }
   }
   return n;
