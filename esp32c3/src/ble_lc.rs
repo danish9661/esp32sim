@@ -20,6 +20,12 @@ pub struct BleLc {
     written: Option<(usize, usize)>,
 }
 
+/// How many simultaneous links the virtual central holds. The modelled guest
+/// controller supports more activities (ESP-IDF v5.5.4 `BT_CTRL_BLE_MAX_ACT`
+/// defaults to 6 on ESP32-C3, and NimBLE `BT_NIMBLE_MAX_CONNECTIONS` to 3);
+/// two is the limit shared with the virtual/forwarded peer (`MAX_LINKS`).
+const MAX_LINKS: usize = 2;
+
 #[derive(Default)]
 struct State {
     cycles: u64,
@@ -29,19 +35,31 @@ struct State {
     raw: u32,
     fifo: VecDeque<u32>,
     kicks: VecDeque<u8>,
-    event: Option<Event>,
+    /// The guest's scheduled event-table entries now in the LC queue, in the
+    /// order they were pushed. One radio serves every activity, so `service`
+    /// steps the earliest-due entry, as the scheduler orders them.
+    events: Vec<Event>,
     scan_response: Vec<u8>,
     dropped: u64,
     pub_log: bool,
     host: Host,
-    connection: Option<Connection>,
+    /// Live links in establishment order (at most `MAX_LINKS`), each bound to
+    /// the guest control structure its connection events arrive on.
+    connections: Vec<Connection>,
+    /// CONNECT_INDs answered so far; each gets its own initiator address
+    /// (02:00:00:00:00:01, :02, ...), because the guest controller dedupes a
+    /// CONNECT_IND from an initiator it is already connected to: with one
+    /// fixed address a second simultaneous central is refused by the guest
+    /// lib itself (observed in the two-link fixture traces).
+    connects_sent: u8,
     packets: VecDeque<String>,
 }
 
 #[derive(Default)]
 struct Host {
     scanning: bool,
-    connecting: bool,
+    /// `ble connect` commands not yet answered by a CONNECT_IND.
+    connecting: u8,
     read_request: Option<UuidRead>,
 }
 
@@ -61,19 +79,30 @@ impl BleLc {
         let s = self.state.as_mut().ok_or("full BLE is disabled")?;
         match command {
             Command::Connect => {
-                if s.connection.is_some() { return Err("central is already connected".into()) }
-                s.host.connecting = true;
+                if s.connections.len() + s.host.connecting as usize >= MAX_LINKS {
+                    return Err("central is already connected".into());
+                }
+                s.host.connecting += 1;
             }
             Command::Disconnect => {
-                let c = s.connection.as_mut().ok_or("central is not connected")?;
-                if c.terminating || c.stopped { return Err("central is already stopping".into()) }
+                // The oldest link not already ending, as scripted commands address
+                // the lowest-handle link in the virtual peer; a second `disconnect`
+                // therefore ends the surviving link, never the same one twice.
+                if s.connections.is_empty() { return Err("central is not connected".into()) }
+                let Some(c) = s.connections.iter_mut().find(|c| !c.terminating && !c.stopped) else {
+                    return Err("central is already stopping".into());
+                };
                 // LL_TERMINATE_IND, remote-user reason 0x13. The guest owns cleanup.
                 c.outgoing.push_back(vec![3,2,2,0x13]);
                 c.terminating = true;
             }
-            Command::CentralStop => s.connection.as_mut().ok_or("central is not connected")?.silent = true,
+            Command::CentralStop => {
+                if s.connections.is_empty() { return Err("central is not connected".into()) }
+                let at = s.connections.iter().position(|c| !c.stopped).unwrap_or(0);
+                s.connections[at].silent = true;
+            }
             Command::ReadUuid(service, characteristic) => {
-                if s.host.read_request.is_some() || s.connection.as_ref().is_some_and(|c| c.gatt.is_some()) {
+                if s.host.read_request.is_some() || s.connections.iter().any(|c| c.gatt.is_some()) {
                     return Err("a BLE read is already pending".into());
                 }
                 s.host.read_request = Some(UuidRead::new(service, characteristic));
@@ -83,8 +112,8 @@ impl BleLc {
         Ok(())
     }
     pub fn pending_commands(&self) -> usize {
-        self.state.as_ref().map_or(0, |s| usize::from(s.host.connecting) + usize::from(s.host.read_request.is_some())
-            + usize::from(s.connection.as_ref().is_some_and(|c| c.gatt.is_some())))
+        self.state.as_ref().map_or(0, |s| s.host.connecting as usize + usize::from(s.host.read_request.is_some())
+            + s.connections.iter().filter(|c| c.gatt.is_some()).count())
     }
     pub fn scanning(&self) -> bool { self.state.as_ref().is_some_and(|s| s.host.scanning) }
     pub fn observing(&self) -> bool { self.state.as_ref().is_some_and(|s| s.pub_log) }
@@ -227,34 +256,45 @@ impl BleLc {
     pub(crate) fn take_written(&mut self) -> Option<(usize, usize)> { self.written.take() }
 
     pub(crate) fn service(&mut self, sram: &mut [u8]) {
-        let Some(s) = &mut self.state else { return };
-        let now = s.cycles;
-        if s.event.is_none() {
-            if let Some(index) = s.kicks.pop_front() {
-                let Some(entry) = self.mapped(index as u32 * 16, 16, sram) else {
-                    self.state.as_mut().unwrap().observe(|| "[ble-error] unmapped event entry".into());
-                    return;
-                };
-                // Inferred coarse/fine timestamp: r_sch_prog_push 0x40030f1a / 0x40030f3c / 0x40030f9e.
-                let coarse = half(sram, entry + 2) as u64 | ((half(sram, entry + 4) as u64 & 0xfff) << 16);
-                let target = coarse * 625 + 624u64.saturating_sub(half(sram, entry + 6) as u64);
-                let delta = (target + PERIOD - now / HALF_US_CYCLES % PERIOD) % PERIOD;
-                // Inferred: a past target fires now, rather than after wrap; hardware question.
-                let due = if delta >= PERIOD / 2 { now } else { (now / HALF_US_CYCLES + delta) * HALF_US_CYCLES };
-                self.state.as_mut().unwrap().event = Some(Event { entry, due, advertising: None, phase: ScanPhase::Advertising, connection_phase: 0 });
-            }
+        if self.state.is_none() { return; }
+        let now = self.state.as_ref().unwrap().cycles;
+        // Materialize the guest's pushes: every queued entry not already in the
+        // LC queue becomes a pending event at its programmed timestamp. A
+        // re-push of an entry still active stays queued until that copy ends.
+        let mut i = 0;
+        while i < self.state.as_ref().unwrap().kicks.len() {
+            let kick = self.state.as_ref().unwrap().kicks[i];
+            let Some(entry) = self.mapped(kick as u32 * 16, 16, sram) else {
+                let s = self.state.as_mut().unwrap();
+                s.kicks.remove(i);
+                s.observe(|| "[ble-error] unmapped event entry".into());
+                continue;
+            };
+            let s = self.state.as_mut().unwrap();
+            if s.events.iter().any(|e| e.entry == entry) { i += 1; continue; }
+            s.kicks.remove(i);
+            // Inferred coarse/fine timestamp: r_sch_prog_push 0x40030f1a / 0x40030f3c / 0x40030f9e.
+            let coarse = half(sram, entry + 2) as u64 | ((half(sram, entry + 4) as u64 & 0xfff) << 16);
+            let target = coarse * 625 + 624u64.saturating_sub(half(sram, entry + 6) as u64);
+            let delta = (target + PERIOD - now / HALF_US_CYCLES % PERIOD) % PERIOD;
+            // Inferred: a past target fires now, rather than after wrap; hardware question.
+            let due = if delta >= PERIOD / 2 { now } else { (now / HALF_US_CYCLES + delta) * HALF_US_CYCLES };
+            s.events.push(Event { entry, due, advertising: None, phase: ScanPhase::Advertising, connection_phase: 0 });
         }
-        let Some(mut event) = self.state.as_mut().unwrap().event.take() else { return };
-        if event.due > now {
-            self.state.as_mut().unwrap().event = Some(event);
-            return;
-        }
+        // One radio serves every activity: step the earliest-due pending event.
+        let pos = {
+            let s = self.state.as_ref().unwrap();
+            s.events.iter().enumerate().filter(|(_, e)| e.due <= now)
+                .min_by_key(|(_, e)| e.due).map(|(pos, _)| pos)
+        };
+        let Some(pos) = pos else { return };
+        let mut event = self.state.as_mut().unwrap().events.remove(pos);
         let cs = self.mapped(half(sram, event.entry + 8) as u32 * 2, 90, sram);
         if let Some(cs) = cs {
             // Connection format 3 checked on C3 rev v0.3; event timing remains inferred.
             if half(sram, cs) & 31 == 3 {
                 match self.connection_event(&mut event, cs, sram) {
-                    Ok(true) => self.state.as_mut().unwrap().event = Some(event),
+                    Ok(true) => self.state.as_mut().unwrap().events.push(event),
                     Ok(false) => {},
                     Err(reason) => {
                         self.state.as_mut().unwrap().observe(|| format!("[ble-error] {reason}"));
@@ -265,8 +305,24 @@ impl BleLc {
             }
         }
         if event.advertising.is_none() {
-            if self.state.as_mut().unwrap().connection.take().is_some() {
-                self.state.as_mut().unwrap().observe(|| format!("[ble-state] disconnected advertising_resumed hus={}", event.due / HALF_US_CYCLES));
+            // The guest owns link cleanup. A link it has ended (its end already
+            // observed here, its control structure freed or reused, or never
+            // bound to one) is dropped as advertising resumes; a link the guest
+            // still schedules survives, which a concurrent second link needs.
+            let due = event.due / HALF_US_CYCLES;
+            let s = self.state.as_mut().unwrap();
+            let mut i = 0;
+            while i < s.connections.len() {
+                let c = &s.connections[i];
+                // `terminating` with its LL_TERMINATE_IND already ACKed (outgoing
+                // drained) is ended too: the guest may stop scheduling this link
+                // before a phase-1 step could mark it stopped.
+                let ended = c.stopped || (c.terminating && c.outgoing.is_empty())
+                    || c.cs.is_none_or(|cs| half(sram, cs) & 31 != 3);
+                if ended {
+                    s.connections.remove(i);
+                    s.observe(|| format!("[ble-state] disconnected advertising_resumed hus={due}"));
+                } else { i += 1; }
             }
             match self.advertising(event.entry, sram) {
                 Ok(advertising) => {
@@ -294,7 +350,10 @@ impl BleLc {
         let advertising = event.advertising.as_mut().unwrap();
         match event.phase {
             ScanPhase::Request(channel) => {
-                let pdu = if self.state.as_ref().unwrap().host.connecting && advertising.pdu[0] & 15 == 0 { connect_request(&advertising.pdu) } else { scan_request(&advertising.pdu) };
+                let pdu = if self.state.as_ref().unwrap().host.connecting > 0 && advertising.pdu[0] & 15 == 0 {
+                    let low = 1u8.saturating_add(self.state.as_ref().unwrap().connects_sent);
+                    connect_request(&advertising.pdu, low)
+                } else { scan_request(&advertising.pdu) };
                 self.state.as_mut().unwrap().observe(|| format!("[ble-central] hus={} channel={channel} type={} pdu={}",
                     event.due / HALF_US_CYCLES, if pdu[0] & 15 == 5 { "CONNECT_IND" } else { "SCAN_REQ" }, hex(&pdu)));
                 event.due += airtime(pdu.len());
@@ -307,10 +366,15 @@ impl BleLc {
                     return;
                 }
                 if pdu[0] & 15 == 5 {
+                    // `connect` gatekeeps live + pending at MAX_LINKS, so a slot
+                    // is free whenever a CONNECT_IND answers a pending connect.
                     let anchor = event.due + 17500 * HALF_US_CYCLES;
                     let s = self.state.as_mut().unwrap();
-                    s.connection = Some(Connection { anchor, ..Connection::default() });
-                    s.host.connecting = false;
+                    s.connects_sent = s.connects_sent.saturating_add(1);
+                    s.host.connecting = s.host.connecting.saturating_sub(1);
+                    if s.connections.len() < MAX_LINKS {
+                        s.connections.push(Connection { anchor, ..Connection::default() });
+                    }
                     self.complete(event.entry, 3, sram);
                     return;
                 }
@@ -326,7 +390,7 @@ impl BleLc {
                 let channel = advertising.channels.trailing_zeros() as u8;
                 advertising.channels &= !(1 << channel);
                 self.emit(event.due, 37 + channel, &advertising.pdu);
-                if (self.state.as_ref().unwrap().host.connecting && advertising.pdu[0] & 15 == 0)
+                if (self.state.as_ref().unwrap().host.connecting > 0 && advertising.pdu[0] & 15 == 0)
                     || (self.scanning() && matches!(advertising.pdu[0] & 15, 0 | 6) && !advertising.scan_response.is_empty()) {
                     // Model choice: a virtual scanner responds exactly T_IFS after the PDU ends.
                     event.due += airtime(advertising.pdu.len()) + 300 * HALF_US_CYCLES;
@@ -340,7 +404,7 @@ impl BleLc {
                 return;
             }
         }
-        self.state.as_mut().unwrap().event = Some(event);
+        self.state.as_mut().unwrap().events.push(event);
     }
 
     fn emit(&mut self, cycles: u64, channel: u8, pdu: &[u8]) {
@@ -395,20 +459,23 @@ impl BleLc {
     // Guest event entries determine receive windows; central anchors never follow
     // a late guest window. Missing windows must not silently shift the radio clock.
     fn connection_event(&mut self, event: &mut Event, cs: usize, sram: &mut [u8]) -> Result<bool, &'static str> {
-        let mut c = self.state.as_mut().unwrap().connection.take().ok_or("connection event without central")?;
+        // Demux by control structure: every event for a link carries that
+        // link's CS, and the guest allocates a CS per connection activity.
+        // A fresh link binds to its CS at its first event; before that the
+        // oldest unbound link takes it, in CONNECT_IND order (model choice:
+        // the guest creates activities in the order centrals connect).
+        // On error the link is dropped, as the single-link model dropped its
+        // connection; the guest owns the aborted activity's cleanup.
+        let s = self.state.as_mut().unwrap();
+        let at = s.connections.iter().position(|c| c.cs == Some(cs))
+            .or_else(|| s.connections.iter().position(|c| c.cs.is_none()))
+            .ok_or("connection event without central")?;
+        let mut c = s.connections.remove(at);
+        let was_bound = c.cs.is_some();
+        if c.cs.is_none() { c.cs = Some(cs); }
         let activity = half(sram, cs + 2) & 31;
         match event.connection_phase {
             0 => {
-                if let Some(read) = self.state.as_mut().unwrap().host.read_request.take() {
-                    if c.features {
-                        c.att(&read.request());
-                    } else {
-                        // Virtual central: Bluetooth 5.0, no optional LL features.
-                        c.version();
-                        c.outgoing.push_back(vec![3,9,8,0,0,0,0,0,0,0,0]);
-                    }
-                    c.gatt = Some(read);
-                }
                 // Inferred programmed unmapped channel: r_lld_con_evt_start_cbk 0x4001ae4e..aeaa.
                 let control = half(sram, cs + 22);
                 if control & (1 << 14) != 0 { return Err("CSA#2 not supported") }
@@ -420,7 +487,33 @@ impl BleLc {
                 let map = sram[cs + 34..cs + 39].iter().enumerate().fold(0u64, |v, (i, b)| v | ((*b as u64) << (8 * i)));
                 c.channel = csa1((control & 63) as u8, ((control >> 8) & 31) as u8, map)?;
                 if c.channel != csa1(((c.events * 5) % 37) as u8, 5, (1 << 37) - 1)? {
-                    return Err("central/guest channel mismatch");
+                    // The guest reused this CS slot for a newer link: the bound
+                    // link's event counter no longer matches its programming.
+                    // Drop the stale link and let the oldest unbound link (the
+                    // CONNECT_IND that reused the slot) take this event instead.
+                    let fresh = was_bound.then(|| {
+                        let s = self.state.as_mut().unwrap();
+                        s.connections.iter().position(|u| u.cs.is_none()).map(|pos| {
+                            let mut u = s.connections.remove(pos);
+                            u.cs = Some(cs);
+                            u.channel = c.channel;
+                            u
+                        })
+                    }).flatten();
+                    match fresh {
+                        Some(u) if u.channel == csa1(((u.events * 5) % 37) as u8, 5, (1 << 37) - 1)? => c = u,
+                        _ => return Err("central/guest channel mismatch"),
+                    }
+                }
+                if let Some(read) = self.state.as_mut().unwrap().host.read_request.take() {
+                    if c.features {
+                        c.att(&read.request());
+                    } else {
+                        // Virtual central: Bluetooth 5.0, no optional LL features.
+                        c.version();
+                        c.outgoing.push_back(vec![3,9,8,0,0,0,0,0,0,0,0]);
+                    }
+                    c.gatt = Some(read);
                 }
                 let s = self.state.as_mut().unwrap();
                 if c.events == 0 { s.observe(|| "[ble-state] connected interval_us=30000 csa=1".into()); }
@@ -447,7 +540,7 @@ impl BleLc {
                     self.complete(event.entry, 3, sram);
                     c.anchor += 60_000 * HALF_US_CYCLES;
                     c.events += 1;
-                    self.state.as_mut().unwrap().connection = Some(c);
+                    put_back(self, at, c);
                     return Ok(false);
                 }
                 let mut pdu = c.outgoing.front().cloned().unwrap_or_else(|| vec![1,0]);
@@ -562,11 +655,11 @@ impl BleLc {
                 self.complete(event.entry, 3, sram);
                 c.anchor += 60_000 * HALF_US_CYCLES;
                 c.events += 1;
-                self.state.as_mut().unwrap().connection = Some(c);
+                put_back(self, at, c);
                 return Ok(false);
             }
         }
-        self.state.as_mut().unwrap().connection = Some(c);
+        put_back(self, at, c);
         Ok(true)
     }
 
@@ -581,8 +674,17 @@ impl BleLc {
     }
 }
 
+/// Return a link to its establishment-order slot after its event step.
+fn put_back(lc: &mut BleLc, at: usize, c: Connection) {
+    let s = lc.state.as_mut().unwrap();
+    s.connections.insert(at.min(s.connections.len()), c);
+}
+
 #[derive(Default)]
 struct Connection {
+    /// SRAM index of the guest control structure this link's events arrive
+    /// on, bound at its first connection event.
+    cs: Option<usize>,
     anchor: u64,
     events: u32,
     channel: u8,
@@ -651,8 +753,9 @@ fn csa1(previous: u8, hop: u8, map: u64) -> Result<u8, &'static str> {
 #[cfg(test)]
 fn put_half(sram: &mut [u8], off: usize, value: u16) { sram[off..off + 2].copy_from_slice(&value.to_le_bytes()); }
 
-fn connect_request(advertising: &[u8]) -> Vec<u8> {
-    let mut pdu = vec![5 | ((advertising[0] & 0x40) << 1), 34, 1, 0, 0, 0, 0, 2];
+// InitA is 02:00:00:00:00:<init_a_low> (little-endian bytes below).
+fn connect_request(advertising: &[u8], init_a_low: u8) -> Vec<u8> {
+    let mut pdu = vec![5 | ((advertising[0] & 0x40) << 1), 34, init_a_low, 0, 0, 0, 0, 2];
     pdu.extend_from_slice(&advertising[2..8]);
     pdu.extend_from_slice(&[0x70, 0x83, 0x32, 0x9a, 0x56, 0x34, 0x12, 1, 6, 0,
         24, 0, 0, 0, 200, 0, 0xff, 0xff, 0xff, 0xff, 0x1f, 5]);
@@ -782,7 +885,7 @@ impl Device for BleLc {
         let s = self.state.as_ref()?;
         let half_slot = (self.ram.read(0) & 0x100 != 0 && self.ram.read(0x0c) & 1 != 0 && s.raw & 1 == 0)
             .then(|| (s.cycles / (625 * HALF_US_CYCLES) + 1) * (625 * HALF_US_CYCLES));
-        [s.reset, s.latch, s.alarm, half_slot, s.event.as_ref().map(|e| e.due)].into_iter().flatten().min().map(|t| t.saturating_sub(s.cycles).max(1))
+        [s.reset, s.latch, s.alarm, half_slot].into_iter().flatten().chain(s.events.iter().map(|e| e.due)).min().map(|t| t.saturating_sub(s.cycles).max(1))
     }
     fn irq_sources(&self) -> u64 {
         self.state.as_ref().is_some_and(|s| s.fifo.iter().fold(s.raw, |raw, entry| raw | entry) & self.ram.read(0x00c) != 0) as u64
@@ -797,9 +900,9 @@ impl Device for BleLc {
         if s.reset.is_some_and(|t| t <= s.cycles) {
             s.reset = None;
             s.alarm = None;
-            s.event = None;
+            s.events.clear();
             s.kicks.clear();
-            s.connection = None;
+            s.connections.clear();
             s.raw = 0;
             s.fifo.clear();
             self.ram.write(0, self.ram.read(0) & !REQUEST);
@@ -1017,8 +1120,8 @@ mod tests {
         d.command("connect").unwrap();
         d.tick(d.next_deadline().unwrap()); d.service(&mut ram);
         assert_eq!(half(&ram, base + 0x1004), 0x0c03);
-        assert!(d.state.as_ref().unwrap().connection.is_none());
-        assert!(d.state.as_ref().unwrap().host.connecting);
+        assert!(d.state.as_ref().unwrap().connections.is_empty());
+        assert_eq!(d.state.as_ref().unwrap().host.connecting, 1);
     }
 
     #[test]
@@ -1038,7 +1141,7 @@ mod tests {
         while let Some(line) = d.take_observation() { observations.push(line); }
         assert!(observations.iter().any(|line| line.contains("type=SCAN_REQ")));
         assert!(!observations.iter().any(|line| line.contains("type=CONNECT_IND")));
-        assert!(d.state.as_ref().unwrap().host.connecting);
+        assert_eq!(d.state.as_ref().unwrap().host.connecting, 1);
     }
 
     #[test]
@@ -1052,9 +1155,9 @@ mod tests {
             put_half(&mut ram, cs + 22, 5 << 8);
             put_half(&mut ram, cs + 26, window);
             ram[cs + 34..cs + 39].copy_from_slice(&[255,255,255,255,31]);
-            d.state.as_mut().unwrap().connection = Some(Connection {
+            d.state.as_mut().unwrap().connections = vec![Connection {
                 anchor: anchor * HALF_US_CYCLES, ..Connection::default()
-            });
+            }];
             let mut event = Event { entry: base, due: 1000 * HALF_US_CYCLES,
                 advertising: None, phase: ScanPhase::Advertising, connection_phase: 0 };
             assert_eq!(d.connection_event(&mut event, cs, &mut ram).is_ok(), valid);
@@ -1071,7 +1174,7 @@ mod tests {
             put_half(&mut ram, cs + 22, control);
             put_half(&mut ram, cs + 26, 20);
             ram[cs + 34..cs + 39].copy_from_slice(&[255,255,255,255,31]);
-            d.state.as_mut().unwrap().connection = Some(Connection { anchor: 1000 * HALF_US_CYCLES, ..Connection::default() });
+            d.state.as_mut().unwrap().connections = vec![Connection { anchor: 1000 * HALF_US_CYCLES, ..Connection::default() }];
             let mut event = Event { entry: base, due: 1000 * HALF_US_CYCLES,
                 advertising: None, phase: ScanPhase::Advertising, connection_phase: 0 };
             assert_eq!(d.connection_event(&mut event, cs, &mut ram), result);
@@ -1083,12 +1186,12 @@ mod tests {
         let (mut d, mut ram) = advertising_fixture();
         let base = crate::bus::DRAM_IN_SRAM;
         put_half(&mut ram, base + 0x41c, 0); // CS+28 null link; logical 0 is the event table.
-        d.state.as_mut().unwrap().connection = Some(Connection::default());
+        d.state.as_mut().unwrap().connections = vec![Connection::default()];
         let mut event = Event { entry: base, due: 0, advertising: None,
             phase: ScanPhase::Advertising, connection_phase: 3 };
         d.connection_event(&mut event, base + 0x400, &mut ram).unwrap();
         assert!(d.take_observation().unwrap().ends_with("type=DATA pdu=0100"));
-        assert!(d.state.as_ref().unwrap().connection.as_ref().unwrap().pending.as_ref().unwrap().descriptor.is_none());
+        assert!(d.state.as_ref().unwrap().connections[0].pending.as_ref().unwrap().descriptor.is_none());
         assert_eq!(half(&ram, base), 2);
     }
 
@@ -1097,7 +1200,7 @@ mod tests {
         let (mut d, mut ram) = advertising_fixture();
         let base = crate::bus::DRAM_IN_SRAM;
         put_half(&mut ram, base + 0x1402, 1); // empty LL data PDU
-        d.state.as_mut().unwrap().connection = Some(Connection::default());
+        d.state.as_mut().unwrap().connections = vec![Connection::default()];
         let mut event = Event { entry: base, due: 0, advertising: None,
             phase: ScanPhase::Advertising, connection_phase: 3 };
         d.connection_event(&mut event, base + 0x400, &mut ram).unwrap();
@@ -1115,11 +1218,11 @@ mod tests {
         let mut d = BleLc::default(); d.enable();
         d.scan(true); d.command("connect").unwrap();
         d.command("read-uuid 4fafc201-1fb5-459e-8fcc-c5c9c331914b beb5483e-36e1-4688-b7f5-ea07361b26a8").unwrap();
-        d.state.as_mut().unwrap().connection = Some(Connection::default());
+        d.state.as_mut().unwrap().connections = vec![Connection::default()];
         d.reset_controller();
         let s = d.state.as_ref().unwrap();
-        assert!(s.host.scanning && s.host.connecting && s.host.read_request.is_some());
-        assert!(s.connection.is_none());
+        assert!(s.host.scanning && s.host.connecting == 1 && s.host.read_request.is_some());
+        assert!(s.connections.is_empty());
     }
 
     #[test]
@@ -1135,13 +1238,13 @@ mod tests {
         d.command(read).unwrap();
         assert!(d.command(read).is_err());
         assert_eq!(d.pending_commands(), 2);
-        d.state.as_mut().unwrap().connection = Some(Connection::default());
+        d.state.as_mut().unwrap().connections = vec![Connection::default()];
         assert!(d.command("connect").is_err());
         d.command("disconnect").unwrap();
         assert!(d.command("disconnect").is_err());
-        assert_eq!(d.state.as_ref().unwrap().connection.as_ref().unwrap().outgoing[0], [3,2,2,0x13]);
+        assert_eq!(d.state.as_ref().unwrap().connections[0].outgoing[0], [3,2,2,0x13]);
         d.command("central-stop").unwrap();
-        assert!(d.state.as_ref().unwrap().connection.as_ref().unwrap().silent);
+        assert!(d.state.as_ref().unwrap().connections[0].silent);
     }
 
     #[test]
@@ -1150,13 +1253,13 @@ mod tests {
         let base = crate::bus::DRAM_IN_SRAM;
         put_half(&mut ram, base + 0x1402, 0x0603);
         ram[base + 0x2c00..base + 0x2c06].copy_from_slice(&[0x0c,9,0xff,0xff,1,0]);
-        d.state.as_mut().unwrap().connection = Some(Connection::default());
+        d.state.as_mut().unwrap().connections = vec![Connection::default()];
         let mut e = Event { entry: base, due: 0, advertising: None, phase: ScanPhase::Advertising, connection_phase: 3 };
         d.connection_event(&mut e, base + 0x400, &mut ram).unwrap();
-        assert_eq!(d.state.as_ref().unwrap().connection.as_ref().unwrap().outgoing[0], [3,6,0x0c,9,0xff,0xff,1,0]);
+        assert_eq!(d.state.as_ref().unwrap().connections[0].outgoing[0], [3,6,0x0c,9,0xff,0xff,1,0]);
         e.connection_phase = 3;
         d.connection_event(&mut e, base + 0x400, &mut ram).unwrap();
-        assert_eq!(d.state.as_ref().unwrap().connection.as_ref().unwrap().outgoing.len(), 1);
+        assert_eq!(d.state.as_ref().unwrap().connections[0].outgoing.len(), 1);
     }
 
     #[test]
@@ -1168,7 +1271,7 @@ mod tests {
         d.command("read-uuid 4fafc201-1fb5-459e-8fcc-c5c9c331914b beb5483e-36e1-4688-b7f5-ea07361b26a8").unwrap();
         m.reboot();
         let h = &m.bus.periph.ble_lc.state.as_ref().unwrap().host;
-        assert!(h.scanning && h.connecting && h.read_request.is_some());
+        assert!(h.scanning && h.connecting == 1 && h.read_request.is_some());
     }
 
     #[test]
@@ -1178,10 +1281,10 @@ mod tests {
         d.write(0x24, 0x1000);
         put_half(&mut ram, base + 0x1000, 0x1014);
         put_half(&mut ram, base + 0x1012, 0x7800);
-        d.state.as_mut().unwrap().connection = Some(Connection { channel: 5, ..Connection::default() });
+        d.state.as_mut().unwrap().connections = vec![Connection { channel: 5, ..Connection::default() }];
         let mut event = Event { entry: base, due: 0, advertising: None, phase: ScanPhase::Advertising, connection_phase: 1 };
         d.connection_event(&mut event, base + 0x400, &mut ram).unwrap();
-        let c = d.state.as_mut().unwrap().connection.as_mut().unwrap();
+        let c = &mut d.state.as_mut().unwrap().connections[0];
         c.outgoing.push_back(vec![3,2,2,0x13]);
         c.central.sn = 1;
         d.connection_event(&mut event, base + 0x400, &mut ram).unwrap();
@@ -1260,24 +1363,24 @@ mod tests {
         d.write(0x24, 0x1000);
         put_half(&mut ram, base + 0x1000, 0x1014);
         put_half(&mut ram, base + 0x1012, 0x7800);
-        d.state.as_mut().unwrap().connection = Some(Connection {
+        d.state.as_mut().unwrap().connections = vec![Connection {
             channel: 5,
             incoming: vec![1, 0],
             peripheral: Sequence { sent: true, ..Sequence::default() },
             pending: Some(TxPacket { pdu: vec![3, 1, 0x0c], descriptor: Some(base + 0x1400) }),
             ..Connection::default()
-        });
+        }];
         let mut event = Event { entry: base, due: airtime(2), advertising: None,
             phase: ScanPhase::Advertising, connection_phase: 2 };
         d.connection_event(&mut event, base + 0x400, &mut ram).unwrap();
         assert_eq!(half(&ram, base + 0x1400) & 0x8000, 0);
-        assert!(d.state.as_ref().unwrap().connection.as_ref().unwrap().pending.is_some());
-        d.state.as_mut().unwrap().connection.as_mut().unwrap().incoming = vec![5, 0];
+        assert!(d.state.as_ref().unwrap().connections[0].pending.is_some());
+        d.state.as_mut().unwrap().connections[0].incoming = vec![5, 0];
         event.connection_phase = 2;
         d.connection_event(&mut event, base + 0x400, &mut ram).unwrap();
         assert_ne!(half(&ram, base + 0x1400) & 0x8000, 0);
         assert_eq!(half(&ram, base + 0x41c), 0x140e);
-        assert!(d.state.as_ref().unwrap().connection.as_ref().unwrap().pending.is_none());
+        assert!(d.state.as_ref().unwrap().connections[0].pending.is_none());
         assert_ne!(d.state.as_ref().unwrap().raw & (1 << 1), 0);
     }
 
@@ -1515,5 +1618,212 @@ mod tests {
         p.write32(0x600312d8, 1);
         p.refresh_lines();
         assert_eq!(p.intc.lines.level & (1 << 9), 0);
+    }
+
+    fn conn_cs(ram: &mut [u8], cs: usize, activity: u16) {
+        put_half(ram, cs, 3);
+        put_half(ram, cs + 2, activity);
+        put_half(ram, cs + 22, 5 << 8);
+        put_half(ram, cs + 26, 20);
+        ram[cs + 34..cs + 39].copy_from_slice(&[255, 255, 255, 255, 31]);
+    }
+
+    #[test]
+    fn two_links_bind_by_control_structure_and_disconnect_independently() {
+        let (mut d, mut ram) = advertising_fixture();
+        let base = crate::bus::DRAM_IN_SRAM;
+        let (cs1, cs2) = (base + 0x400, base + 0xc00);
+        conn_cs(&mut ram, cs1, 1);
+        conn_cs(&mut ram, cs2, 2);
+        put_half(&mut ram, cs1 + 28, 0); // null TX link: empty peripheral PDUs
+        put_half(&mut ram, cs2 + 28, 0);
+        // One-descriptor RX ring, reusable: central PDUs land here per link.
+        d.write(0x24, 0x1000);
+        put_half(&mut ram, base + 0x1000, 0x1000);
+        put_half(&mut ram, base + 0x1012, 0x7800);
+        d.state.as_mut().unwrap().connections = vec![
+            Connection { anchor: 1000 * HALF_US_CYCLES, ..Connection::default() },
+            Connection { anchor: 2000 * HALF_US_CYCLES, ..Connection::default() }];
+        let phase0 = |due: u64| Event { entry: base, due: due * HALF_US_CYCLES,
+            advertising: None, phase: ScanPhase::Advertising, connection_phase: 0 };
+        // First events bind in CONNECT_IND order; later events find their link by CS.
+        let mut e1 = phase0(1000);
+        d.connection_event(&mut e1, cs1, &mut ram).unwrap();
+        let mut e2 = phase0(2000);
+        d.connection_event(&mut e2, cs2, &mut ram).unwrap();
+        {
+            let s = d.state.as_ref().unwrap();
+            assert_eq!(s.connections[0].cs, Some(cs1));
+            assert_eq!(s.connections[1].cs, Some(cs2));
+            assert_eq!((s.connections[0].channel, s.connections[1].channel), (5, 5));
+        }
+        // Run link 1 to its event end; link 2's counter and anchor stay put.
+        for phase in [1, 2, 3, 4] {
+            e1.connection_phase = phase;
+            d.connection_event(&mut e1, cs1, &mut ram).unwrap();
+        }
+        {
+            let s = d.state.as_ref().unwrap();
+            assert_eq!(s.connections[0].events, 1);
+            assert_eq!(s.connections[0].anchor, 61_000 * HALF_US_CYCLES);
+            assert_eq!(s.connections[1].events, 0);
+            assert_eq!(s.connections[1].anchor, 2000 * HALF_US_CYCLES);
+        }
+        // The second link's next event still demuxes to link 2 (events=0 channel
+        // check), even though link 1's counter has moved.
+        let mut e2b = phase0(2000);
+        d.connection_event(&mut e2b, cs2, &mut ram).unwrap();
+        // Scripted disconnect ends only the oldest live link.
+        d.command("disconnect").unwrap();
+        {
+            let s = d.state.as_ref().unwrap();
+            assert!(s.connections[0].terminating);
+            assert_eq!(s.connections[0].outgoing.back().unwrap(), &[3, 2, 2, 0x13]);
+            assert!(!s.connections[1].terminating);
+            assert!(s.connections[1].outgoing.is_empty());
+        }
+        // A second disconnect addresses the survivor, not the ending link again.
+        d.command("disconnect").unwrap();
+        assert!(d.state.as_ref().unwrap().connections[1].terminating);
+        assert!(d.command("disconnect").is_err());
+        let mut lines = Vec::new();
+        while let Some(line) = d.take_observation() { lines.push(line); }
+        assert!(lines.iter().any(|l| l.contains("event=0 window_hus=1000 anchor_hus=1000")), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("event=0 window_hus=2000 anchor_hus=2000")), "{lines:?}");
+    }
+
+    #[test]
+    fn reused_control_structure_drops_the_stale_link_at_phase0() {
+        let (mut d, mut ram) = advertising_fixture();
+        let base = crate::bus::DRAM_IN_SRAM;
+        let cs = base + 0x400;
+        conn_cs(&mut ram, cs, 1);
+        put_half(&mut ram, cs + 28, 0);
+        // The guest ended link 1 and reused its CS slot for the reconnect:
+        // its counter (3) disagrees with the slot's programming (event 0).
+        d.state.as_mut().unwrap().connections = vec![
+            Connection { cs: Some(cs), events: 3, anchor: 999_000 * HALF_US_CYCLES, ..Connection::default() },
+            Connection { anchor: 1000 * HALF_US_CYCLES, ..Connection::default() }];
+        let mut event = Event { entry: base, due: 1000 * HALF_US_CYCLES,
+            advertising: None, phase: ScanPhase::Advertising, connection_phase: 0 };
+        d.connection_event(&mut event, cs, &mut ram).unwrap();
+        let s = d.state.as_ref().unwrap();
+        assert_eq!(s.connections.len(), 1, "stale link dropped, fresh link took the slot");
+        assert_eq!(s.connections[0].cs, Some(cs));
+        assert_eq!(s.connections[0].anchor, 1000 * HALF_US_CYCLES);
+        assert_eq!(s.connections[0].events, 0);
+    }
+
+    #[test]
+    fn connect_counts_pending_and_live_links_up_to_two() {
+        let mut d = BleLc::default();
+        d.enable();
+        d.command("connect").unwrap();
+        d.command("connect").unwrap();
+        assert_eq!(d.pending_commands(), 2);
+        assert_eq!(d.command("connect"), Err("central is already connected".into()));
+        d.state.as_mut().unwrap().connections = vec![Connection::default()];
+        // One live + two pending is already at the cap.
+        assert!(d.command("connect").is_err());
+        d.state.as_mut().unwrap().connections.push(Connection::default());
+        assert!(d.command("connect").is_err());
+        assert!(d.command("central-stop").is_ok());
+        assert!(d.state.as_ref().unwrap().connections[0].silent);
+        assert!(!d.state.as_ref().unwrap().connections[1].silent);
+    }
+
+    #[test]
+    fn successive_connects_use_distinct_initiator_addresses() {
+        // The guest controller dedupes a CONNECT_IND from an initiator it is
+        // already connected to, so each scripted central is a distinct device.
+        let (mut d, mut ram) = advertising_fixture();
+        let base = crate::bus::DRAM_IN_SRAM;
+        d.write(0x24, 0x1000);
+        put_half(&mut ram, base + 0x1000, 0x1014);
+        put_half(&mut ram, base + 0x1012, 0x7800);
+        let init_a_low = |d: &mut BleLc, ram: &mut Vec<u8>| -> String {
+            d.write(0x100, REQUEST);
+            d.service(ram);
+            let mut found = None;
+            for _ in 0..32 {
+                let Some(delta) = d.next_deadline() else { break };
+                d.tick(delta);
+                d.service(ram);
+                while let Some(line) = d.take_observation() {
+                    if line.contains("CONNECT_IND") {
+                        found = Some(line.split("pdu=").nth(1).unwrap()[4..6].to_string());
+                    }
+                }
+                if found.is_some() && d.state.as_ref().unwrap().events.is_empty() { break; }
+            }
+            found.expect("no CONNECT_IND emitted")
+        };
+        d.command("connect").unwrap();
+        assert_eq!(init_a_low(&mut d, &mut ram), "01");
+        d.command("connect").unwrap();
+        assert_eq!(init_a_low(&mut d, &mut ram), "02");
+    }
+
+    #[test]
+    fn advertising_resume_drops_only_the_ended_link() {
+        let (mut d, mut ram) = advertising_fixture();
+        let base = crate::bus::DRAM_IN_SRAM;
+        // Link 1's CS slot is the advertising CS now (format 4); link 2's is
+        // still its format-3 connection CS.
+        put_half(&mut ram, base + 0xc00, 3);
+        d.state.as_mut().unwrap().connections = vec![
+            Connection { cs: Some(base + 0x400), anchor: 1000 * HALF_US_CYCLES, ..Connection::default() },
+            Connection { cs: Some(base + 0xc00), anchor: 2000 * HALF_US_CYCLES, ..Connection::default() }];
+        d.write(0x100, REQUEST);
+        d.service(&mut ram);
+        assert_eq!(d.state.as_ref().unwrap().connections.len(), 2);
+        d.tick(6250 * HALF_US_CYCLES);
+        d.service(&mut ram);
+        let s = d.state.as_ref().unwrap();
+        assert_eq!(s.connections.len(), 1, "only the link whose CS the guest reused ends");
+        assert_eq!(s.connections[0].cs, Some(base + 0xc00));
+        let mut lines = Vec::new();
+        while let Some(line) = d.take_observation() { lines.push(line); }
+        assert_eq!(lines.iter().filter(|l| l.contains("disconnected advertising_resumed")).count(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn advertising_resume_keeps_a_live_link_and_drops_a_stopped_one() {
+        let (mut d, mut ram) = advertising_fixture();
+        let base = crate::bus::DRAM_IN_SRAM;
+        // Both CS slots still read format 3, but link 1's end was observed
+        // (stopped): the sweep drops it alone, as the single-link timeout did,
+        // while the still-scheduled link survives the advertising restart.
+        put_half(&mut ram, base + 0xc00, 3);
+        put_half(&mut ram, base + 0x1000, 3);
+        d.state.as_mut().unwrap().connections = vec![
+            Connection { cs: Some(base + 0xc00), stopped: true, ..Connection::default() },
+            Connection { cs: Some(base + 0x1000), ..Connection::default() }];
+        d.write(0x100, REQUEST);
+        d.service(&mut ram);
+        d.tick(6250 * HALF_US_CYCLES);
+        d.service(&mut ram);
+        let s = d.state.as_ref().unwrap();
+        assert_eq!(s.connections.len(), 1);
+        assert_eq!(s.connections[0].cs, Some(base + 0x1000));
+    }
+
+    #[test]
+    fn concurrent_events_step_in_due_order() {
+        let (mut d, mut ram) = advertising_fixture();
+        let base = crate::bus::DRAM_IN_SRAM;
+        ram.copy_within(base..base + 16, base + 16);
+        put_half(&mut ram, base + 16 + 2, 5); // ET1 due hus=3125 (5*625+0), ET0 at 6250.
+        d.write(0x100, REQUEST);
+        d.write(0x100, REQUEST | 1);
+        d.service(&mut ram);
+        assert_eq!(d.state.as_ref().unwrap().events.len(), 2);
+        assert_eq!(d.next_deadline(), Some(3125 * HALF_US_CYCLES));
+        d.tick(3125 * HALF_US_CYCLES);
+        d.service(&mut ram);
+        let first = d.take_observation().unwrap();
+        let second = d.take_observation().unwrap_or_default();
+        assert!(first.contains("hus=3125 channel=37") || second.contains("hus=3125 channel=37"),
+            "earliest-due event first: {first} / {second}");
     }
 }
