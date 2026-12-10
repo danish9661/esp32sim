@@ -251,6 +251,7 @@ node0.script = [
   [5, 'ot ifconfig up'],
   [6, 'ot thread start'],
 ];
+if (process.env.MATTER_OT_DEBUG_LOG) node0.script.unshift([1, 'ot log level 5']);
 pumpUntil(node0, null, () => isLeader(node0.serial), { phase: 'phase1-leader', capGuestSec: 120, capNode: node0 });
 console.log(`[phase1] node0 leader at guest ${guestSeconds(node0).toFixed(1)}s`);
 
@@ -261,6 +262,7 @@ node1.script = [
   [2, 'ot ifconfig up'],
   [3, 'ot eui64'],
 ];
+if (process.env.MATTER_OT_DEBUG_LOG) node1.script.unshift([1, 'ot log level 5']);
 let joinerEui64 = null, eui64Source = 'wildcard';
 {
   const startLen = node1.serial.length;
