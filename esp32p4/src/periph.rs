@@ -1231,3 +1231,81 @@ mod tests {
         assert_eq!(p.read32(0x5011_1014) & 1 << 13, 0);
     }
 }
+
+#[cfg(test)]
+mod etm_tests {
+    use super::*;
+
+    const ETM: u32 = 0x500d_5000;
+    const GPIO: u32 = 0x500e_0000;
+    const TIMG1: u32 = 0x500c_3000;
+
+    fn wire(p: &mut Peripherals, ch: u32, evt: u32, task: u32) {
+        p.write32(ETM + 0x18 + 8 * ch, evt);
+        p.write32(ETM + 0x18 + 8 * ch + 4, task);
+        p.write32(ETM + 0x04, 1 << ch);
+    }
+
+    #[test]
+    fn tg1_timer1_alarm_toggles_gpio_and_sets_status() {
+        let mut p = Peripherals::new([0; 6], (1, 0));
+        // TIMG1 T1 (offset 0x24): EN|INC|AUTORELOAD|ALARM_EN, prescaler 80, alarm 100, load 0.
+        // APB ticks are 9 CPU cycles here, so a counter step is 720 CPU cycles.
+        p.write32(TIMG1 + 0x24, (1 << 31) | (1 << 30) | (1 << 29) | (1 << 10) | (80 << 13));
+        p.write32(TIMG1 + 0x34, 100);
+        p.write32(TIMG1 + 0x3c, 0);
+        p.write32(TIMG1 + 0x44, 0);
+        p.write32(GPIO + 0xfa0, 1 << 8);                     // pin 1 -> task channel 0
+        p.write32(GPIO + 0x24, 1 << 1);
+        wire(&mut p, 0, 56, 17);                             // TG1 T1 alarm -> GPIO toggle ch0
+        p.tick(720 * 350);                                   // alarms at 100/200/300 steps
+        p.etm_dispatch();
+        assert_eq!(p.read32(GPIO + 0x04) & 2, 2, "three toggles");
+        assert_ne!(p.read32(ETM + 0x1b0) & (1 << 24), 0, "EVT_ST1 bit for event 56");
+        assert_ne!(p.read32(ETM + 0x1e8) & (1 << 17), 0, "TASK_ST0 bit for task 17");
+        p.write32(ETM + 0x1b4, 1 << 24);                     // EVT_ST1_CLR
+        assert_eq!(p.read32(ETM + 0x1b0), 0);
+    }
+
+    #[test]
+    fn gpio_edge_captures_tg0_timer1() {
+        let mut p = Peripherals::new([0; 6], (1, 0));
+        p.write32(0x500c_2000 + 0x24, (1 << 31) | (1 << 30) | (80 << 13));   // TG0 T1 running
+        p.write32(0x500c_2000 + 0x3c, 0);
+        p.write32(0x500c_2000 + 0x44, 0);
+        p.write32(GPIO + 0xf60, 0x80);                       // event ch0 <- pin 0
+        wire(&mut p, 0, 1, 102);                             // rise -> TG0 T1 capture
+        p.tick(720 * 500);                                   // 500 counter steps
+        assert!(p.gpio.g.set_input(0, false));
+        assert!(p.gpio.g.set_input(0, true));
+        p.etm_dispatch();
+        assert_eq!(p.timg[0].t[1].latch, 500);
+        p.gpio.g.input_changes.clear();
+    }
+
+    #[test]
+    fn mcpwm1_tez_stops_tg1_timer1() {
+        let mut p = Peripherals::new([0; 6], (1, 0));
+        p.write32(TIMG1 + 0x24, (1 << 31) | (1 << 30) | (80 << 13));
+        p.mcpwm[1].clock_enabled = true;
+        p.mcpwm[1].source_hz = 40_000_000;
+        Device::write(&mut p.mcpwm[1], 0, 15);
+        Device::write(&mut p.mcpwm[1], 4, (99 << 8) | 9);
+        Device::write(&mut p.mcpwm[1], 8, 2 | (1 << 3));
+        wire(&mut p, 0, 99, 110);                            // MCPWM1 TEZ t0 -> TG1 T1 stop
+        Device::tick(&mut p.mcpwm[1], 16_000);
+        p.etm_dispatch();
+        assert_eq!(p.timg[1].t[1].config & (1 << 31), 0);
+    }
+
+    #[test]
+    fn disabled_and_unmodelled_channels() {
+        let mut p = Peripherals::new([0; 6], (1, 0));
+        wire(&mut p, 2, 25, 17);                             // P4 LEDC duty-end: unmodelled
+        assert_eq!(p.etm.warned >> 2 & 1, 1);
+        wire(&mut p, 3, 53, 17);
+        assert_eq!(p.etm.warned >> 3 & 1, 0);
+        p.write32(ETM + 0x08, 1 << 3);
+        assert_eq!(p.etm.take_tasks(53).1, 0);
+    }
+}

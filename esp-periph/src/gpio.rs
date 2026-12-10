@@ -154,6 +154,9 @@ impl Gpio {
         let (old, old_enable) = (self.out, self.enable);
         let mut bound = false;
         for pin in 0..self.pins as usize {
+            // The binding struct has 14 words (pins 0..55; gpio_ext_struct.h): pin 56 on the
+            // P4 has no ETM task register.
+            if pin / 4 >= self.etm_task_cfg.len() { continue; }
             let cfg = self.etm_task_cfg[pin / 4];
             let byte = cfg >> ((pin % 4) * 8) & 0xff;
             if byte & 1 == 0 || (byte >> 1) & 7 != chan as u32 { continue; }

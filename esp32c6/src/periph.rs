@@ -738,3 +738,115 @@ mod intmtx_status_tests {
         assert_eq!(p.intc.lines.level, 0);
     }
 }
+
+#[cfg(test)]
+mod etm_tests {
+    use super::*;
+
+    const ETM: u32 = 0x6001_3000;
+    const GPIO: u32 = 0x6009_1000;
+    const TIMG0: u32 = 0x6000_8000;
+    const SYSTIMER: u32 = 0x6000_a000;
+
+    fn wire(p: &mut Peripherals, ch: u32, evt: u32, task: u32, enable: bool) {
+        p.write32(ETM + 0x18 + 8 * ch, evt);
+        p.write32(ETM + 0x18 + 8 * ch + 4, task);
+        if enable { p.write32(ETM + 0x04, 1 << ch); }
+    }
+
+    /// TG0 T0 counting up at 1 MHz (80 MHz APB / 80), autoreload at 100, load 0.
+    fn alarm_timer(p: &mut Peripherals) {
+        p.write32(TIMG0, (1 << 31) | (1 << 30) | (1 << 29) | (1 << 10) | (80 << 13));
+        p.write32(TIMG0 + 0x10, 100);
+        p.write32(TIMG0 + 0x18, 0);
+        p.write32(TIMG0 + 0x20, 0);
+    }
+
+    fn bind_gpio_task(p: &mut Peripherals, pin: u32) {
+        // GPIO_EXT_ETM_TASK_P0_CFG (GPIO + 0xfa0): pin's byte = en | channel 0 << 1.
+        p.write32(GPIO + 0xfa0, 1 << (8 * (pin % 4)));
+        p.write32(GPIO + 0x24, 1 << pin);                    // ENABLE_W1TS
+    }
+
+    #[test]
+    fn gptimer_alarm_toggles_gpio_exact_count() {
+        let mut p = Peripherals::new([0; 6]);
+        alarm_timer(&mut p);
+        bind_gpio_task(&mut p, 1);
+        wire(&mut p, 0, 48, 17, true);                       // TG0 alarm -> GPIO toggle ch0
+        p.tick(16_000 * 3 + 8_000);                          // 350 steps: alarms at 100/200/300
+        assert!(p.etm_dispatch());
+        assert_eq!(p.read32(GPIO + 0x04) & 2, 2, "three toggles from low");
+        p.tick(16_000);                                      // one more alarm
+        p.etm_dispatch();
+        assert_eq!(p.read32(GPIO + 0x04) & 2, 0, "fourth toggle");
+    }
+
+    #[test]
+    fn disabled_channel_does_not_fire() {
+        let mut p = Peripherals::new([0; 6]);
+        alarm_timer(&mut p);
+        bind_gpio_task(&mut p, 1);
+        wire(&mut p, 0, 48, 17, true);
+        p.write32(ETM + 0x08, 1);                            // CH_ENA_AD0_CLR ch0
+        p.tick(32_000);
+        p.etm_dispatch();
+        assert_eq!(p.read32(GPIO + 0x04) & 2, 0);
+    }
+
+    #[test]
+    fn gpio_rising_edge_captures_gptimer_count() {
+        let mut p = Peripherals::new([0; 6]);
+        p.write32(TIMG0, (1 << 31) | (1 << 30) | (80 << 13));   // EN|INC, no alarm
+        p.write32(TIMG0 + 0x18, 0);
+        p.write32(TIMG0 + 0x20, 0);
+        p.write32(GPIO + 0xf60, 0x80);                       // event ch0 <- pin 0, enabled
+        wire(&mut p, 0, 1, 96, true);                        // rise ch0 -> TG0 capture
+        p.tick(16_000 * 5);                                  // 500 counter steps
+        assert!(p.gpio.set_input(0, false));
+        assert!(p.gpio.set_input(0, true));
+        p.etm_dispatch();
+        assert_eq!(p.timg[0].t[0].latch, 500);
+        assert_eq!(p.read32(TIMG0 + 0x04), 500);
+        p.gpio.input_changes.clear();                        // what the bus's PCNT drain does
+    }
+
+    #[test]
+    fn systimer_compare_sets_gpio() {
+        let mut p = Peripherals::new([0; 6]);
+        bind_gpio_task(&mut p, 2);
+        wire(&mut p, 0, 50, 1, true);                        // SYSTIMER cmp0 -> GPIO set ch0
+        p.write32(SYSTIMER, (1 << 30) | (1 << 24));
+        p.write32(SYSTIMER + 0x20, 1600);
+        p.write32(SYSTIMER + 0x34, 0);
+        p.write32(SYSTIMER + 0x50, 1);                       // COMP0_LOAD
+        p.tick(16_000);                                      // 1600 systimer ticks at /10
+        p.etm_dispatch();
+        assert_eq!(p.read32(GPIO + 0x04) & 4, 4);
+    }
+
+    #[test]
+    fn mcpwm_tez_stops_gptimer() {
+        let mut p = Peripherals::new([0; 6]);
+        alarm_timer(&mut p);
+        p.mcpwm.clock_enabled = true;
+        p.mcpwm.source_hz = 80_000_000;
+        Device::write(&mut p.mcpwm, 0, 15);
+        Device::write(&mut p.mcpwm, 4, (99 << 8) | 9);
+        Device::write(&mut p.mcpwm, 8, 2 | (1 << 3));
+        wire(&mut p, 0, 61, 92, true);                       // MCPWM TEZ t0 -> TG0 stop
+        Device::tick(&mut p.mcpwm, 16_000);                  // one wrap
+        assert_ne!(p.timg[0].t[0].config & (1 << 31), 0, "still running before dispatch");
+        p.etm_dispatch();
+        assert_eq!(p.timg[0].t[0].config & (1 << 31), 0, "TEZ stopped the timer at its tick");
+    }
+
+    #[test]
+    fn unmodelled_enabled_channel_is_flagged() {
+        let mut p = Peripherals::new([0; 6]);
+        wire(&mut p, 5, 25, 17, true);                       // LEDC duty-end event: unmodelled
+        assert_eq!(p.etm.warned >> 5 & 1, 1);
+        wire(&mut p, 6, 48, 17, true);                       // modelled pair stays quiet
+        assert_eq!(p.etm.warned >> 6 & 1, 0);
+    }
+}
