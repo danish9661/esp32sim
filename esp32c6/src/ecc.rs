@@ -56,10 +56,22 @@ struct Curve {
     b: Number,
 }
 impl Curve {
-    fn new() -> Self {
-        Self {
-            p: vec![0xffffffff, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0xffffffff],
-            b: vec![0x27d2604b, 0x3bce3c3e, 0xcc53b0f6, 0x651d06b0, 0x769886bc, 0xb3ebbd55, 0xaa3a93e7, 0x5ac635d8],
+    /// ECC_MULT_KEY_LENGTH (conf bit 2, ecc_mult_reg.h: KEY_LENGTH): 0 = P-192, 1 = P-256.
+    /// The C6 ROM's ets_ecdsa_verify selects between the two by writing conf
+    /// 96 (mode 3, key_length 0) or 100 (mode 3, key_length 1) before START
+    /// (esp32c6_rev0_rom.elf uECC_point_mult_hardware).
+    fn new(key_length_256: bool) -> Self {
+        if key_length_256 {
+            Self {
+                p: vec![0xffffffff, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000001, 0xffffffff],
+                b: vec![0x27d2604b, 0x3bce3c3e, 0xcc53b0f6, 0x651d06b0, 0x769886bc, 0xb3ebbd55, 0xaa3a93e7, 0x5ac635d8],
+            }
+        } else {
+            // P-192: p = 2^192 - 2^64 - 1, b = 0x64210519e59c80e70fa7e9ab72243049feb8deecc146b9b1
+            Self {
+                p: vec![0xffffffff, 0xffffffff, 0xfffffffe, 0xffffffff, 0xffffffff, 0xffffffff],
+                b: vec![0xc146b9b1, 0xfeb8deec, 0x72243049, 0x0fa7e9ab, 0xe59c80e7, 0x64210519],
+            }
         }
     }
     fn valid(&self, x: &[u32], y: &[u32]) -> bool {
@@ -136,7 +148,8 @@ impl Point {
     }
 }
 
-/// C6 ECC_MULT: little-endian parameter RAM, P-256 point validation and scalar multiplication.
+/// C6 ECC_MULT: little-endian parameter RAM, P-192/P-256 point validation and scalar multiplication
+/// (curve selected by KEY_LENGTH, conf bit 2).
 pub struct Ecc {
     mem: [u32; 24],
     conf: u32,
@@ -154,10 +167,11 @@ impl Ecc {
     pub fn reset(&mut self) { *self = Self::default(); }
     fn calculate(&mut self) {
         let mode = (self.conf >> 5) & 7;
-        if !matches!(mode, 0 | 2 | 3) || self.conf & 4 == 0 {
+        if !matches!(mode, 0 | 2 | 3) {
             return;
         }
-        let curve = Curve::new();
+        // KEY_LENGTH bit 2 selects the curve (0 = P-192, 1 = P-256).
+        let curve = Curve::new(self.conf & 4 != 0);
         let n = curve.p.len();
         let x = &self.mem[8..8 + n];
         let y = &self.mem[16..16 + n];
@@ -350,9 +364,30 @@ mod tests {
         }
     }
     #[test]
+    fn p192_scalar_multiplication_matches_openssl_vector() {
+        // KEY_LENGTH=0 selects P-192 (the C6 ROM writes conf 96|START for it).
+        // 2*G192 from the cryptography reference implementation.
+        const G192X: &[u32] = &[0x82ff1012, 0xf4ff0afd, 0x43a18800, 0x7cbf20eb, 0xb03090f6, 0x188da80e];
+        const G192Y: &[u32] = &[0x1e794811, 0x73f977a1, 0x6b24cdd5, 0x631011ed, 0xffc8da78, 0x07192b95];
+        let mut ecc = Ecc::default();
+        write_number(&mut ecc, 0x100, &[2]);
+        write_number(&mut ecc, 0x120, G192X);
+        write_number(&mut ecc, 0x140, G192Y);
+        ecc.write(0x1c, (3 << 5) | 1);
+        assert_eq!(ecc.read(0x1c) & 257, 256);
+        assert_eq!(
+            read_number(&mut ecc, 0x120, 6),
+            [0x6982a888, 0x29a70fb1, 0x1588a3f6, 0xd3553463, 0x28783f2a, 0xdafebf58]
+        );
+        assert_eq!(
+            read_number(&mut ecc, 0x140, 6),
+            [0x5c7e93ab, 0x59331afa, 0x141b868f, 0x46b27bbc, 0x993da0fa, 0xdd6bda0d]
+        );
+    }
+    #[test]
     fn unsupported_modes_do_not_report_success_and_reset_clears_interrupts() {
         let mut ecc = Ecc::default();
-        ecc.write(0x1c, 0x41);
+        ecc.write(0x1c, 0x21);
         assert_eq!(ecc.read(0xc), 0);
         ecc.write(0x1c, 0x25);
         assert_eq!(ecc.read(0xc), 0);

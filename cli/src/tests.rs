@@ -557,3 +557,34 @@ fn inject_pairs_go_on_the_script_timeline_untriggered_first() {
     // the first --inject pairs with the only --inject-on; the second has no trigger and goes in at the start
     assert!(matches!(&m.script.events[..], [(0, Uart(0, b)), (0, WaitUart0(t, u64::MAX, 0)), (0, Uart(0, a))] if t == "login:" && a == "a\n" && b == "b"), "{ev:?}");
 }
+
+#[test]
+fn shared_efuse_dump_loads_at_chip_base_for_c3_and_c6() {
+    // A Secure Boot V2 provisioning dump (IDF v5.5.4): KEY_PURPOSE_0 =
+    // SECURE_BOOT_DIGEST0 (9) and the revoke bits in RD_REPEAT_DATA1
+    // (efuse +0x34), SECURE_BOOT_EN in RD_REPEAT_DATA2 (+0x38), digest in
+    // KEY0 (+0x9c). Addresses are absolute DR_REG_EFUSE_BASE values.
+    let path = std::env::temp_dir().join("esp32sim-sbv2-efuse-test.txt");
+    std::fs::write(&path, "60008834: 09c00000\n60008838: 00100000\n6000889c: fad7dd4b a4a94bc3\n").unwrap();
+    let mut ram = esp_periph::RegRam::new();
+    assert_eq!(load_shared_efuse_regs(&mut ram, 0x6000_8800, path.to_str().unwrap()), 4);
+    assert_eq!(ram.read(0x34), 0x09c0_0000);
+    assert_eq!(ram.read(0x38), 0x0010_0000);
+    assert_eq!(ram.read(0x9c), 0xfad7_dd4b);
+    assert_eq!(ram.read(0xa0), 0xa4a9_4bc3);
+    // bare offsets load the same way
+    std::fs::write(&path, "34: 09c00000\n").unwrap();
+    assert_eq!(load_shared_efuse_regs(&mut ram, 0x600b_0800, path.to_str().unwrap()), 1);
+    assert_eq!(ram.read(0x34), 0x09c0_0000);
+    let _ = std::fs::remove_file(&path);
+    // --efuse-regs is accepted on the C3 and C6 setups (it used to be refused)
+    for (chip, base) in [("esp32c3", "60008834"), ("esp32c6", "600b0834")] {
+        std::fs::write(&path, format!("{base}: 09c00000\n")).unwrap();
+        let o = parse(&["esp32sim".into(), "--efuse-regs".into(), path.to_string_lossy().into_owned()], chip);
+        match chip {
+            "esp32c3" => assert_eq!(setup_c3(&o).bus.periph.efuse.ram.read(0x34), 0x09c0_0000),
+            _ => assert_eq!(setup_c6(&o).bus.periph.efuse.ram.read(0x34), 0x09c0_0000),
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+}
