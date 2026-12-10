@@ -66,9 +66,9 @@ fn bn_is_zero(a: &[u32]) -> bool { trim(a.to_vec()) == [0] }
 fn bn_add(a: &[u32], b: &[u32]) -> Bn {
     let mut out = vec![0u32; a.len().max(b.len()) + 1];
     let mut carry = 0u64;
-    for i in 0..out.len() {
+    for (i, o) in out.iter_mut().enumerate() {
         let t = *a.get(i).unwrap_or(&0) as u64 + *b.get(i).unwrap_or(&0) as u64 + carry;
-        out[i] = t as u32;
+        *o = t as u32;
         carry = t >> 32;
     }
     trim(out)
@@ -319,7 +319,7 @@ fn derive_pt(c: &Curve, ssid: &[u8], password: &[u8], identifier: Option<&[u8]>)
     let mut ikm = password.to_vec();
     if let Some(id) = identifier { if !id.is_empty() { ikm.extend_from_slice(id); } }
     let seed = hkdf_extract_sha256(ssid, &[&ikm]);
-    let len = c.prime_len + (c.prime_len + 1) / 2;
+    let len = c.prime_len + c.prime_len.div_ceil(2);
     let mut pt: Option<Pt> = None;
     for label in ["SAE Hash to Element u1 P1", "SAE Hash to Element u2 P2"] {
         let v = hkdf_expand_sha256(&seed, label.as_bytes(), len);
@@ -701,7 +701,7 @@ mod tests {
         use crate::wifi::{ApConfig, ApSecurity, VirtualAp};
         let bssid = [2, 0x53, 0x49, 0x4d, 0, 1];
         let sta = [2, 0x53, 0x54, 0x41, 0, 1];
-        let mode = if h2e { "wpa3-psk" } else { "wpa3-psk" };
+        let mode = "wpa3-psk";
         let cfg = ApConfig::parse(&format!("ssid=esp32sim,psk=esp32sim-pass,mode={mode}")).unwrap();
         assert_eq!(cfg.security, ApSecurity::Wpa3Psk);
         let mut ap = VirtualAp::new(cfg, false);

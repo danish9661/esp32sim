@@ -11,10 +11,13 @@
 //! retransmitted on the emulated clock (2 s, five tries), and timeouts or a Reject end the
 //! session with an EAP-Failure to the supplicant.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::VecDeque;
 
 /// Retransmit / give-up times on the emulated clock.
+#[cfg(not(target_arch = "wasm32"))]
 const RETRY_US: u64 = 2_000_000;
+#[cfg(not(target_arch = "wasm32"))]
 const TRIES_MAX: u8 = 5;
 /// The longest EAP packet a RADIUS EAP-Message attribute stream carries here (the 802.11
 /// payload an EAPOL-EAP frame can hold is smaller; the bound only refuses absurd input).
@@ -53,6 +56,14 @@ mod native {
     pub struct RadiusPoll {
         pub to_sta: Vec<Vec<u8>>,
         pub pmk: Option<[u8; 32]>,
+    }
+
+    /// One verified RADIUS response, unwrapped.
+    struct ParsedResponse {
+        code: u8,
+        eap: Vec<u8>,
+        state: Vec<u8>,
+        pmk: Option<[u8; 32]>,
     }
 
     impl RadiusClient {
@@ -165,7 +176,7 @@ mod native {
         }
 
         /// Verify a response and unwrap it. `Some` only for the pending request's identifier.
-        fn parse_response(&self, buf: &[u8], pending: &Pending) -> Option<(u8, Vec<u8>, Vec<u8>, Option<[u8; 32]>)> {
+        fn parse_response(&self, buf: &[u8], pending: &Pending) -> Option<ParsedResponse> {
             if buf.len() < 20 { return None; }
             let (code, id) = (buf[0], buf[1]);
             let len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
@@ -210,7 +221,7 @@ mod native {
                 }
             }
             let pmk = if code == 2 { mppe_send.and_then(|k| k.get(..32).and_then(|s| s.try_into().ok())) } else { None };
-            Some((code, eap, state, pmk))
+            Some(ParsedResponse { code, eap, state, pmk })
         }
 
         /// One poll: send the next queued EAP packet if idle, collect the responses
@@ -230,7 +241,7 @@ mod native {
                 match self.socket.recv_from(&mut buf) {
                     Ok((n, _from)) => {
                         let Some(pending) = self.pending.as_ref() else { break };
-                        let Some((code, eap, state, pmk)) = self.parse_response(&buf[..n], pending) else { continue };
+                        let Some(ParsedResponse { code, eap, state, pmk }) = self.parse_response(&buf[..n], pending) else { continue };
                         self.note(&format!("response code {} id {}", code, pending.id));
                         let pend_eap_id = pending.eap.get(1).copied().unwrap_or(0);
                         self.pending = None;
@@ -285,7 +296,6 @@ pub use native::{RadiusClient, RadiusPoll};
 
 #[cfg(target_arch = "wasm32")]
 mod stub {
-    use super::*;
     /// No sockets in the browser: the packet-level contract replaces this client.
     #[derive(Debug)]
     pub struct RadiusClient;

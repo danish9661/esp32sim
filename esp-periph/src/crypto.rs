@@ -157,7 +157,7 @@ pub fn sha256_prf_bits(key: &[u8], label: &str, data: &[u8], bits: usize) -> Vec
         counter += 1;
     }
     out.truncate(len);
-    if bits % 8 == 0 || out.is_empty() { return out; }
+    if bits.is_multiple_of(8) || out.is_empty() { return out; }
     let last = out.len() - 1;
     out[last] &= 0xffu8 << (8 - bits % 8);
     out
@@ -464,7 +464,7 @@ pub fn aes_cmac(key: &[u8; 16], data: &[u8]) -> [u8; 16] {
     let l = aes128_encrypt_block(key, &[0u8; 16]);
     let k1 = dbl(&l);
     let k2 = dbl(&k1);
-    let complete = !data.is_empty() && data.len() % 16 == 0;
+    let complete = !data.is_empty() && data.len().is_multiple_of(16);
     let nblocks = if data.is_empty() { 1 } else { data.len().div_ceil(16) };
     let mut x = [0u8; 16];
     for i in 0..nblocks {
