@@ -458,8 +458,11 @@ fn radio_thread_security_registers_round_trip() {
 // ---------------------------------------------------------- TX security at the bus fetch
 //
 // Known answers from Python `cryptography`'s AESCCM (independent implementation):
-// key 00112233…eeff; nonce = SECURITY_ADDR bytes 0807060504030201 ++ frame counter
-// big-endian ++ level; MHR as associated data. A version-1 level-6 (ENC-MIC-64)
+// key 00112233…eeff; nonce address 0807060504030201 (sender `ExtAddress` order)
+// ++ frame counter big-endian ++ level; MHR as associated data. The registers
+// below pack the driver byte array (on-air order 0102…08, LSB-first per word)
+// from which the hardware nonce address is the reverse — see `program_security_mmio`.
+// A version-1 level-6 (ENC-MIC-64)
 // data frame, key-id mode 1, counter 0x01020304, payload "HelloThread!" — the same
 // vectors as `radio.rs`'s device tests, here end-to-end through SRAM and MMIO.
 
@@ -470,12 +473,16 @@ const SEC_CIPHER_HEX: &str = "69dc2dcdabaabbccddeeff001101020304050607080e040302
 const SEC_KEY_WORDS: [u32; 4] = [0x3322_1100, 0x7766_5544, 0xbbaa_9988, 0xffee_ddcc];
 
 /// Program `SECURITY_ADDR0/1`, `SECURITY_KEY0..3` and `SECURITY_CTRL` (offset +
-/// enable) over MMIO, as `ieee802154_transmit_security_config` does.
+/// enable) over MMIO, as `ieee802154_transmit_security_config` does. The address
+/// words are the LL packing of the on-air-order array 0102030405060708
+/// (`set_security_addr` puts byte 0 in ADDR0's LSB), the order OT's ESP port
+/// programs from the multipan registers; the nonce address the engine builds
+/// from them is its reverse, 0807060504030201 (see `apply_tx_security`).
 fn program_security_mmio(bus: &mut esp32c6::bus::SocBus, offset: u32) {
     use emu_core::Bus;
     const RADIO: u32 = 0x600a_3000;
-    bus.write32(RADIO + SECURITY_ADDR0, 0x0506_0708).unwrap();
-    bus.write32(RADIO + SECURITY_ADDR1, 0x0102_0304).unwrap();
+    bus.write32(RADIO + SECURITY_ADDR0, 0x0403_0201).unwrap();
+    bus.write32(RADIO + SECURITY_ADDR1, 0x0807_0605).unwrap();
     for (i, w) in SEC_KEY_WORDS.iter().enumerate() {
         bus.write32(RADIO + SECURITY_KEY0 + 4 * i as u32, *w).unwrap();
     }
@@ -591,8 +598,8 @@ fn v2_secured(seq: u8, level: u8, key_id_mode: u8, key_id: u8, ie: bool) -> Vec<
 /// Program the security block on the device directly, as
 /// `ieee802154_transmit_security_config` does (words of `program_security_mmio`).
 fn program_security_dev(r: &mut Ieee802154, offset: u32) {
-    r.write(SECURITY_ADDR0, 0x0506_0708);
-    r.write(SECURITY_ADDR1, 0x0102_0304);
+    r.write(SECURITY_ADDR0, 0x0403_0201);
+    r.write(SECURITY_ADDR1, 0x0807_0605);
     for (i, w) in SEC_KEY_WORDS.iter().enumerate() {
         r.write(SECURITY_KEY0 + 4 * i as u32, *w);
     }

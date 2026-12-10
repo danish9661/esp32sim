@@ -334,7 +334,11 @@ address (`SECURITY_ADDR0/1`, 0x12c/0x130), the 16-byte key (`SECURITY_KEY0..3`,
 0x134–0x140), the payload offset and `tx_security_en` (`SECURITY_CTRL`, 0x128) — and the
 model now runs that engine at the TX/enhanced-ACK fetch: AES-CCM* (in
 `esp_periph::crypto`, not modelled per se as a register block) with the nonce built from
-those address bytes, the auxiliary header's frame counter (big-endian) and security
+those address words big-endian, ADDR1 first — the reverse of the byte array the LL
+setters pack LSB-first, which is the order OpenThread's software RX nonce builder
+expects (see `apply_tx_security` in `radio.rs`; reading them little-endian in order
+encrypts mode-1 frames under the reversed address and every OT receiver drops them) —
+the auxiliary header's frame counter (big-endian) and security
 level, the MHR up to the programmed `security_offset` as associated data, payload
 encrypted for levels 5–7 and authenticated-only for 1–3, the MIC written over the
 footer space the guest reserved. The guest's SRAM buffer is not modified — silicon encrypts

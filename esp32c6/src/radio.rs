@@ -72,7 +72,8 @@
 //! mirroring the received frame with a header-termination IE appended), energy-based CCA against
 //! the synthetic scene, and the TX security offload the driver programs: when `tx_security_en`
 //! is set at the DMA fetch, the frame is AES-CCM*-processed here exactly as the hardware
-//! does it on the way out (nonce from `SECURITY_ADDR0/1` + the auxiliary header's frame
+//! does it on the way out (nonce address from `SECURITY_ADDR1/0` big-endian — the reverse
+//! of the LL-packed byte array, see `apply_tx_security` — + the auxiliary header's frame
 //! counter + security level, key from `SECURITY_KEY0..3`, payload at `security_offset`,
 //! MIC written over the footer's reserved bytes), the enable is cleared on TX done /
 //! ACK TX done / abort / stop as `ieee802154_sec_clear` does, and a frame the hardware
@@ -166,8 +167,11 @@ pub const CCA_MODE_CARRIER_AND_ED: u32 = 3;
 /// (0x128, `tx_security_en` bit 0 and `security_offset` bits 8-14), `SECURITY_ADDR0/1`
 /// (0x12c/0x130) and `SECURITY_KEY0..3` (0x134..0x140). The driver's setters are in
 /// `ieee802154_common_ll.h` (`ieee802154_ll_set_transmit_security` and friends:
-/// `ieee802154_ll_set_security_addr` packs the 8 nonce-address bytes little-endian into
-/// the two address words, `ieee802154_ll_set_security_key` likewise the 16 key bytes);
+/// `ieee802154_ll_set_security_addr` packs the 8 address bytes little-endian into
+/// the two address words — the nonce the engine builds reads them back big-endian,
+/// ADDR1 first, which is *not* the packed array in order; see `apply_tx_security`.
+/// `ieee802154_ll_set_security_key` likewise packs the 16 key bytes little-endian,
+/// and those the engine does read back in packed order);
 /// `ieee802154_transmit_security_config` (`esp_ieee802154_sec.c`, IDF 5.5.4) programs
 /// address, key, the payload offset from `ieee802154_frame_get_security_payload_offset`
 /// and then the enable, and `ieee802154_sec_clear` clears only the enable bit. See
@@ -934,11 +938,10 @@ impl Ieee802154 {
     /// security field, the version-2 header IEs and the version 0/1 command id — then
     /// run AES-CCM* over `frame[payload_offset..len - mic]` with the header
     /// (`frame[..payload_offset]`, the programmed `security_offset`) as associated
-    /// data, the nonce `SECURITY_ADDR0/1` bytes ++ frame counter (big-endian) ++
-    /// security level (802.15.4 §7.6.2; the address bytes are the ones
-    /// `ieee802154_ll_set_security_addr` packed, which in OpenThread's port are its
-    /// extended address in `ExtAddress` order — the same order its software RX path
-    /// builds the nonce from), and the key from `SECURITY_KEY0..3`. Levels 5/6/7
+    /// data, the nonce `SECURITY_ADDR1/0` words big-endian (the reverse of the
+    /// byte array `ieee802154_ll_set_security_addr` packed LSB-first — see the
+    /// reconstruction below) ++ frame counter (big-endian) ++ security level
+    /// (802.15.4 §7.6.2), and the key from `SECURITY_KEY0..3`. Levels 5/6/7
     /// encrypt; 1/2/3 authenticate only; the MIC is written over the reserved footer
     /// bytes. The guest's own buffer is untouched (the DMA source on silicon stays
     /// plaintext; only the air sees ciphertext), which is why this transforms the
@@ -957,9 +960,24 @@ impl Ieee802154 {
         let info = parse_tx_security(frame)?;
         let ctrl = self.ram.read(SECURITY_CTRL);
         if (ctrl >> 8) & 0x7f != info.payload_offset as u32 { return Err(TX_SEC_ERR_HEADER_PARSE); }
+        // The nonce address is the two security-address words big-endian, ADDR1
+        // first — the full reverse of the byte array the LL setters packed
+        // LSB-first (`ieee802154_ll_set_security_addr` puts `addr[0]` in
+        // SECURITY_ADDR0's LSB). That is the order OpenThread's receiver
+        // builds its nonce from (its `ExtAddress` for the sender, parsed from
+        // the on-air source with `kReverseByteOrder`, `Frame::GetSrcAddr`):
+        // the ESP port programs these registers from the multipan extended
+        // address, which OT core hands the platform already reversed
+        // (`Radio::SetExtendedAddress`, `radio.cpp`), so the byte array the
+        // driver packs is the on-air source order and the nonce OT expects
+        // is its reverse. Reading the words little-endian in ADDR0,ADDR1
+        // order (the mistake this replaced) encrypts modes the hardware
+        // frames use (key-id mode 1) under the reversed address and every
+        // OT-software receiver drops them at the MIC check — the
+        // commissioned Child ID Response in `matter-ot-commission-proof`.
         let mut addr = [0u8; 8];
-        addr[..4].copy_from_slice(&self.ram.read(SECURITY_ADDR0).to_le_bytes());
-        addr[4..].copy_from_slice(&self.ram.read(SECURITY_ADDR1).to_le_bytes());
+        addr[..4].copy_from_slice(&self.ram.read(SECURITY_ADDR1).to_be_bytes());
+        addr[4..].copy_from_slice(&self.ram.read(SECURITY_ADDR0).to_be_bytes());
         let mut key = [0u8; 16];
         for i in 0..4 { key[4 * i..4 * i + 4].copy_from_slice(&self.ram.read(SECURITY_KEY0 + 4 * i as u32).to_le_bytes()); }
         let mut nonce = [0u8; 13];
@@ -1747,22 +1765,33 @@ mod tests {
     // ------------------------------------------------------------ TX security offload
     //
     // Known answers generated with Python `cryptography`'s AESCCM (independent of
-    // the `esp_periph::crypto` CCM under test): key 00112233…eeff, nonce address the
-    // SECURITY_ADDR bytes 0807060504030201 (the sender extended address in
-    // `ExtAddress` order, i.e. reversed on-air), frame counter 0x01020304 written
-    // big-endian into the nonce, security level in the last nonce byte, the MHR as
-    // associated data. The plaintext is a version-1 data frame, PAN compression,
-    // extended addresses both ends, key-id mode 1: payload offset 27.
+    // the `esp_periph::crypto` CCM under test): key 00112233…eeff, nonce address
+    // 0807060504030201 (the sender extended address in OT `ExtAddress` order —
+    // reversed on-air, which is the order OT's RX nonce builder uses), frame
+    // counter 0x01020304 written big-endian into the nonce, security level in
+    // the last nonce byte, the MHR as associated data. The plaintext is a
+    // version-1 data frame, PAN compression, extended addresses both ends,
+    // key-id mode 1: payload offset 27.
 
     const SEC_KEY: [u8; 16] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
     const SEC_NONCE_ADDR: [u8; 8] = [0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01];
 
     /// Program the security block exactly as `ieee802154_transmit_security_config`
     /// does (little-endian packed address/key words, offset, then the enable).
+    /// The address words pack the byte array the driver hands the LL setters —
+    /// the sender address in platform (on-air) order, i.e. the reverse of the
+    /// nonce address: OT core reverses its `ExtAddress` before the platform
+    /// (`Radio::SetExtendedAddress`) and the ESP port reads that same order
+    /// back from the multipan registers for these words, while the hardware
+    /// nonce takes the words big-endian (see `apply_tx_security`). Packing
+    /// `SEC_NONCE_ADDR` itself here (as this helper once did) would program a
+    /// guest no real driver produces.
     fn program_tx_security(r: &mut Ieee802154, offset: u32) {
         let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
-        r.write(SECURITY_ADDR0, word(&SEC_NONCE_ADDR[..4]));
-        r.write(SECURITY_ADDR1, word(&SEC_NONCE_ADDR[4..]));
+        let mut on_air = SEC_NONCE_ADDR;
+        on_air.reverse();
+        r.write(SECURITY_ADDR0, word(&on_air[..4]));
+        r.write(SECURITY_ADDR1, word(&on_air[4..]));
         for i in 0..4 { r.write(SECURITY_KEY0 + 4 * i as u32, word(&SEC_KEY[4 * i..4 * i + 4])); }
         r.write(SECURITY_CTRL, 1 | (offset << 8));
     }
