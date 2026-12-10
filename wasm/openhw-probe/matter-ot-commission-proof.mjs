@@ -144,6 +144,7 @@ function injectDue(node) {
   }
 }
 
+let traceOn = false;   // set at phase 4 when MATTER_OT_TRACE=1
 function pump(from, to) {
   const n = from.wasm.esp32sim_radio154_take(from.emu);
   for (let i = 0; i < n; i++) {
@@ -154,6 +155,7 @@ function pump(from, to) {
     if (to) {
       const rc = to.withBytes(frame, (wp, wn) => to.wasm.esp32sim_radio154_receive_ch(to.emu, wp, wn, -65, 255, ch));
       to.rc[rc] = (to.rc[rc] || 0) + 1;
+      if (traceOn) console.log(`[trace] ${from.label}->${to.label} ch=${ch} len=${len} type=${frame[0] & 7} seq=${len > 2 ? frame[2] : '-'} rc=${rc} guest=${guestSeconds(from).toFixed(2)}s`);
     }
   }
   return n;
@@ -314,6 +316,7 @@ console.log(`[phase3] node1 "Join success" at guest ${guestSeconds(node1).toFixe
 // commissioning session is over at "Join success"; a commissioner that has
 // finished its joiner may legitimately stop (a border router keeps its role,
 // but nothing in the attach depends on it — phase 5 re-proves the network).
+if (process.env.MATTER_OT_TRACE) traceOn = true;
 sendLine(node0, 'ot commissioner stop');
 {
   const t = guestSeconds(node0);
