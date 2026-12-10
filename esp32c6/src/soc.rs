@@ -187,6 +187,13 @@ impl esp_soc::SocBus for SocBus {
         self.mmu_index = 0;
         self.mmu_power_ctrl = 0;
         self.invalidate_flash_code();   // the MMU, and flash the BLE hooks had patched
+        // The LP core is held in reset across a chip reset (its RAM and the LP_TIMER state in
+        // lpsys survive, the fresh PMU's wakeup_en is 0): HP firmware reloads and re-runs it
+        // on every boot (`ulp_lp_core_load_binary` + `ulp_lp_core_run`), so nothing is lost.
+        self.lp_cpu = None;
+        self.lp_asleep = false;
+        self.lp_sleep_reset = false;
+        self.lp_acc = 0;
         self.board.guest_reset(self.cycles, cause);
         self.attach_board_devices();
         for area in self.debug.iter() { esp_periph::Dispatch::debug(&mut self.periph, area, true); }
@@ -197,7 +204,20 @@ impl esp_soc::SocBus for SocBus {
     fn request_reset(&mut self, cause: u32) { self.periph.lpsys.sw_reset = true; self.periph.lpsys.reset_cause = cause; }
     fn reset_cause(&self) -> u32 { self.periph.lpsys.reset_cause }
     fn last_fault(&self) -> Option<(u32, bool)> { self.last_fault }
-    fn console_take(&mut self) -> [Vec<u8>; 4] { [std::mem::take(&mut self.periph.usb.tx_out), std::mem::take(&mut self.periph.uart[0].tx_out), std::mem::take(&mut self.periph.uart[1].tx_out), Vec::new()] }
+    /// Console streams: USB-Serial/JTAG, UART0, UART1, and the LP UART in slot 3 (the C6 has
+    /// no HP UART2; the generic `[uart2]` prefix label in prefix mode belongs to that slot).
+    /// LP UART lines are tagged `[lp] ` at line starts here so the source is visible in the
+    /// captured stream itself, whichever consumer (stdout, web, wasm) reads slot 3.
+    fn console_take(&mut self) -> [Vec<u8>; 4] {
+        let lp_raw = std::mem::take(&mut self.periph.lp_uart.tx_out);
+        let mut lp = Vec::with_capacity(lp_raw.len());
+        for &b in &lp_raw {
+            if self.lp_line_start && b != b'\n' { lp.extend_from_slice(b"[lp] "); self.lp_line_start = false; }
+            lp.push(b);
+            if b == b'\n' { self.lp_line_start = true; }
+        }
+        [std::mem::take(&mut self.periph.usb.tx_out), std::mem::take(&mut self.periph.uart[0].tx_out), std::mem::take(&mut self.periph.uart[1].tx_out), lp]
+    }
     fn serial_input(&mut self, data: &[u8]) {
         let before = self.periph.usb.irq();
         self.periph.usb.host_input(data);
@@ -269,6 +289,7 @@ impl esp_soc::SocBus for SocBus {
         if self.periph.spi2.transfers > 0 { r.push(format!("[emu] spi2: {} transfers", self.periph.spi2.transfers)); }
         if self.periph.rmt.rmt.tx_count > 0 { r.push(format!("[emu] rmt: {} transmissions", self.periph.rmt.rmt.tx_count)); }
         if self.periph.radio.scans > 0 { r.push(format!("[emu] 802.15.4: {} energy scans, last channel {} = {} dBm", self.periph.radio.scans, self.periph.radio.channel(), self.periph.radio.ed_rss)); }
+        if self.lp_steps > 0 { r.push(format!("[emu] lp-core: {} instructions", self.lp_steps)); }
         let b = self.board.report(); if !b.is_empty() { r.push(b); }
         let wifi = self.periph.wifi_mac.link.report();
         if !wifi.is_empty() { r.push(wifi); }

@@ -168,7 +168,12 @@ impl Device for Cache {
 
 /// The always-on LP system blocks, one device: LP_CLKRST at 0x000 (reset cause, CPU reset),
 /// LP_AON at 0x400 (the ten STORE registers, the software-reset bits), LP_WDT at 0x800, LP_TIMER
-/// at 0xc00 (the RTC counter the app reads for wall time). All of it survives a CPU reset.
+/// at 0xc00 (the RTC counter both cores read; its alarms interrupt the HP core on source 7 and
+/// the LP core through its own LP_INT_* registers). All of it survives a CPU reset.
+/// LP_TIMER register offsets and bits: IDF v5.5.4
+/// components/soc/esp32c6/register/soc/lp_timer_reg.h (TAR0/1 at +0x00/+0x08 with EN in TARn_HI
+/// bit 31, UPDATE +0x10 bit 28, BUF0/1 at +0x14/+0x1c, INT_* at +0x28, LP_INT_* at +0x38; alarm
+/// bit 31, overflow bit 30 on both sides), values 48 bits wide.
 pub struct LpSys {
     pub ram: RegRam,
     pub reset_cause: u32,
@@ -176,17 +181,34 @@ pub struct LpSys {
     /// LP_TIMER: RTC slow-clock ticks since power-on and the value latched by an UPDATE
     pub slow_ticks: u64,
     pub time_latch: u64,
+    /// LP_TIMER alarm targets (48-bit) and their enables (TARn_HI bit 31)
+    pub tar: [u64; 2],
+    pub tar_en: [bool; 2],
+    /// LP_TIMER raw interrupt latches: HP side (SOC_WAKEUP bit 31, OVERFLOW bit 30) and LP side
+    /// (MAIN_TIMER_LP bit 31, OVERFLOW bit 30), each cleared through its own INT_CLR.
+    pub lp_timer_hp_raw: u32,
+    pub lp_raw: u32,
 }
 impl Default for LpSys { fn default() -> Self { Self::new() } }
 impl LpSys {
     pub const CLKRST: u32 = 0x000; pub const AON: u32 = 0x400; pub const WDT: u32 = 0x800; pub const TIMER: u32 = 0xc00;
-    pub fn new() -> Self { LpSys { ram: RegRam::new(), reset_cause: RST_POWERON, sw_reset: false, slow_ticks: 0, time_latch: 0 } }
+    pub fn new() -> Self { LpSys { ram: RegRam::new(), reset_cause: RST_POWERON, sw_reset: false, slow_ticks: 0, time_latch: 0, tar: [0; 2], tar_en: [false; 2], lp_timer_hp_raw: 0, lp_raw: 0 } }
     fn request_reset(&mut self, cause: u32) { self.reset_cause = cause; self.sw_reset = true; }
+    /// LP_TIMER LP_INT_ST: raw bits enabled in LP_INT_ENA (stored at +0xc40).
+    pub fn lp_timer_st(&self) -> u32 { self.lp_raw & self.ram.read(0xc40) }
+    /// LP_TIMER INT_ST (HP side) nonzero: enables stored at +0xc30.
+    pub fn lp_timer_hp_pending(&self) -> bool { self.lp_timer_hp_raw & self.ram.read(0xc30) != 0 }
     pub fn read(&self, off: u32) -> u32 {
         match off {
             0x010 => (self.ram.read(off) & !0x1f) | (self.reset_cause & 0x1f),   // LP_CLKRST_RESET_CAUSE
+            0xc00 => self.tar[0] as u32, 0xc04 => ((self.tar[0] >> 32) as u32 & 0xffff) | (u32::from(self.tar_en[0]) << 31),   // TAR0
+            0xc08 => self.tar[1] as u32, 0xc0c => ((self.tar[1] >> 32) as u32 & 0xffff) | (u32::from(self.tar_en[1]) << 31),   // TAR1
             0xc14 => self.time_latch as u32, 0xc18 => (self.time_latch >> 32) as u32,   // LP_TIMER_MAIN_BUF0
+            0xc1c => self.time_latch as u32, 0xc20 => (self.time_latch >> 32) as u32,   // LP_TIMER_MAIN_BUF1 (same latch)
             0xc10 => self.ram.read(off) & !(1 << 28),                                   // MAIN_TIMER_UPDATE self-clears
+            0xc28 => self.lp_timer_hp_raw, 0xc2c => self.lp_timer_hp_raw & self.ram.read(0xc30),   // INT_RAW / INT_ST
+            0xc38 => self.lp_raw, 0xc3c => self.lp_timer_st(),                          // LP_INT_RAW / LP_INT_ST
+            0xc34 | 0xc44 => 0,                                                         // INT_CLR / LP_INT_CLR are write-only
             0x3fc | 0x7fc | 0xbfc | 0xffc => 0x2207_0400,
             _ => self.ram.read(off),
         }
@@ -195,16 +217,184 @@ impl LpSys {
         match off {
             0x434 => { if v & (1 << 31) != 0 { self.request_reset(RST_SW_SYS); } self.ram.write(off, v & !(1 << 31)); }   // LP_AON_SYS_CFG.HPSYS_SW_RESET
             0x438 => { if v & (1 << 28) != 0 { self.request_reset(RST_SW_CPU); } self.ram.write(off, v & !(1 << 28)); }   // LP_AON_CPUCORE0_CFG.CPU_CORE0_SW_RESET
+            0xc00 => self.tar[0] = (self.tar[0] & !0xffff_ffff) | v as u64,
+            0xc08 => self.tar[1] = (self.tar[1] & !0xffff_ffff) | v as u64,
+            0xc04 => { self.tar[0] = (self.tar[0] & 0xffff_ffff) | ((v & 0xffff) as u64) << 32; self.tar_en[0] = v & (1 << 31) != 0; }
+            0xc0c => { self.tar[1] = (self.tar[1] & 0xffff_ffff) | ((v & 0xffff) as u64) << 32; self.tar_en[1] = v & (1 << 31) != 0; }
             0xc10 => { if v & (1 << 28) != 0 { self.time_latch = self.slow_ticks; } self.ram.write(off, v); }
+            0xc34 => self.lp_timer_hp_raw &= !v,
+            0xc44 => self.lp_raw &= !v,
+            0xc28 | 0xc38 => {}   // raw latches are hardware-set; INT_CLR clears them
             _ => self.ram.write(off, v),
         }
+    }
+    fn tick(&mut self, ticks: u64) {
+        const MASK48: u64 = (1 << 48) - 1;
+        let prev = self.slow_ticks;
+        self.slow_ticks += ticks;
+        // An alarm fires when the (48-bit) counter crosses its target in this tick. Tick deltas
+        // delivered here are one slow tick at a time in practice, but the crossing test is
+        // written for any delta: the target is ahead of the previous value by 1..=delta.
+        let delta = ticks & MASK48;
+        for i in 0..2 {
+            if self.tar_en[i] {
+                let ahead = (self.tar[i] & MASK48).wrapping_sub(prev & MASK48) & MASK48;
+                if ahead != 0 && ahead <= delta { self.lp_timer_hp_raw |= 1 << 31; self.lp_raw |= 1 << 31; }
+            }
+        }
+        if self.slow_ticks >> 48 != prev >> 48 { self.lp_timer_hp_raw |= 1 << 30; self.lp_raw |= 1 << 30; }
     }
 }
 impl Device for LpSys {
     fn read(&mut self, off: u32) -> u32 { LpSys::read(self, off) }
     fn write(&mut self, off: u32, v: u32) -> WriteEffect { LpSys::write(self, off, v); WriteEffect::NONE }
+    fn irq_sources(&self) -> u64 { u64::from(self.lp_timer_hp_pending()) }
     fn clock(&self) -> Option<ClockDomain> { Some(ClockDomain::RtcSlow) }
-    fn tick(&mut self, ticks: u64) { self.slow_ticks += ticks; }
+    fn tick(&mut self, ticks: u64) { LpSys::tick(self, ticks) }
+    fn has_deadline(&self) -> bool { true }
+    fn next_deadline(&self) -> Option<u64> {
+        const MASK48: u64 = (1 << 48) - 1;
+        let now = self.slow_ticks & MASK48;
+        let mut best: Option<u64> = None;
+        for i in 0..2 {
+            if self.tar_en[i] {
+                let d = (self.tar[i] & MASK48).wrapping_sub(now) & MASK48;
+                best = Some(best.map_or(d, |b: u64| b.min(d)));
+            }
+        }
+        best.map(|d| d.max(1))
+    }
+}
+
+/// The PMU (`0x600B0000`, offsets in `pmu_reg.h`): only the pieces the LP core lives by are
+/// modelled — both interrupt sets, the LP CPU power registers and the HP<->LP trigger register
+/// (offset +0x184, HP_TRIGGER_LP bit 31 / LP_TRIGGER_HP bit 30, both write-only pulses).
+/// HP side (+0x15c INT_RAW, +0x160 ST, +0x164 ENA, +0x168 CLR): SW bit 29 is what an LP
+/// trigger raises; LP side (+0x16c, bit 31 HP_SW_TRIGGER) is what an HP trigger raises and
+/// also wakes a sleeping LP core when enabled in LP_CPU_PWR1.wakeup_en (+0x180, bit 0 = HP
+/// CPU, bit 4 = LP timer, matching `LP_CORE_LL_WAKEUP_SOURCE_*` in hal/lp_core_ll.h).
+/// LP_CPU_PWR0 (+0x17c): slp_stall_en bit 29 and slp_reset_en bit 30 gate the sleep_req
+/// (PWR1 bit 31) behaviour; bits 0/1 are the RO WAITI_RDY / STALL_RDY status the bus pump
+/// maintains. Everything else (power-mode tables the sleep code writes) is register RAM.
+/// IDF v5.5.4 components/soc/esp32c6/register/soc/pmu_reg.h.
+pub struct Pmu {
+    ram: RegRam,
+    pub hp_int_raw: u32,
+    pub lp_int_raw: u32,
+    hp_int_ena: u32,
+    lp_int_ena: u32,
+    lp_pwr0: u32,
+    /// LP_CPU_PWR1.wakeup_en bits 15:0
+    pub lp_wakeup_en: u32,
+    /// PWR1.sleep_req written: the bus pump puts the LP core to sleep if it is stalled-enabled
+    pub sleep_req: bool,
+    /// HP_LP_CPU_COMM pulses written, consumed by the bus (`periph_write`)
+    pub hp_trigger: bool,
+    pub lp_trigger: bool,
+    /// LP core state for the RO PWR0 status bits, maintained by the bus pump
+    pub lp_waiti: bool,
+    pub lp_stall: bool,
+}
+impl Default for Pmu { fn default() -> Self { Self::new() } }
+impl Pmu {
+    pub fn new() -> Self { Pmu { ram: RegRam::new(), hp_int_raw: 0, lp_int_raw: 0, hp_int_ena: 0, lp_int_ena: 0, lp_pwr0: 0, lp_wakeup_en: 0, sleep_req: false, hp_trigger: false, lp_trigger: false, lp_waiti: false, lp_stall: false } }
+    /// PMU_LP_INT_ST: LP-side raw bits enabled in INT_ENA.
+    pub fn lp_st(&self) -> u32 { self.lp_int_raw & self.lp_int_ena }
+    pub fn slp_stall_en(&self) -> bool { self.lp_pwr0 & (1 << 29) != 0 }
+    pub fn slp_reset_en(&self) -> bool { self.lp_pwr0 & (1 << 30) != 0 }
+    pub fn read(&self, off: u32) -> u32 {
+        match off {
+            0x15c => self.hp_int_raw, 0x160 => self.hp_int_raw & self.hp_int_ena, 0x164 => self.hp_int_ena,
+            0x168 | 0x178 | 0x184 => 0,   // INT_CLRs and the trigger register are write-only
+            0x16c => self.lp_int_raw, 0x170 => self.lp_st(), 0x174 => self.lp_int_ena,
+            0x17c => (self.lp_pwr0 & !3) | u32::from(self.lp_waiti) | u32::from(self.lp_stall) << 1,
+            0x180 => self.lp_wakeup_en,
+            _ => self.ram.read(off),
+        }
+    }
+    pub fn write(&mut self, off: u32, v: u32) {
+        match off {
+            0x164 => self.hp_int_ena = v & 0xf800_0000,
+            0x168 => self.hp_int_raw &= !v,
+            0x174 => self.lp_int_ena = v & 0xfff0_0000,
+            0x178 => self.lp_int_raw &= !v,
+            0x15c | 0x16c => {}   // INT_RAW latches are hardware-set; INT_CLR clears them
+            0x17c => self.lp_pwr0 = v,
+            0x180 => { self.lp_wakeup_en = v & 0xffff; if v & (1 << 31) != 0 { self.sleep_req = true; } }
+            0x184 => { if v & (1 << 31) != 0 { self.hp_trigger = true; }
+                       if v & (1 << 30) != 0 { self.lp_trigger = true; } }
+            _ => self.ram.write(off, v),
+        }
+    }
+}
+impl Device for Pmu {
+    fn read(&mut self, off: u32) -> u32 { Pmu::read(self, off) }
+    fn write(&mut self, off: u32, v: u32) -> WriteEffect { Pmu::write(self, off, v); WriteEffect::NONE }
+    fn irq_sources(&self) -> u64 { u64::from(self.hp_int_raw & self.hp_int_ena != 0) }
+}
+
+/// The LP UART (`0x600B1400`): a transmit-only model. FIFO writes leave straight for the
+/// console (the TX FIFO never fills, so `lp_core_uart_tx_chars` always accepts the byte and
+/// STATUS reports empty with the idle pin levels), TX_DONE latches on every write like the
+/// instant-drain hardware path the polling drivers wait on, and the INT_* registers follow the
+/// usual raw/st/ena/clr shape (INT_ENA stored at +0x0c). Receive is empty (reads 0): no host
+/// input is routed here, so LP-UART RX wakeup is not modelled. Offsets: IDF v5.5.4
+/// components/soc/esp32c6/register/soc/lp_uart_struct.h (FIFO +0x00, INT_RAW +0x04, STATUS
+/// +0x1c with ctsn/rxd/dtrn/rtsn/txd idle-high and txfifo_cnt at [23:19]).
+pub struct LpUart {
+    ram: RegRam,
+    pub tx_out: Vec<u8>,
+    raw: u32,
+}
+impl Default for LpUart { fn default() -> Self { Self::new() } }
+impl LpUart {
+    pub fn new() -> Self { LpUart { ram: RegRam::new(), tx_out: Vec::new(), raw: 0 } }
+    fn int_raw(&self) -> u32 { self.raw | (1 << 1) }   // TXFIFO_EMPTY: the FIFO is always empty
+    /// LP_UART INT_ST, for the LPPERI interrupt-source bit.
+    pub fn int_st(&self) -> u32 { self.int_raw() & self.ram.read(0x0c) }
+    pub fn read(&self, off: u32) -> u32 {
+        match off {
+            0x00 => 0,   // RX FIFO empty
+            0x04 => self.int_raw(), 0x08 => self.int_st(),
+            0x10 => 0,
+            0x1c => 0xe000_c000,   // STATUS: txfifo_cnt 0, idle levels
+            _ => self.ram.read(off),
+        }
+    }
+    pub fn write(&mut self, off: u32, v: u32) {
+        match off {
+            0x00 => { self.tx_out.push(v as u8); self.raw |= 1 << 14; }   // FIFO byte, TX_DONE
+            0x10 => self.raw &= !v,
+            _ => self.ram.write(off, v),
+        }
+    }
+}
+impl Device for LpUart {
+    fn read(&mut self, off: u32) -> u32 { LpUart::read(self, off) }
+    fn write(&mut self, off: u32, v: u32) -> WriteEffect { LpUart::write(self, off, v); WriteEffect::NONE }
+}
+
+/// LPPERI (`0x600B2800`, device offsets here are after the mount delta): register RAM for the
+/// clock/reset enables and the CPU debug gate, plus `interrupt_source` at +0x20 — the six RO
+/// bits the LP core's single-vector handler dispatches on (bit 0 LP IO, 1 LP I2C, 2 LP UART,
+/// 3 LP timer, 4 modem, 5 PMU). `Peripherals::pre_access` refreshes it from the LP interrupt
+/// enables before every read, so it is always the current raw&ena union. Bits 0, 1 and 4 have
+/// no modelled source yet and read 0. IDF v5.5.4
+/// components/soc/esp32c6/register/soc/lpperi_struct.h (interrupt_source "BIT5~BIT0:
+/// pmu_lp_int, modem_lp_int, lp_timer_lp_int, lp_uart_int, lp_i2c_int, lp_io_int").
+pub struct LpPeri {
+    ram: RegRam,
+    pub int_source: u32,
+}
+impl Default for LpPeri { fn default() -> Self { Self::new() } }
+impl LpPeri {
+    pub fn new() -> Self { LpPeri { ram: RegRam::new(), int_source: 0 } }
+    pub fn read(&self, off: u32) -> u32 { match off { 0x20 => self.int_source, _ => self.ram.read(off) } }
+    pub fn write(&mut self, off: u32, v: u32) { self.ram.write(off, v); }
+}
+impl Device for LpPeri {
+    fn read(&mut self, off: u32) -> u32 { LpPeri::read(self, off) }
+    fn write(&mut self, off: u32, v: u32) -> WriteEffect { LpPeri::write(self, off, v); WriteEffect::NONE }
 }
 
 /// The C6's SPI flash controller is the shared `SpiMem` plus a few status registers of its own:
@@ -368,6 +558,11 @@ pub struct Peripherals {
     pub intc: Intc,
     pub cache: Cache,
     pub lpsys: LpSys,
+    /// PMU at 0x600B0000: HP<->LP triggers, LP-core sleep/wake control (the LP core itself is
+    /// pumped by `bus::SocBus`, which reads these fields)
+    pub pmu: Pmu,
+    pub lp_uart: LpUart,
+    pub lpperi: LpPeri,
     pub pcr: Pcr,
     pub ana_mst: AnaMst,
     pub assist_debug: AssistDebug,
@@ -426,13 +621,18 @@ device_set! { Peripherals; inline always; clock: (clock) CPU_HZ, [(ClockDomain::
     0xa3 "IEEE802154" (radio) => [src::ZB_MAC];
     0xa4 "WIFI_MAC" (wifi_mac) => [src::WIFI_MAC];
     0xaf "I2C_ANA_MST" (ana_mst) delta -0x800 @ 0x800..=0xfff => [];
-    // the LP address space: PMU at 0xb0000 is generic; the four LP blocks below are one device
-    0xb0 "LP_CLKRST" (lpsys) delta -0x400 @ 0x400..=0x7ff => [];
+    // the LP address space (IDF v5.5.4 soc/esp32c6/register/soc/reg_base.h:61-74): PMU is its
+    // own device; LP_CLKRST/LP_AON/LP_TIMER/LP_WDT share LpSys, whose HP-visible source is the
+    // LP timer alarm (ETS_LP_TIMER_INTR_SOURCE = 7, soc/interrupts.h)
+    0xb0 "PMU" (pmu) @ 0x000..=0x3ff => [src::PMU];
+    0xb0 "LP_CLKRST" (lpsys) delta -0x400 @ 0x400..=0x7ff => [src::LP_TIMER];
     0xb0 "EFUSE" (efuse) delta -0x800 @ 0x800..=0xbff => [];
     0xb0 "LP_TIMER" alias (lpsys) @ 0xc00..=0xfff => [];
     0xb1 "LP_AON" alias (lpsys) delta 0x400 @ 0x000..=0x3ff => [];
+    0xb1 "LP_UART" (lp_uart) delta -0x400 @ 0x400..=0x49f => [];
     0xb1 "LP_WDT" alias (lpsys) delta -0x400 @ 0xc00..=0xfff => [];
     0xb2 "LPPERI_RNG" (rng) @ 0x808..=0x80b => [];
+    0xb2 "LPPERI" (lpperi) delta -0x800 @ 0x800..=0xbff => [];
     0xc2 "ASSIST_DEBUG" (assist_debug) => [];
     0xc5 "INTPRI" (intc) => [src::FROM_CPU0, src::FROM_CPU0 + 1, src::FROM_CPU0 + 2, src::FROM_CPU0 + 3];
     0xc8 "CACHE" (cache) => [];
@@ -443,7 +643,7 @@ impl DeviceSet for Peripherals {
     fn block_name(block: u32) -> &'static str { Peripherals::block_name(block) }
     fn misc(&self) -> &Misc { &self.misc }
     fn misc_mut(&mut self) -> &mut Misc { &mut self.misc }
-    fn pre_access(&mut self, block: u32, _off: u32, _write: bool) {
+    fn pre_access(&mut self, block: u32, off: u32, _write: bool) {
         // IDF v5.5.4 components/soc/esp32c6/register/soc/pcr_reg.h:240-278.
         // Repack PCR's A/B/NUM/SEL fields into the shared S3/C3 layout.
         if block == 0x04 {
@@ -452,6 +652,8 @@ impl DeviceSet for Peripherals {
         }
         if block == 0x0e { self.adc.now_cycles = self.clock.cycles(); }
         if block == 0xb2 { self.rng.now = self.clock.cycles() as u32; }
+        // LPPERI.interrupt_source (+0x820) is the live union of the LP-side interrupt enables.
+        if block == 0xb2 && off == 0x820 { self.lpperi.int_source = self.lp_interrupt_source(); }
         if block == 0xa3 { self.radio.log_unknown = self.misc.log_unknown; }
     }
 }
@@ -471,7 +673,7 @@ impl Peripherals {
             spi1: SpiMemC6({ let mut s = SpiMem::new(true); s.has_psram = false; s }),   // no PSRAM on the C6
             sha: Sha::new(), aes: Aes::new(), rsa: Rsa::new(),
             rmt: RmtC6::new(CPU_HZ), gdma: GdmaC6::new(esp_periph::gdma::AhbLayout::C6, 0x4080_0000), spi2: GpSpi::new().diverting_dma_rx(), radio: Ieee802154::new(), modem_bb: ModemBb::new(), wifi_mac: WifiMac::new(),
-            intmtx: IntMatrix::new(), intc: Intc::new(), cache: Cache::new(), lpsys: LpSys::new(), pcr: Pcr::new(), ana_mst: AnaMst::new(), assist_debug: AssistDebug::new(),
+            intmtx: IntMatrix::new(), intc: Intc::new(), cache: Cache::new(), lpsys: LpSys::new(), pmu: Pmu::new(), lp_uart: LpUart::new(), lpperi: LpPeri::new(), pcr: Pcr::new(), ana_mst: AnaMst::new(), assist_debug: AssistDebug::new(),
             rng: Rng::with_seed(mac_rng_seed(mac)), cpu_sub: RegRam::new(),
             misc: Misc::new(), spi_exec: false, clock: Self::new_clock(),
             optional: Box::new(OptionalPeripherals { i2s0: esp_periph::I2s::new(CPU_HZ), ecc: Default::default(), parlio: crate::parlio::Parlio::new(), sdio: Default::default() }), work_pending: false,
@@ -574,6 +776,18 @@ impl Peripherals {
 
     /// Which interrupt sources are asserted right now.
     pub fn source_status(&self) -> [u32; 4] { Dispatch::source_status(self) }
+
+    /// LPPERI.interrupt_source[5:0] for the LP core: LP UART (bit 2), LP timer (bit 3) and PMU
+    /// (bit 5) status, each already gated by its LP-side enable. LP IO / I2C / modem have no
+    /// modelled source yet. The bus pump presents the LP core's single vector (line 30) while
+    /// this is nonzero and the core has interrupt 30 locally enabled.
+    pub fn lp_interrupt_source(&self) -> u32 {
+        let mut s = 0u32;
+        if self.lp_uart.int_st() != 0 { s |= 1 << 2; }
+        if self.lpsys.lp_timer_st() != 0 { s |= 1 << 3; }
+        if self.pmu.lp_st() != 0 { s |= 1 << 5; }
+        s
+    }
 
     /// Refresh the interrupt matrix; returns true if any source changed.
     pub fn refresh_lines(&mut self) -> bool {

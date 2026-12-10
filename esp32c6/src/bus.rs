@@ -6,7 +6,9 @@
 //! registers (item index / item content), not a memory-mapped table as on the C3.
 
 use crate::periph::{Peripherals, CPU_SUB_BASE, CPU_SUB_END, PERIPH_BASE, PERIPH_END};
+use emu_core::Core as _;
 use riscv_rv32::bus::{Bus, Fault, PREV_PAGE_BYTES, VPAGE_SHIFT};
+use riscv_rv32::Cpu;
 
 /// GPIO matrix output signal of RMT TX channel 0 (soc/gpio_sig_map.h); channel n is this + n.
 pub const RMT_SIG_OUT0: u32 = 71;
@@ -16,6 +18,18 @@ pub const SRAM_LOW: u32 = 0x4080_0000;
 pub const SRAM_HIGH: u32 = 0x4088_0000;
 pub const LP_SRAM_LOW: u32 = 0x5000_0000;
 pub const LP_SRAM_HIGH: u32 = 0x5000_4000;
+/// The LP core's reset PC: the 128-byte vector table sits at the LP SRAM base and
+/// `.text.vectors` (the reset vector) links at +0x80 (IDF v5.5.4
+/// components/ulp/ld/lp_core_riscv.ld: "Default reset vector must link to offset 0x80";
+/// ENTRY(reset_vector) in components/ulp/lp_core/lp_core/start.S). The C6 has no LP ROM
+/// (components/esp_rom/esp32c6/esp_rom_caps.h defines no ESP_ROM_HAS_LP_ROM), so the HP core
+/// loads the LP binary at the base and this is where the LP core starts.
+pub const LP_RESET_VECTOR: u32 = LP_SRAM_LOW + 0x80;
+/// The LP core clock: LP_FAST from the RC oscillator, budgeted at 16 MHz (IDF v5.5.4
+/// components/ulp/lp_core/lp_core/lp_core_utils.c: LP_CORE_CPU_FREQUENCY_HZ 16000000 for
+/// CONFIG_RTC_FAST_CLK_SRC_RC_FAST, the default). The pump runs one LP instruction per
+/// CPU_HZ / LP_HZ = 10 HP cycles.
+pub const LP_HZ: u64 = 16_000_000;
 pub const FLASH_LOW: u32 = 0x4200_0000;
 pub const FLASH_HIGH: u32 = 0x4300_0000;
 pub const MMU_ENTRIES: usize = 256;
@@ -103,6 +117,24 @@ pub struct SocBus {
     radio154_ack_seen: u64,
     pub debug: esp_soc::DebugFlags,
     board_edges: bool,
+    /// The LP core hart, pumped from `tick` at LP_HZ (see `pump_lp`). `None` until the first
+    /// PMU wake (HP trigger or LP-timer alarm with the source enabled in PWR1.wakeup_en);
+    /// held in reset again by a chip reboot, where HP firmware reloads and re-runs it.
+    pub lp_cpu: Option<Cpu>,
+    /// HP cycles accumulated toward LP instructions (10 HP cycles = 1 LP cycle)
+    pub(crate) lp_acc: u64,
+    /// The LP core asked PMU to sleep it (PWR1.sleep_req with slp_stall_en): not pumped
+    /// until a wakeup source enabled in PWR1.wakeup_en fires.
+    pub(crate) lp_asleep: bool,
+    /// slp_reset_en sampled when the sleep was taken: wake restarts at the reset vector
+    /// instead of resuming after the sleep request.
+    pub(crate) lp_sleep_reset: bool,
+    /// LP instructions the pump has retired (the end-of-run report's LP figure; `Machine`
+    /// counts only the HP core, so goldens are untouched)
+    pub lp_steps: u64,
+    /// LP UART console stream (slot 3 of `console_take`) is at a line start: the next byte
+    /// gets the `[lp] ` source tag (see `soc.rs`)
+    pub(crate) lp_line_start: bool,
 }
 
 impl SocBus {
@@ -133,7 +165,92 @@ impl SocBus {
             periph: Peripherals::new(mac), code_ver: vec![CODE_EPOCH.fetch_add(1 << 20, std::sync::atomic::Ordering::Relaxed); CODE_PAGES], board: Box::new(esp_soc::NoBoard), uart_pins: false,
             cycles: 0, last_fault: None, irq_dirty: true, ena_latency: Default::default(), uart_busy: false, gpio_events: None,
             radio154_tx: Vec::new(), radio154_ack_seen: 0, debug: Default::default(), board_edges: false,
+            lp_cpu: None, lp_acc: 0, lp_asleep: false, lp_sleep_reset: false, lp_steps: 0, lp_line_start: true,
         }
+    }
+
+    /// A fresh LP hart at its reset vector: the same RV32IMAC core as the HP core (the LP
+    /// toolchain is `-march=rv32imac_zicsr_zifencei`, IDF v5.5.4
+    /// components/ulp/cmake/toolchain-lp-core-riscv.cmake), hartid 1.
+    fn new_lp_cpu() -> Cpu {
+        let mut c = Cpu::new_rv32imac();
+        c.hartid = 1;
+        c.vec_always = true;   // start.S writes mtvec mode 0; entry 30 is the IRQ handler anyway
+        c.pc = LP_RESET_VECTOR;
+        c
+    }
+
+    /// LP start/wake transitions, evaluated at pump boundaries: a PMU HP trigger (raw bit,
+    /// PWR1.wakeup_en bit 0) or an LP-timer alarm (raw bit, wakeup_en bit 4) powers the core
+    /// up from held, or wakes it from sleep — restarting at the reset vector when slp_reset_en
+    /// was set at sleep entry, resuming in place otherwise. LP UART/IO/ETM wakeups have no
+    /// modelled source yet.
+    fn lp_wake_check(&mut self) {
+        let pmu = &self.periph.pmu;
+        let hp_wake = pmu.lp_wakeup_en & 1 != 0 && pmu.lp_int_raw & (1 << 31) != 0;
+        let tim_wake = pmu.lp_wakeup_en & (1 << 4) != 0 && self.periph.lpsys.lp_raw & (1 << 31) != 0;
+        if let Some(cpu) = &mut self.lp_cpu {
+            if self.lp_asleep && (hp_wake || tim_wake) {
+                self.lp_asleep = false;
+                self.periph.pmu.lp_int_raw |= 1 << 20;   // LP_CPU_WAKEUP
+                if self.lp_sleep_reset {
+                    Cpu::reset(cpu);
+                    cpu.pc = LP_RESET_VECTOR;
+                }
+            }
+        } else if hp_wake || tim_wake {
+            self.lp_cpu = Some(Self::new_lp_cpu());
+            self.lp_asleep = false;
+            self.periph.pmu.lp_int_raw |= 1 << 20;
+        }
+        self.periph.pmu.lp_stall = self.lp_asleep;
+        self.periph.pmu.lp_waiti = self.lp_cpu.as_ref().is_some_and(|c| c.waiting);
+    }
+
+    /// Run the LP core for this tick's share of its 16 MHz clock: one LP instruction per
+    /// CPU_HZ / LP_HZ HP cycles, with the fractional remainder carried across ticks. The
+    /// hart is taken out of the bus for the pump (its own accesses re-enter through `Bus`)
+    /// and put back before returning; a `sleep_req` the LP core writes mid-pump stops the
+    /// pump at the next instruction boundary. Nothing here runs while the LP core is held
+    /// or asleep, so an unused LP core costs one `Option` test per tick.
+    fn pump_lp(&mut self, hp_cycles: u64) {
+        self.lp_wake_check();
+        if self.lp_cpu.is_none() || self.lp_asleep { return; }
+        self.lp_acc += hp_cycles;
+        let steps = self.lp_acc / (crate::periph::CPU_HZ / LP_HZ);
+        self.lp_acc %= crate::periph::CPU_HZ / LP_HZ;
+        let mut left = steps.min(u32::MAX as u64) as u32;
+        let mut cpu = self.lp_cpu.take().unwrap();
+        while left > 0 {
+            // Single interrupt vector (SOC_LP_CORE_SINGLE_INTERRUPT_VECTOR, IDF v5.5.4
+            // components/soc/esp32c6/include/soc/soc_caps.h): every LP source routes to
+            // mtvec + 4*30. The core gates on mstatus.MIE itself; presentation additionally
+            // requires mie bit 30, which is also what lets WFI wake on a pending source.
+            let src = self.periph.lp_interrupt_source();
+            cpu.set_irq(if src != 0 && cpu.mie & (1 << 30) != 0 { Some(30) } else { None });
+            if cpu.waiting && cpu.irq.is_none() {
+                // WFI with nothing pending: the LP clock runs on (mcycle keeps counting)
+                // but no instruction retires.
+                cpu.advance_cycles(left);
+                break;
+            }
+            let before = cpu.insn_count;
+            let (used, _trap) = cpu.run(self, left);
+            self.lp_steps += cpu.insn_count - before;
+            left -= used.min(left);
+            if used == 0 { break; }
+            if self.periph.pmu.sleep_req {
+                self.periph.pmu.sleep_req = false;
+                if self.periph.pmu.slp_stall_en() {
+                    self.lp_asleep = true;
+                    self.lp_sleep_reset = self.periph.pmu.slp_reset_en();
+                    break;
+                }
+            }
+        }
+        self.periph.pmu.lp_waiti = cpu.waiting;
+        self.periph.pmu.lp_stall = self.lp_asleep;
+        self.lp_cpu = Some(cpu);
     }
 
     /// Decoded code may no longer match anything: after changing memory or the MMU from outside
@@ -273,6 +390,13 @@ impl SocBus {
         let old_ena = ena_port.map_or(0, |i| self.periph.uart[i].int_ena);
         let old_drive = (self.periph.gpio.enable, self.periph.gpio.out);
         self.periph.write32(a, v);
+        // PMU HP_LP_CPU_COMM pulses (IDF v5.5.4 hal/lp_core_ll.h `lp_core_ll_hp_wake_lp` and
+        // ulp_lp_core_utils.c `ulp_lp_core_wakeup_main_processor`): an HP trigger latches the
+        // LP-side SW raw (the same bit that wakes a sleeping LP core from the pump's wake
+        // check), an LP trigger latches the HP-side SW raw behind interrupt source 13. Both
+        // cores share the raw latches; each side clears only its own through INT_CLR.
+        if self.periph.pmu.hp_trigger { self.periph.pmu.hp_trigger = false; self.periph.pmu.lp_int_raw |= 1 << 31; }
+        if self.periph.pmu.lp_trigger { self.periph.pmu.lp_trigger = false; self.periph.pmu.hp_int_raw |= 1 << 29; }
         if matches!(a & !0xfff, 0x6009_0000 | 0x6009_1000) && self.board.uses_gpio_waveform() {
             self.board.gpio_waveform_at(self.cycles, esp_soc::pins::ChipPins::C6.routes(&self.periph.gpio, &self.periph.io_mux));
         }
@@ -873,6 +997,10 @@ impl Bus for SocBus {
         self.cycles += cycles as u64;
         if self.uart_busy && self.ena_latency.tick(cycles as u64) { self.irq_dirty = true; }
         self.devices(cycles);
+        // The LP core runs on the device time this tick just delivered (alarms latched in
+        // `devices` are visible to it, and anything it raises reaches the HP core through
+        // the irq_dirty return below).
+        self.pump_lp(cycles as u64);
         u32::from(self.irq_dirty)
     }
     #[inline(always)]

@@ -160,7 +160,7 @@ with the panel, the WS2812 and a BOOT button on the page (its firmware is publis
 | Memory | 512 KB HP SRAM (one address space for code and data), 320 KB mask ROM, 16 KB LP SRAM, a 16 MB flash window through the 256-entry MMU programmed via SPI0's item index/content registers, page size from `MMU_POWER_CTRL` |
 | WiFi | an unmodified ESP-IDF station scans, joins the virtual access point (open or WPA2-PSK), takes a lease and talks to the virtual network or, with `--net nat`, the host's (`--wifi ssid=esp32sim,psk=esp32sim-pass`, as on the S3). The MAC model is `esp32c6/src/wifi.rs` (register map and differences from the S3 in [wifi-c6-plan.md](wifi-c6-plan.md)); the descriptors move in `bus.rs`; the access point, network, pacing and relay are the chips' shared `StationLink` (`esp-soc/src/wifi.rs`). The `wifi_station_c6` golden runs the committed `examples/c6-wifi-station` build in CI; the browser build runs it too (a manifest's `wifi`, without NAT). As an access point the guest is joined by `--wifi-sta`'s virtual station (WPA2, a lease from the guest): `wifi_softap_c6` runs `examples/wifi-softap` built for the C6 |
 | SDIO slave | HINF, SLC and SLCHOST (`esp32c6/src/sdio.rs`) as IDF's sdio_slave driver programs them, and the I/O card a host sees: CMD5/3/7/52/53, the CCCR, FBR and CIS, function 1's registers and FIFO onto the SLC DMA links, the interrupts both ways (source 64). A host reaches it through `SocBus::sdio_command`, `sdio_read_data` and `sdio_write_data`; the P4's co-processor is one ([esp32p4.md](esp32p4.md), "The co-processor"), running ESP-Hosted's slave |
-| Peripherals | UART0/1, USB-Serial/JTAG, systimer, TIMG0/1, GPIO, efuse, SPI0/1 flash controller, SHA/AES/RSA, L1 cache controller, PCR, the LP blocks (LP_CLKRST reset cause, LP_AON store registers and software reset, LP_TIMER, LP_WDT registers), the analog I2C master (regi2c, with the RF block's status the PHY polls), ASSIST_DEBUG's saved PC, hardware RNG; for the board: RMT (the S3 transmitter on the C6's register map), GDMA (three channels, the S3 model behind the C6's layout), GP-SPI2 with its DMA data phases (MOSI from GDMA, MISO into the IN channel of trigger 0); the 802.15.4 MAC: energy detect, TX and RX of whole frames with the timing of the air, its two timers (below) |
+| Peripherals | UART0/1, USB-Serial/JTAG, systimer, TIMG0/1, GPIO, efuse, SPI0/1 flash controller, SHA/AES/RSA, L1 cache controller, PCR, the LP blocks (LP_CLKRST reset cause, LP_AON store registers and software reset, LP_TIMER with alarms, LP_WDT registers, PMU, LP_UART, LPPERI) and the LP core itself (below), the analog I2C master (regi2c, with the RF block's status the PHY polls), ASSIST_DEBUG's saved PC, hardware RNG; for the board: RMT (the S3 transmitter on the C6's register map), GDMA (three channels, the S3 model behind the C6's layout), GP-SPI2 with its DMA data phases (MOSI from GDMA, MISO into the IN channel of trigger 0); the 802.15.4 MAC: energy detect, TX and RX of whole frames with the timing of the air, its two timers (below) |
 
 Peripheral models are **shared with the C3 and S3 through `esp-periph`** where the IP is the same:
 the register-offset comparison of the IDF headers shows UART (the registers the model uses; the
@@ -185,6 +185,59 @@ RISCV_DIS_FILES=/tmp/rom.dis:/tmp/app.dis cargo test -p riscv-rv32 --release -- 
 PCNT (0x60012000, source 62) counts GPIO-matrix input edges in its four units, with limits, thresholds and zero-crossing events.
 
 LEDC models low-speed timers, duty latching, hardware fades (the gamma ranges, written through CHn_GAMMA_WR_ADDR) ending with DUTY_CHNG_END, and GPIO-matrix frequency/duty observation through `--pwm PIN`. Sampled PWM edges are not modelled.
+
+## The LP core
+
+The C6's second hart is a plain RV32IMAC (IDF v5.5.4 `components/ulp/cmake/toolchain-lp-core-riscv.cmake`:
+`-march=rv32imac_zicsr_zifencei`) living in the 16 KB of LP SRAM at `0x5000_0000`, shared with the HP
+core exactly as on silicon — HP firmware loads the LP binary there with ordinary stores
+(`ulp_lp_core_load_binary`), reads back shared variables and spinlock counters from it, and the LP
+program's vectored-code pages are versioned like HP SRAM's. The hart is not a `Machine` core: `bus.rs`
+pumps it from `Bus::tick`, one LP instruction per 10 HP cycles — its 16 MHz LP_FAST clock derived from
+the 160 MHz HP clock (`LP_CORE_CPU_FREQUENCY_HZ` 16 MHz for the default RC_FAST source, IDF v5.5.4
+`components/ulp/lp_core/lp_core/lp_core_utils.c`). `Machine` still reports one core, so HP instruction
+counts and goldens are untouched; the end-of-run report adds the LP instruction total when it ran.
+
+Boot follows the PMU, as IDF's `ulp_lp_core_run` programs it (the C6 has no LP ROM, so there is no ROM
+stage): `PMU_LP_CPU_PWR1.wakeup_en` (bit 0 = HP CPU, bit 4 = LP timer, IDF v5.5.4 `pmu_reg.h`,
+`hal/lp_core_ll.h`) selects the wake sources, and a write to `PMU_HP_LP_CPU_COMM` bit 31
+(`lp_core_ll_hp_wake_lp`) both powers the hart up at its reset vector — LP SRAM + 0x80, after the
+128-byte vector table (`ulp/ld/lp_core_riscv.ld`) — and latches the LP-side SW interrupt
+(`PMU_HP_SW_TRIGGER_INT_RAW`, bit 31 of the LP `INT_RAW` at +0x16c), which is the interrupt
+`ulp_lp_core_sw_intr_trigger` sends. In the other direction, COMM bit 30
+(`ulp_lp_core_wakeup_main_processor`) latches the HP-side SW raw (bit 29 at +0x15c), which reaches
+the HP core as interrupt source 13 (`ETS_PMU_INTR_SOURCE`) when enabled — so an LP trigger wakes an
+HP core waiting in `wfi` (light sleep) through the ordinary interrupt path. Deep-sleep wake by the LP
+core is **not** modelled: the C6 deep-sleep entry goes through the ROM stub and its own wakeup-cause
+path, which this model does not reproduce; the raw latch is set either way.
+
+Interrupts to the LP core use its single vector (`SOC_LP_CORE_SINGLE_INTERRUPT_VECTOR`): every source
+routes to `mtvec + 4*30`, and `LPPERI.interrupt_source` at `0x600B2820` carries the dispatch bits —
+LP timer (bit 3), LP UART (bit 2) and PMU (bit 5) are modelled; LP IO, LP I2C and modem (bits 0, 1, 4)
+have no source yet. LP_TIMER is the existing always-on counter plus its two alarm targets: a match
+latches both the HP raw (SOC_WAKEUP, source 7) and the LP raw (alarm), each side clearing through its
+own `INT_CLR`. A `sleep_req` (PWR1 bit 31, as `ulp_lp_core_halt` writes) with `slp_stall_en` parks the
+hart until an enabled wake source fires — restarting at the reset vector when `slp_reset_en` was set
+(the `ulp_lp_core_run` default), resuming in place otherwise. LP_WDT stays register RAM.
+
+`lp_core_printf` has both of its silicon routes here: with `CONFIG_ULP_HP_UART_CONSOLE_PRINT` the LP
+program writes the HP UART FIFO directly (the shared bus view allows it, as silicon does), and through
+the LP UART at `0x600B1400` its bytes arrive on console slot 3 — the slot the generic code labels
+`uart2`, since the C6 has no HP UART2 — with an `[lp] ` tag at each line start so the source is visible
+in the captured stream. LP UART receive is empty (no host input is routed there, so LP-UART RX wakeup
+is deferred), as are LP IO/GPIO wakeup, LP I2C, the LP_WDT's interrupt to the LP core, and the
+`fast_mem_mux` power-down semantics `ulp_lp_core_run` programs while the HP core is awake (register
+RAM only). Machine function stubs/probes and instruction observers see the HP core only — the LP hart
+is pumped inside the bus tick, below that layer. A chip reset holds the LP core in reset — LP RAM and the LP_TIMER state survive, the fresh
+PMU has no wakeup enabled — and HP firmware reloads and re-runs it each boot, as IDF examples do.
+
+IDF's `examples/system/ulp/lp_core/interrupt` and `.../inter_cpu_critical_section` (IDF v5.5.4, built
+for `esp32c6`) run end to end: the first prints `Triggered 10 interrupts on the LP-Core, LP-Core
+received 10 interrupts` from ten HP→LP PMU software interrupts counted in LP RAM; the second's LP
+program prints through the HP UART (`CONFIG_ULP_HP_UART_CONSOLE_PRINT=y`) and the shared spinlock
+counter reaches 200000 (`HP CPU's increment ends, shared counter = 200000`). `esp32c6/tests/lp_core.rs`
+pins the same paths register-by-register, plus the LP-timer alarm interrupt, timer-wake restarts, and
+the LP→HP wake from `wfi`.
 
 ## The 802.15.4 MAC (`esp32c6/src/radio.rs`)
 
@@ -462,7 +515,7 @@ no display.
   registers the bootloader would have set up are not preset; ROM boot is the tested path.
 - **Watchdogs.** The LP_WDT is register RAM and never fires. The TIMG watchdogs run their stage ladder and raise the stage interrupt (INT bit 1 here); reset stages set a flag the SoC does not poll yet.
 - **WiFi** beyond one station: legacy rates only, no power save, no TSF.
-- **BLE, the LP core** — nothing of that radio or the second core is modelled. The
+- **BLE** — nothing of that radio is modelled (the LP core is, above). The
   802.15.4 MAC sends, receives, acknowledges and filters (above), sends a guest's own
   generated version-2 enhanced ACK when it notifies (CSL/link-metric IEs included) and
   synthesises one with the frame-pending bit when it does not, does energy-based CCA, and
@@ -470,5 +523,5 @@ no display.
   the guest's software, as on silicon).
 - **Peripherals on demand**: GDMA, I2C, SPI2, RMT, ADC, TWAI, PARL_IO. Each shows up as an
   unknown register with `--log-periph` the moment a firmware wants it. The registers hello_world
-  still touches without a model are PMU, IO_MUX, HP_SYSTEM, APB_SARADC and a few LP blocks —
-  all of them configuration the firmware only writes and reads back.
+  still touches without a model are the PMU power tables, IO_MUX, HP_SYSTEM, APB_SARADC and a few
+  LP blocks — all of them configuration the firmware only writes and reads back.
