@@ -1489,14 +1489,17 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *
     // cumulative-from-zero copy cost grew linearly with cell duration and
     // churned the WASM heap on long I2S cells). The bank itself is allowed
     // to head-trim via capture() once the consumer is cursor-based.
-    let (pcm, _rate) = emu.m.bus().audio();
-    let frames = emu.m.bus().audio_frames();
-    let base = frames.saturating_sub(pcm.len() as u64);
-    let prev = match state(e) { Some(s) => s.i2s_cursor[port as usize], None => return 0 };
-    let (start, n) = i2s_window(base, pcm.len(), prev, cap as usize / 2);
+    let (base, start, n, chunk) = {
+        let frames = emu.m.bus().audio_frames();
+        let (pcm, _rate) = emu.m.bus().audio();
+        let base = frames.saturating_sub(pcm.len() as u64);
+        let prev = match state(e) { Some(s) => s.i2s_cursor[port as usize], None => return 0 };
+        let (start, n) = i2s_window(base, pcm.len(), prev, cap as usize / 2);
+        (base, start, n, pcm[start..start + n].to_vec())
+    };
     // SAFETY: the caller supplies a writable buffer of `cap` bytes.
     let out = unsafe { std::slice::from_raw_parts_mut(ptr, n * 2) };
-    for (i, sample) in pcm[start..start + n].iter().enumerate() {
+    for (i, sample) in chunk.iter().enumerate() {
         out[i * 2..i * 2 + 2].copy_from_slice(&sample.to_le_bytes());
     }
     if let Some(mut s) = state(e) {
@@ -1506,7 +1509,7 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *
         use std::sync::atomic::{AtomicU32, Ordering};
         static DBG: AtomicU32 = AtomicU32::new(0);
         if DBG.fetch_add(1, Ordering::Relaxed) < 12 {
-            crate::log(&format!("[i2stake] port={} bank={} base={} start={} n={} rate={}", port, pcm.len(), base, start, n, _rate));
+            crate::log(&format!("[i2stake] port={} base={} start={} n={}", port, base, start, n));
         }
     }
     n as u32
