@@ -792,10 +792,10 @@ impl BridgeBoard {
     pub fn new(inner: Board, state: Arc<Mutex<BridgeState>>) -> Self { Self { inner, state } }
 
     fn spi_reply(&self, host: u8, tx: &[u8], rx_len: usize) -> Option<Vec<u8>> {
-        self.spi_reply_cs(host, tx, rx_len, None)
+        self.spi_reply_cs(host, tx, rx_len, None, None)
     }
 
-    fn spi_reply_cs(&self, host: u8, tx: &[u8], rx_len: usize, cs_gpio: Option<u8>) -> Option<Vec<u8>> {
+    fn spi_reply_cs(&self, host: u8, tx: &[u8], rx_len: usize, cs_gpio: Option<u8>, mask_hit: Option<u8>) -> Option<Vec<u8>> {
         let mut s = BridgeState::lock(&self.state);
         if !s.spi.contains_key(&host) { return None; }
         // Stamp the DC level at the exact transfer instant when the host
@@ -819,7 +819,12 @@ impl BridgeBoard {
         // for state/telemetry, but its staged replies are not consumed.
         if let Some(cs) = cs_gpio {
             if let Some(slave) = s.spi_slaves.get_mut(&(host, cs)) {
-                let rx = slave.exchange(tx, rx_len, true);
+                // CS framing: reset byte framing on release. Mask-hit is the
+                // truthful assertion signal; under the sole-candidate
+                // fallback (mask miss) treat dispatch as asserted so framing
+                // state persists across the burst (SD idle-clock case).
+                let asserted = match mask_hit { Some(m) => m == cs, None => cs_gpio == Some(cs) };
+                let rx = slave.exchange(tx, rx_len, asserted);
                 return Some(rx);
             }
         }
@@ -901,7 +906,8 @@ impl BoardModel for BridgeBoard {
             // entirely (observed: SD/MFRC replies stayed on the lagged
             // JS queue). When exactly one candidate is registered for the
             // host there is no ambiguity — use it for dispatch/stamping.
-            if best.is_none() {
+            let mask_hit = best;
+            let chosen = if best.is_none() {
                 let mut only: Option<u8> = None;
                 for &(h, cs) in s.spi_slaves.keys().chain(s.spi_dc.keys()) {
                     if h != host { continue; }
@@ -912,7 +918,8 @@ impl BoardModel for BridgeBoard {
                     }
                 }
                 only
-            } else { best }
+            } else { best };
+            (chosen, mask_hit)
         };
         { // TEMP diagnostic: first transfers of each board (remove after diagnosis)
             let mut s = BridgeState::lock(&self.state);
@@ -921,7 +928,7 @@ impl BoardModel for BridgeBoard {
                 crate::log(&format!("[spidbg] host={} cs={:?} pinscs={:#x} dc={} slaves={}", host, cs_gpio, pins.cs, s.spi_dc.len(), s.spi_slaves.len()));
             }
         }
-        self.spi_reply_cs(host, tx, rx_len, cs_gpio).unwrap_or_else(|| self.inner.spi_transfer_pins(host, pins, tx, rx_len))
+        self.spi_reply_cs(host, tx, rx_len, cs_gpio, mask_hit).unwrap_or_else(|| self.inner.spi_transfer_pins(host, pins, tx, rx_len))
     }
     fn uses_uart_pins(&self) -> bool { self.inner.uses_uart_pins() }
     fn uart_tx(&mut self, cycle: VirtualCycle, route: UartRoute, byte: u8) { self.inner.uart_tx(cycle, route, byte); }
