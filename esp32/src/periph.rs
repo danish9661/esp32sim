@@ -225,6 +225,11 @@ pub struct ClassicGpio {
     // Derived on pad/configuration changes, never by the IRQ polling path.
     level_pins: u64,
     level_status: u64,
+    /// Bus cycle stamped by SocBus::store before each write; recorded
+    /// alongside `gpio.changes` so flush can deliver per-change cycles
+    /// instead of one flush-time stamp for the whole batch.
+    pub(crate) now: u64,
+    pub(crate) change_cycles: Vec<u64>,
     irq_routes: [u64; 4],
     #[cfg(test)]
     level_refreshes: usize,
@@ -246,6 +251,8 @@ impl ClassicGpio {
             rtc_pads: 0,
             level_pins: 0,
             level_status: 0,
+            now: 0,
+            change_cycles: Vec::new(),
             irq_routes: [0; 4],
             #[cfg(test)]
             level_refreshes: 0,
@@ -344,6 +351,7 @@ impl ClassicGpio {
             let now = self.driven(pin);
             if now != was {
                 self.gpio.changes.push((pin as u8, now.unwrap_or(false)));
+                self.change_cycles.push(self.now);
                 changed = true;
             }
         }

@@ -166,6 +166,7 @@ impl SocBus {
         }
     }
     fn store(&mut self, a: u32, bytes: &[u8]) -> Result<(), Fault> {
+        self.periph.gpio.now = self.cycles;
         if Self::is_periph(a) {
             let mut value = [0; 4];
             value[..bytes.len()].copy_from_slice(bytes);
