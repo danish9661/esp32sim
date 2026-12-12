@@ -313,7 +313,15 @@ impl SocBus {
     #[inline]
     pub(crate) fn i2s_step(&mut self, cycles: u64) {
         for port in 0..2 {
-            if !self.periph.i2s[port].clock_enabled || !self.periph.i2s[port].dma.running { continue; }
+            if !self.periph.i2s[port].clock_enabled { continue; }
+            // TX capture must not hide behind the RX DMA gate: TX-only
+            // channels never start INLINK, so dma.running stays false while
+            // OUTLINK frames are due every step.
+            if self.periph.i2s[port].tx_running && !self.periph.i2s[port].camera_mode {
+                let frames = self.periph.i2s[port].inner.frames_due(cycles);
+                if frames > 0 { self.i2s_tx_capture(port, frames); }
+            }
+            if !self.periph.i2s[port].dma.running { continue; }
             #[cfg(test)] { self.periph.i2s[port].step_calls += 1; }
             // Pin-routed sources live on controller 0, as on the other chips.
             let mut bank = self.periph.i2s[0].inner.take_pcm_bank();
@@ -336,14 +344,6 @@ impl SocBus {
             self.periph.i2s[port].dma = dma;
             self.periph.i2s[port].inner.recycle_rx_buffer(data);
             self.irq_dirty |= irq;
-            // TX: consume due frames from the OUTLINK chain into the PCM
-            // bank. Without this the classic host tap saw zero frames
-            // (RX had a step, TX had none). S3 captures in GDMA-out
-            // completion; classic OUTLINK is its own DMA block.
-            if self.periph.i2s[port].tx_running && !self.periph.i2s[port].camera_mode {
-                let frames = self.periph.i2s[port].inner.frames_due(cycles);
-                if frames > 0 { self.i2s_tx_capture(port, frames); }
-            }
         }
     }
 }
