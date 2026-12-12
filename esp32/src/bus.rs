@@ -166,6 +166,7 @@ impl SocBus {
         }
     }
     fn store(&mut self, a: u32, bytes: &[u8]) -> Result<(), Fault> {
+        self.periph.gpio.now = self.cycles;
         if Self::is_periph(a) {
             let mut value = [0; 4];
             value[..bytes.len()].copy_from_slice(bytes);
@@ -422,11 +423,24 @@ impl SocBus {
     fn flush_gpio(&mut self) {
         if self.periph.gpio.gpio.changes.is_empty() { return; }
         let changes = std::mem::take(&mut self.periph.gpio.gpio.changes);
+        let cycles = std::mem::take(&mut self.periph.gpio.change_cycles);
+        let stamped = cycles.len() == changes.len();
         if let Some(events) = &mut self.gpio_events {
-            for &(pin, level) in &changes { events.push((self.cycles, pin, level)); }
+            for (i, &(pin, level)) in changes.iter().enumerate() {
+                events.push((if stamped { cycles[i] } else { self.cycles }, pin, level));
+            }
         }
         if self.pins_active {
-            self.board.gpio_output_at(self.cycles, &changes, self.periph.gpio.gpio.enable, self.periph.gpio.gpio.out);
+            // Per-change cycles: batch-flush timestamps collapse sub-slice
+            // pulses (OneWire slots measured lowUs=0). Fall back to the
+            // flush stamp only if the parallel vec ever desyncs.
+            if stamped {
+                for (i, &(pin, level)) in changes.iter().enumerate() {
+                    self.board.gpio_output_at(cycles[i], &[(pin, level)], self.periph.gpio.gpio.enable, self.periph.gpio.gpio.out);
+                }
+            } else {
+                self.board.gpio_output_at(self.cycles, &changes, self.periph.gpio.gpio.enable, self.periph.gpio.gpio.out);
+            }
             self.deliver_board_inputs();
         }
     }
@@ -447,6 +461,16 @@ impl SocBus {
             if let Some((pin, inverted)) = self.periph.gpio.output_pin(crate::rmt::SIGNAL0 + channel) {
                 if inverted { for bit in &mut bits { *bit = !*bit; } }
                 if self.pins_active { self.board.rmt_frame(pin, &bits); }
+            }
+        }
+        // TX waveform as GPIO pad edges: bit-banged protocols started by an
+        // RMT pulse (e.g. DHT22 start via rmtWrite) are invisible to host
+        // models unless the level changes reach gpio_output_at stamped.
+        for (cycle, channel, level) in std::mem::take(&mut self.periph.rmt.edges) {
+            if let Some((pin, inverted)) = self.periph.gpio.output_pin(crate::rmt::SIGNAL0 + channel) {
+                if self.pins_active {
+                    self.board.gpio_output_at(cycle, &[(pin, level ^ inverted)], self.periph.gpio.gpio.enable, self.periph.gpio.gpio.out);
+                }
             }
         }
     }

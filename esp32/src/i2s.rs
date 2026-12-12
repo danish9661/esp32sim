@@ -41,7 +41,17 @@ pub struct ClassicI2s {
     pub(crate) step_calls: u64,
     camera_capable: bool,
     pub(crate) camera: Option<Box<crate::camera_dma::Capture>>,
-    camera_mode: bool,
+    pub(crate) camera_mode: bool,
+    /// OUTLINK TX DMA cursor (descriptor addr / consumed bytes / running).
+    tx_desc: u32,
+    tx_pos: u32,
+    pub(crate) tx_running: bool,
+    pub(crate) tx_dbg_calls: u64,
+    pub(crate) tx_dbg_due: u64,
+    pub(crate) tx_dbg_ok: u32,
+    /// Active TX slots and container bytes per sample, set by sync().
+    tx_slots: u32,
+    tx_container: u32,
 }
 impl Default for ClassicI2s { fn default() -> Self { Self::new() } }
 impl ClassicI2s {
@@ -54,7 +64,8 @@ impl ClassicI2s {
         ram.write(0x24, 64);
         ram.write(0x60, LC_CONF_RESET);
         Self { inner: I2s::new(CPU_HZ), ram, dma: esp_periph::gdma::GdmaInCh { conf1: LC_CONF_RESET & CHECK_OWNER, ..Default::default() }, clock_enabled: false,
-            #[cfg(test)] step_calls: 0, camera_capable: port == 0, camera: None, camera_mode: false }
+            #[cfg(test)] step_calls: 0, camera_capable: port == 0, camera: None, camera_mode: false,
+            tx_desc: 0, tx_pos: 0, tx_running: false, tx_dbg_calls: 0, tx_dbg_due: 0, tx_dbg_ok: 0, tx_slots: 2, tx_container: 2 }
     }
     /// RXEOF_NUM (0x24) in words: IDF v5.5.4 hal/esp32/include/hal/i2s_ll.h:639-643.
     pub(crate) fn rx_eof_words(&self) -> u32 { self.ram.read(0x24) }
@@ -110,6 +121,17 @@ impl ClassicI2s {
         let msb_right = conf & (1 << 17) != 0;
         let mask = match channel { 1 | 2 => if (channel == 1) == msb_right { 2 } else { 1 }, _ => 3 };
         Device::write(&mut self.inner, 0x50, (1 << 16) | mask);
+        // TX side of the same clocking: forward TX_CONF (TX_START drives the
+        // shared model's tx_running/frames_due) and synthesize TX_CONF1 so
+        // sample_bytes()/bytes_per_frame match the classic sample width.
+        // Classic 24-bit samples ride in 32-bit FIFO words (see RX note).
+        // Classic TX_START is bit 4 (i2s_reg.h); the shared model polls
+        // bit 2 (S3 layout). Translate so tx_running()/frames_due work.
+        let tx_conf_raw = self.ram.read(0x24);
+        Device::write(&mut self.inner, 0x24, (tx_conf_raw & !(1 << 4)) | ((tx_conf_raw >> 4) & 1) << 2);
+        Device::write(&mut self.inner, 0x2c, (bits.max(1) - 1) << 13);
+        self.tx_slots = mask.count_ones().max(1);
+        self.tx_container = if bits == 24 { 4 } else { (bits / 8).max(1) };
         // Shared RX_CONF bit 0 RX_RESET <- CONF bit 1; bit 1 RX_FIFO_RESET <- CONF bit 3 (CONF
         // bit 2 is TX_FIFO_RESET); bit 2 RX_START <- bit 5; bit 3 RX_SLAVE_MOD <- bit 7.
         // Classic keeps a 24-bit sample in a 32-bit word (i2s_ll.h:676-680 sets RX_FIFO_MOD 2;
@@ -183,7 +205,20 @@ impl Device for ClassicI2s {
                 if value & (3 << 29) != 0 { self.dma.desc = 0x3ff0_0000 | (value & 0xfffff); self.dma.buf_pos = 0; self.dma.rx_eof_pos = 0; self.dma.running = true; }
             }
             0x60 => self.dma.conf1 = value & CHECK_OWNER,
-            8 | 0x2c | 0xa8 | 0xac | 0xb0 => self.sync(),
+            // I2S_OUT_LINK (0x30): START bit29 / RESTART bit30 / STOP bit28,
+            // ADDR [19:0] — mirror IN_LINK (0x34) handling for TX.
+            0x30 => {
+                self.tx_dbg_calls += 1;
+                self.tx_dbg_due = value as u64;
+                if value & (1 << 28) != 0 { self.tx_running = false; }
+                if value & (1 << 29) != 0 || value & (1 << 30) != 0 {
+                    self.tx_desc = 0x3ff0_0000 | (value & 0xfffff);
+                    self.tx_pos = 0;
+                    self.tx_running = true;
+                    self.ram.write(off, value & !(1 << 29));
+                }
+            }
+            8 | 0x24 | 0x2c | 0xa8 | 0xac | 0xb0 => self.sync(),
             _ => {}
         }
         WriteEffect::NONE
@@ -227,10 +262,74 @@ impl SocBus {
             i2s.camera = Some(Box::new(crate::camera_dma::Capture::armed(self.cycles)));
         }
     }
+    /// Walk the classic OUTLINK descriptor chain consuming `frames` due TX
+    /// frames, decoding each frame's first (left) sample into the shared
+    /// PCM bank. Descriptor format mirrors the GDMA walker (dw0 size[11:0]
+    /// length[23:12] suc_eof[30] owner[31], dw1 buf, dw2 next); a consumed
+    /// suc_eof descriptor raises OUT_EOF (INT_RAW bit 12).
+    fn i2s_tx_capture(&mut self, port: usize, frames: u32) {
+        let (mut desc, mut pos, slots, container) = {
+            let p = &self.periph.i2s[port];
+            (p.tx_desc, p.tx_pos, p.tx_slots.max(1) as usize, p.tx_container.max(1) as usize)
+        };
+        let bpf = slots * container;
+        let mut want = frames as usize;
+        let mut samples: Vec<i16> = Vec::new();
+        let mut eof = false;
+        let mut guard = 0;
+        while want > 0 && guard < 4096 {
+            guard += 1;
+            let Ok((_, d)) = self.read_dma_descriptor(desc) else { break };
+            if !d.owner_dma { break; }
+            let avail = (d.length.saturating_sub(pos) as usize) / bpf;
+            let take = avail.min(want);
+            if take > 0 {
+                let start = d.buf + pos;
+                let nbytes = take * bpf;
+                let Some(range) = dma_range(start, nbytes) else { break };
+                let chunk: Vec<u8> = self.dram[range].to_vec();
+                for f in 0..take {
+                    let b = f * bpf;
+                    samples.push(if container == 1 {
+                        i16::from(chunk[b] as i8) << 8
+                    } else {
+                        i16::from_le_bytes([chunk[b + container - 2], chunk[b + container - 1]])
+                    });
+                }
+                pos += nbytes as u32;
+                want -= take;
+            }
+            if pos >= d.length {
+                if d.eof { eof = true; }
+                if d.next == 0 { break; }
+                desc = d.next;
+                pos = 0;
+            } else if take == 0 {
+                break;
+            }
+        }
+        let p = &mut self.periph.i2s[port];
+        p.tx_desc = desc;
+        p.tx_pos = pos;
+        if !samples.is_empty() { p.tx_dbg_ok += 1; p.inner.capture(&samples); }
+        if eof {
+            p.inner.int_raw |= 1 << 12; // I2S_OUT_EOF_INT_RAW
+            self.irq_dirty = true;
+        }
+    }
+
     #[inline]
     pub(crate) fn i2s_step(&mut self, cycles: u64) {
         for port in 0..2 {
-            if !self.periph.i2s[port].clock_enabled || !self.periph.i2s[port].dma.running { continue; }
+            if !self.periph.i2s[port].clock_enabled { continue; }
+            // TX capture must not hide behind the RX DMA gate: TX-only
+            // channels never start INLINK, so dma.running stays false while
+            // OUTLINK frames are due every step.
+            if self.periph.i2s[port].tx_running && !self.periph.i2s[port].camera_mode {
+                let frames = self.periph.i2s[port].inner.frames_due(cycles);
+                if frames > 0 { self.i2s_tx_capture(port, frames); }
+            }
+            if !self.periph.i2s[port].dma.running { continue; }
             #[cfg(test)] { self.periph.i2s[port].step_calls += 1; }
             // Pin-routed sources live on controller 0, as on the other chips.
             let mut bank = self.periph.i2s[0].inner.take_pcm_bank();
