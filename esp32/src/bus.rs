@@ -449,6 +449,16 @@ impl SocBus {
                 if self.pins_active { self.board.rmt_frame(pin, &bits); }
             }
         }
+        // TX waveform as GPIO pad edges: bit-banged protocols started by an
+        // RMT pulse (e.g. DHT22 start via rmtWrite) are invisible to host
+        // models unless the level changes reach gpio_output_at stamped.
+        for (cycle, channel, level) in std::mem::take(&mut self.periph.rmt.edges) {
+            if let Some((pin, inverted)) = self.periph.gpio.output_pin(crate::rmt::SIGNAL0 + channel) {
+                if self.pins_active {
+                    self.board.gpio_output_at(cycle, &[(pin, level ^ inverted)], self.periph.gpio.gpio.enable, self.periph.gpio.gpio.out);
+                }
+            }
+        }
     }
     fn run_spi(&mut self) {
         self.periph.spi_exec = false;

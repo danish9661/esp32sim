@@ -36,6 +36,12 @@ pub struct ClassicRmt {
     ena: u32,
     pub clock_enabled: bool,
     pub outputs: Vec<(usize, bool)>,
+    /// Stamped pad-level changes (cycle, channel, level) for host models:
+    /// RMT TX waveform must reach GPIO-edge consumers (DHT22 start pulse
+    /// is RMT-generated), which the `done` bits alone cannot express.
+    pub edges: Vec<(u64, usize, bool)>,
+    now: u64,
+    stamp: u64,
     pub done: Vec<(usize, Vec<bool>)>,
     pub tx_count: u64,
     #[cfg(test)]
@@ -66,6 +72,9 @@ impl ClassicRmt {
             ena: 0,
             clock_enabled: false,
             outputs: (0..CHANNELS).map(|n| (n, false)).collect(),
+            edges: Vec::new(),
+            now: 0,
+            stamp: 0,
             done: Vec::new(),
             tx_count: 0,
             #[cfg(test)] tick_calls: 0,
@@ -91,6 +100,10 @@ impl ClassicRmt {
         self.clock_enabled && self.regs.read(0x20) & (1 << 30) == 0
     }
     fn level(&mut self, n: usize, level: bool) {
+        if self.ch[n].level != level {
+            self.edges.push((self.stamp, n, level));
+            if self.edges.len() > 65536 { self.edges.drain(..self.edges.len() - 65536); }
+        }
         self.ch[n].level = level;
         self.outputs.push((n, level));
     }
@@ -121,6 +134,8 @@ impl ClassicRmt {
     }
 
     fn advance(&mut self, n: usize, mut ticks: u64) {
+        let entry = ticks;
+        let base = self.now;
         while self.ch[n].running {
             if ticks < self.ch[n].remaining {
                 self.ch[n].remaining -= ticks;
@@ -143,6 +158,7 @@ impl ClassicRmt {
                 if words == 0 || words > self.mem.len() {
                     self.error(n, 1 << 29);
                     self.ch[n].running = false;
+                    self.stamp = base + (entry - ticks);
                     self.idle(n);
                     break;
                 }
@@ -152,6 +168,7 @@ impl ClassicRmt {
                     } else {
                         self.error(n, 1 << 29);
                         self.ch[n].running = false;
+                        self.stamp = base + (entry - ticks);
                         self.idle(n);
                         break;
                     }
@@ -163,6 +180,7 @@ impl ClassicRmt {
             let half = (self.ch[n].symbol >> (16 * self.ch[n].phase)) as u16;
             self.ch[n].phase += 1;
             let duration = u64::from(half & 0x7fff) * self.divider(n);
+            self.stamp = base + (entry - ticks);
             self.level(n, half & 0x8000 != 0);
             if duration == 0 {
                 self.finish(n);
@@ -240,11 +258,13 @@ impl Device for ClassicRmt {
     }
     fn tick(&mut self, ticks: u64) {
         #[cfg(test)] { self.tick_calls += 1; }
+        self.stamp = self.now;
         if self.powered() {
             for n in 0..CHANNELS {
                 self.advance(n, ticks);
             }
         }
+        self.now += ticks;
     }
     fn has_deadline(&self) -> bool {
         true
