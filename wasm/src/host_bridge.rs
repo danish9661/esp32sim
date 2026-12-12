@@ -165,17 +165,6 @@ struct SdState {
     waddr: u32,
 }
 
-fn crc7_sd(data: &[u8]) -> u8 {
-    let mut crc: u8 = 0;
-    for &b in data {
-        for i in (0..8).rev() {
-            let top = crc >> 6;
-            crc = ((crc << 1) & 0x7f) ^ if (top ^ ((b >> i) & 1)) != 0 { 0x09 } else { 0 };
-        }
-    }
-    crc
-}
-
 fn crc16_sd(data: &[u8]) -> u16 {
     let mut crc: u16 = 0;
     for &b in data {
