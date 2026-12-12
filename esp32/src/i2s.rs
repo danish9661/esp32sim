@@ -46,9 +46,9 @@ pub struct ClassicI2s {
     tx_desc: u32,
     tx_pos: u32,
     tx_running: bool,
-    tx_dbg_calls: u64,
-    tx_dbg_due: u64,
-    tx_dbg_ok: u32,
+    pub(crate) tx_dbg_calls: u64,
+    pub(crate) tx_dbg_due: u64,
+    pub(crate) tx_dbg_ok: u32,
     /// Active TX slots and container bytes per sample, set by sync().
     tx_slots: u32,
     tx_container: u32,
