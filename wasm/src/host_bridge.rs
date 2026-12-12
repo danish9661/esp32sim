@@ -217,6 +217,20 @@ impl BridgeState {
         slot.rx.clear();
         slot.regfile = Some(Regfile { shadow: data[..data.len().min(space)].to_vec(), reg_width, ptr: 0, addr_seen: 0 });
     }
+    /// Merge `data` into the installed register-file shadow at `offset`,
+    /// preserving the guest-visible pointer/address phase (a host model
+    /// refreshing live measurement registers must not reset the pointer
+    /// the guest set with its last write). Returns false when no register
+    /// file is installed for `key`; the merge is truncated at the space.
+    fn update_regfile(&mut self, key: (u8, u8), offset: usize, data: &[u8]) -> bool {
+        let Some(slot) = self.i2c.get_mut(&key) else { return false };
+        let Some(r) = slot.regfile.as_mut() else { return false };
+        let end = offset.saturating_add(data.len()).min(r.space());
+        if offset >= end { return true; }
+        if r.shadow.len() < end { r.shadow.resize(end, 0); }
+        r.shadow[offset..end].copy_from_slice(&data[..end - offset]);
+        true
+    }
 }
 
 struct HostI2cDevice {
@@ -629,6 +643,32 @@ pub unsafe extern "C" fn esp32sim_bridge_i2c_regfile_set(e: *mut Emu, bus: u32, 
     0
 }
 
+/// Merge fresh bytes into an installed register-file shadow at `offset`
+/// without resetting its pointer (see `BridgeState::update_regfile`).
+/// Returns 0 on success, 1 if this emulator was not created with
+/// `esp32sim_new_bridge`, 2 on bad arguments (null `ptr`, `len` 0 or over
+/// 65536, `bus` over 255, `addr` over 127, `offset` at/past the address
+/// space), 3 when no register file is installed for (`bus`, `addr`).
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive access;
+/// `ptr` must be readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_bridge_i2c_regfile_update(e: *mut Emu, bus: u32, addr: u32, offset: u32, ptr: *const u8, len: usize) -> u32 {
+    if bus > 255 || addr > 127 || len == 0 || len > 65_536 || ptr.is_null() { return 2; }
+    // SAFETY: the caller guarantees exclusive access to a live emulator.
+    let emu = unsafe { &mut *e };
+    let Some(shared) = emu.bridge.clone() else { return 1 };
+    // SAFETY: the caller supplies a readable buffer of `len` bytes.
+    let data = unsafe { bytes(ptr, len) };
+    let mut s = BridgeState::lock(&shared);
+    let Some(slot) = s.i2c.get(&(bus as u8, addr as u8)) else { return 3 };
+    let space = slot.regfile.as_ref().map(|r| r.space()).unwrap_or(0);
+    if space == 0 { return 3; }
+    if (offset as usize) >= space { return 2; }
+    if s.update_regfile((bus as u8, addr as u8), offset as usize, data) { 0 } else { 3 }
+}
+
 /// Drain bytes the guest wrote to a bridged I2C device into `ptr`.
 ///
 /// # Safety
@@ -931,6 +971,27 @@ mod tests {
         // A bare read transaction continues where the pointer stopped.
         assert!(d.start(true));
         assert_eq!(d.read(), 0xa3);
+    }
+
+    #[test]
+    fn regfile_update_merges_without_resetting_pointer() {
+        let state = new_state();
+        install_regfile(&state, 1, &[0xa0, 0xa1, 0xa2, 0xa3]);
+        let mut d = reg_device(&state);
+        // Guest sets the pointer to register 2 and reads one byte.
+        assert!(d.start(false));
+        assert!(d.write(2));
+        d.stop();
+        assert!(d.start(true));
+        assert_eq!(d.read(), 0xa2);
+        // Host refreshes registers 0..2 (live measurements) mid-stream:
+        // the pointer (now at 3) and the guest phase must survive.
+        assert!(BridgeState::lock(&state).update_regfile((0, 0x42), 0, &[0xb0, 0xb1, 0xb2]));
+        assert_eq!(d.read(), 0xa3, "pointer preserved across host refresh");
+        d.stop();
+        assert_eq!(read_reg(&mut d, &[0], 3), [0xb0, 0xb1, 0xb2]);
+        // No register file installed -> update reports false.
+        assert!(!BridgeState::lock(&state).update_regfile((0, 0x43), 0, &[1]));
     }
 
     #[test]
