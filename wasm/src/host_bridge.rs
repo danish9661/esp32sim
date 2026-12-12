@@ -1493,7 +1493,7 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *
         let frames = emu.m.bus().audio_frames();
         let (pcm, _rate) = emu.m.bus().audio();
         let base = frames.saturating_sub(pcm.len() as u64);
-        let prev = match state(e) { Some(s) => s.i2s_cursor[port as usize], None => return 0 };
+        let prev = match state(e) { Some(s) => s.i2s_cursor[port as usize], None => { crate::log("[i2sentry] state=None"); return 0; } };
         let (start, n) = i2s_window(base, pcm.len(), prev, cap as usize / 2);
         (base, start, n, pcm[start..start + n].to_vec())
     };
