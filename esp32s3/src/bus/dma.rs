@@ -207,7 +207,13 @@ impl SocBus {
         // back-to-back CPU-mode transfers may not rewrite the start reg
         // while a predecessor is pending — taking() left every later
         // transfer pin-less (S3 MAX7219: only the first register landed).
-        let pins = if host == 2 { self.spi2_pins } else { self.spi3_pins };
+        // CPU-mode sketches may never write the DMA-start reg at all, so
+        // fall back to the live routes when nothing was ever cached.
+        let pins = if host == 2 {
+            self.spi2_pins.or_else(|| self.board.uses_spi_pins().then(|| self.periph.spi2_pins()))
+        } else {
+            self.spi3_pins.or_else(|| self.board.uses_spi_pins().then(|| self.periph.spi3_pins()))
+        };
         let rx = if let Some(pins) = pins {
             self.board.spi_transfer_pins(host, pins, &transfer.tx, transfer.rx_len)
         } else {
