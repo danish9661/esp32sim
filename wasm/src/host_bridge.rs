@@ -1484,6 +1484,13 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *
     if cap < 2 || port > 1 { return 0; }
     // SAFETY: exclusive access is the ABI contract.
     let emu = unsafe { &mut *e };
+    { // TEMP entry diagnostic (remove after I2S diagnosis)
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static DBGE: AtomicU32 = AtomicU32::new(0);
+        if DBGE.fetch_add(1, Ordering::Relaxed) < 12 {
+            crate::log(&format!("[i2sentry] port={} cap={}", port, cap));
+        }
+    }
     // Consume-offset semantics: copy only frames after this port's cursor
     // (O(new samples) per call, independent of bank size — the previous
     // cumulative-from-zero copy cost grew linearly with cell duration and
