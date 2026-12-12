@@ -145,6 +145,479 @@ struct I2cSlot {
     regfile: Option<Regfile>,
 }
 
+
+/// Synchronous SPI slave kinds registerable via
+/// `esp32sim_bridge_spi_slave_set`. Values are the ABI `kind` numbers.
+pub const SPI_SLAVE_MFRC522: u32 = 1;
+pub const SPI_SLAVE_NRF24: u32 = 2;
+pub const SPI_SLAVE_CC1101: u32 = 3;
+pub const SPI_SLAVE_MCP3008: u32 = 4;
+pub const SPI_SLAVE_SD: u32 = 5;
+
+#[derive(Default)]
+struct SdState {
+    image: Vec<u8>,
+    idle: bool,
+    app_cmd: bool,
+    out: VecDeque<u8>,
+    cmd: Vec<u8>,
+    phase: u8, // 0 cmd, 1 write-token, 2 write-data
+    wdata: Vec<u8>,
+    waddr: u32,
+}
+
+fn crc7_sd(data: &[u8]) -> u8 {
+    let mut crc: u8 = 0;
+    for &b in data {
+        for i in (0..8).rev() {
+            let top = crc >> 6;
+            crc = ((crc << 1) & 0x7f) ^ if (top ^ ((b >> i) & 1)) != 0 { 0x09 } else { 0 };
+        }
+    }
+    crc
+}
+
+fn crc16_sd(data: &[u8]) -> u16 {
+    let mut crc: u16 = 0;
+    for &b in data {
+        crc ^= (b as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+fn crc_a_mfrc(data: &[u8]) -> [u8; 2] {
+    let mut crc: u16 = 0x6363;
+    for &b in data {
+        crc ^= b as u16;
+        for _ in 0..8 {
+            if crc & 1 != 0 { crc = (crc >> 1) ^ 0x8408; } else { crc >>= 1; }
+        }
+    }
+    [(crc & 0xff) as u8, (crc >> 8) as u8]
+}
+
+struct SpiSlave {
+    kind: u32,
+    regs: Vec<u8>,
+    fifo_in: VecDeque<u8>,
+    fifo_out: VecDeque<u8>,
+    transceive_active: bool,
+    idx: usize,
+    cs_was_asserted: bool,
+    addr_byte: u8,
+    cmd: u8,
+    status_bits: u8,
+    payload: Vec<u8>,
+    marcstate: u8,
+    cc_ptr: usize,
+    ain_volts: [f32; 8],
+    vref: f32,
+    mcp_code: u16,
+    sd: Option<Box<SdState>>,
+}
+
+impl SpiSlave {
+    fn new(kind: u32, cfg: &[u8]) -> Self {
+        let mut s = SpiSlave {
+            kind,
+            regs: vec![0; 64],
+            fifo_in: VecDeque::new(),
+            fifo_out: VecDeque::new(),
+            transceive_active: false,
+            idx: 0,
+            cs_was_asserted: false,
+            addr_byte: 0,
+            cmd: 0,
+            status_bits: 0,
+            payload: Vec::new(),
+            marcstate: 0x01,
+            cc_ptr: 0,
+            ain_volts: [0.0, 1.0, 2.0, 3.0, 4.0, 1.5, 2.5, 3.5],
+            vref: 5.0,
+            mcp_code: 0,
+            sd: None,
+        };
+        match kind {
+            SPI_SLAVE_MFRC522 => {
+                s.regs[0x37] = 0x92; // VersionReg
+                if cfg.len() >= 4 {
+                    // UID supplied via cfg is mirrored through fifo responses
+                    // computed in mfrc_transceive from the default DEADBEEF;
+                    // cfg UID overrides below in fifo_uid().
+                    s.regs[0x40] = cfg[0];
+                    s.regs[0x41] = cfg[1];
+                    s.regs[0x42] = cfg[2];
+                    s.regs[0x43] = cfg[3];
+                }
+            }
+            SPI_SLAVE_NRF24 => {
+                s.regs[0x00] = 0x08; // CONFIG
+                s.regs[0x01] = 0x3F; // EN_AA
+                s.regs[0x02] = 0x03; // EN_RXADDR
+                s.regs[0x03] = 0x03; // SETUP_AW
+                s.regs[0x04] = 0x03; // SETUP_RETR
+                s.regs[0x05] = 0x02; // RF_CH
+                s.regs[0x06] = 0x0E; // RF_SETUP
+                for i in 0x0A..0x0F { s.regs[i] = 0xE7; }
+                s.regs[0x0B] = 0xC2;
+                s.regs[0x0C] = 0xC3;
+                s.regs[0x0D] = 0xC4;
+                s.regs[0x0E] = 0xC5;
+                s.regs[0x0F] = 0xC6;
+                for i in 0x10..0x15 { s.regs[i] = 0xE7; }
+                s.regs[0x17] = 0x11; // FIFO_STATUS TX_EMPTY|RX_EMPTY
+                s.status_bits = 0x0E;
+            }
+            SPI_SLAVE_CC1101 => {
+                // Datasheet reset defaults for the registers guest libraries
+                // read back during init (Elechouse-style flows).
+                let defaults: [(usize, u8); 12] = [
+                    (0x00, 0x06), (0x01, 0x00), (0x08, 0x3F), (0x09, 0x13),
+                    (0x0A, 0x26), (0x0B, 0x16), (0x0E, 0x58), (0x12, 0x00),
+                    (0x18, 0x16), (0x19, 0x6F), (0x1B, 0x43), (0x23, 0x59),
+                ];
+                for (r, v) in defaults { s.regs[r] = v; }
+            }
+            SPI_SLAVE_MCP3008 => {
+                if cfg.len() >= 36 {
+                    let f = |i: usize| f32::from_le_bytes([cfg[i * 4], cfg[i * 4 + 1], cfg[i * 4 + 2], cfg[i * 4 + 3]]);
+                    s.vref = f(0);
+                    for i in 0..8 { s.ain_volts[i] = f(i + 1); }
+                }
+            }
+            SPI_SLAVE_SD => {
+                s.sd = Some(Box::new(SdState {
+                    image: vec![0u8; 8 << 20],
+                    idle: false,
+                    app_cmd: false,
+                    out: VecDeque::new(),
+                    cmd: Vec::new(),
+                    phase: 0,
+                    wdata: Vec::new(),
+                    waddr: 0,
+                }));
+            }
+            _ => {}
+        }
+        s
+    }
+
+    fn mfrc_uid(&self) -> [u8; 4] {
+        if self.kind == SPI_SLAVE_MFRC522 && self.regs.len() > 0x43 && (self.regs[0x40] != 0 || self.regs[0x41] != 0 || self.regs[0x42] != 0 || self.regs[0x43] != 0) {
+            [self.regs[0x40], self.regs[0x41], self.regs[0x42], self.regs[0x43]]
+        } else {
+            [0xDE, 0xAD, 0xBE, 0xEF]
+        }
+    }
+
+    fn mfrc_transceive(&mut self) {
+        let queued: Vec<u8> = self.fifo_in.drain(..).collect();
+        self.fifo_out.clear();
+        self.transceive_active = true;
+        let uid = self.mfrc_uid();
+        let bcc = uid[0] ^ uid[1] ^ uid[2] ^ uid[3];
+        if queued.len() == 1 && (queued[0] == 0x26 || queued[0] == 0x52) {
+            self.fifo_out.extend([0x04, 0x00]); // ATQA (MIFARE 1K)
+        } else if queued.len() >= 2 && queued[0] == 0x93 && queued[1] == 0x20 {
+            self.fifo_out.extend(uid);
+            self.fifo_out.push_back(bcc);
+        } else if queued.len() >= 2 && queued[0] == 0x93 && queued[1] == 0x70 {
+            let crc = crc_a_mfrc(&[0x08]);
+            self.fifo_out.extend([0x08, crc[0], crc[1]]); // SAK + CRC-A
+        } else if queued.len() >= 1 && queued[0] == 0x50 {
+            // HLTA: no response (TimerIRq only via comirq read path below)
+            self.transceive_active = false;
+            self.regs[0x04] = 0x01;
+            return;
+        } else {
+            // JS-model parity fallback: UID+BCC for any other transceive.
+            self.fifo_out.extend(uid);
+            self.fifo_out.push_back(bcc);
+        }
+        self.regs[0x04] = 0x30; // RxIRq + IdleIRq
+    }
+
+    fn mfrc_write_reg(&mut self, reg: usize, v: u8) {
+        if reg < self.regs.len() { self.regs[reg] = v; }
+        match reg {
+            0x01 => {
+                if v == 0x0C { self.mfrc_transceive(); }
+                else if v == 0x0F {
+                    // SoftReset: clear registers, keep VersionReg.
+                    let ver = self.regs[0x37];
+                    for r in self.regs.iter_mut() { *r = 0; }
+                    self.regs[0x37] = ver;
+                    self.fifo_in.clear();
+                    self.fifo_out.clear();
+                    self.transceive_active = false;
+                } else if v == 0x00 {
+                    self.transceive_active = false;
+                }
+            }
+            0x0A => if v & 0x80 != 0 { self.fifo_in.clear(); self.fifo_out.clear(); },
+            0x09 => self.fifo_in.push_back(v),
+            0x04 => if v == 0x7F { self.regs[0x04] = 0; self.transceive_active = false; },
+            _ => {}
+        }
+    }
+
+    fn mfrc_read_reg(&mut self, reg: usize) -> u8 {
+        match reg {
+            0x04 => {
+                if self.transceive_active { 0x30 } else { self.regs.get(reg).copied().unwrap_or(0) }
+            }
+            0x0A => (self.fifo_out.len() & 0xFF) as u8,
+            0x09 => self.fifo_out.pop_front().unwrap_or(0),
+            0x06 => 0x00,
+            _ => self.regs.get(reg).copied().unwrap_or(0),
+        }
+    }
+
+    fn nrf_status(&self) -> u8 {
+        // RX_DR/TX_DS/MAX_RT shadow bits + RX_P_NO=111 (RX empty) + TX_FULL=0.
+        (self.status_bits & 0x70) | 0x0E
+    }
+
+    fn cc_read_reg(&mut self, reg: usize) -> u8 {
+        match reg {
+            0x30 => 0x00,      // PARTNUM
+            0x31 => 0x14,      // VERSION (CC1101)
+            0x35 => self.marcstate,
+            0x3A | 0x3B => 0x00, // RXBYTES / TXBYTES empty
+            0x3C | 0x3D => 0x00,
+            0x3E | 0x3F => 0x00, // FIFOs empty
+            _ => self.regs.get(reg).copied().unwrap_or(0),
+        }
+    }
+
+    fn cc_strobe(&mut self, op: u8) -> u8 {
+        let before = self.marcstate;
+        match op {
+            0x30 | 0x31 | 0x32 | 0x33 => { self.marcstate = 0x01; } // SCAL* -> IDLE
+            0x34 => { self.marcstate = 0x0D; } // SRX -> RX
+            0x35 => { self.marcstate = 0x01; } // STX -> TX done -> IDLE
+            0x36 => { self.marcstate = 0x01; } // SIDLE
+            0x39 => { self.marcstate = 0x00; } // SPWD -> SLEEP
+            _ => {}
+        }
+        let _ = before;
+        self.marcstate
+    }
+
+    fn sd_exec(sd: &mut SdState) {
+        let cmd = sd.cmd[0] & 0x3F;
+        let arg = u32::from_be_bytes([sd.cmd[1], sd.cmd[2], sd.cmd[3], sd.cmd[4]]);
+        match cmd {
+            0 => { sd.idle = true; sd.out.push_back(0x01); }
+            8 => {
+                sd.out.push_back(0x01);
+                sd.out.push_back(0x00);
+                sd.out.push_back(0x00);
+                sd.out.push_back(0x01);
+                sd.out.push_back((arg & 0xFF) as u8);
+                let crc = crc7_sd(&[0x01, 0x00, 0x00, 0x01, (arg & 0xFF) as u8]);
+                sd.out.push_back((crc << 1) | 1);
+            }
+            55 => { sd.app_cmd = true; sd.out.push_back(if sd.idle { 0x01 } else { 0x00 }); }
+            41 => {
+                sd.app_cmd = false;
+                sd.out.push_back(0x00); // ready immediately (SDHC assumed)
+            }
+            58 => { sd.out.extend([0x00, 0x40, 0xFF, 0x80, 0x00]); }
+            16 => { sd.out.push_back(0x00); }
+            13 => { sd.out.extend([0x00, 0x00]); }
+            9 => {
+                let csd: [u8; 16] = [0x40,0x0E,0x00,0x32,0x5B,0x59,0x00,0x00,0x76,0x7F,0x80,0x0A,0x40,0x00,0x00,0x00];
+                let crc = crc16_sd(&csd);
+                sd.out.push_back(0x00);
+                sd.out.push_back(0xFE);
+                sd.out.extend(csd);
+                sd.out.push_back((crc >> 8) as u8);
+                sd.out.push_back((crc & 0xFF) as u8);
+            }
+            17 => {
+                sd.out.push_back(0x00);
+                sd.out.push_back(0xFE);
+                let off = arg as usize * 512;
+                for i in 0..512 { sd.out.push_back(sd.image.get(off + i).copied().unwrap_or(0)); }
+                let mut block = Vec::with_capacity(512);
+                for i in 0..512 { block.push(sd.image.get(off + i).copied().unwrap_or(0)); }
+                let crc = crc16_sd(&block);
+                sd.out.push_back((crc >> 8) as u8);
+                sd.out.push_back((crc & 0xFF) as u8);
+            }
+            24 => {
+                sd.out.push_back(0x00);
+                sd.phase = 1;
+                sd.waddr = arg;
+                sd.wdata.clear();
+            }
+            12 => { sd.out.push_back(0x00); }
+            _ => { sd.out.push_back(0x05); } // illegal command (R1 bit2 + idle bit)
+        }
+        sd.cmd.clear();
+    }
+
+    /// One clocked byte: consume MOSI, produce MISO for this position.
+    fn byte(&mut self, mosi: u8) -> u8 {
+        match self.kind {
+            SPI_SLAVE_MFRC522 => {
+                let out = if self.idx == 0 {
+                    self.addr_byte = mosi;
+                    self.idx = 1;
+                    0x00
+                } else {
+                    self.idx += 1;
+                    let read = self.addr_byte & 0x80 != 0;
+                    let reg = ((self.addr_byte >> 1) & 0x3F) as usize;
+                    if read { self.mfrc_read_reg(reg) } else { self.mfrc_write_reg(reg, mosi); 0x00 }
+                };
+                out
+            }
+            SPI_SLAVE_NRF24 => {
+                if self.idx == 0 {
+                    self.cmd = mosi;
+                    self.idx = 1;
+                    // FLUSH commands act immediately (JS parity).
+                    if mosi == 0xE1 { self.payload.clear(); }
+                    return self.nrf_status();
+                }
+                self.idx += 1;
+                let masked = self.cmd & 0xE0;
+                let reg = (self.cmd & 0x1F) as usize;
+                if masked == 0x00 {
+                    let r = reg + (self.idx - 2);
+                    if r == 0x07 { return self.nrf_status(); }
+                    return self.regs.get(r).copied().unwrap_or(0);
+                }
+                if masked == 0x20 {
+                    let r = reg + (self.idx - 2);
+                    if r == 0x07 {
+                        self.status_bits &= !(mosi & 0x70);
+                    } else if r < self.regs.len() {
+                        self.regs[r] = mosi;
+                    }
+                    return 0x00;
+                }
+                if self.cmd == 0xA0 {
+                    self.payload.push(mosi);
+                    return 0x00;
+                }
+                0x00
+            }
+            SPI_SLAVE_CC1101 => {
+                if self.idx == 0 {
+                    self.addr_byte = mosi;
+                    self.idx = 1;
+                    self.cc_ptr = (mosi & 0x3F) as usize;
+                    // Strobe: write-access, no burst, addr in strobe range.
+                    if mosi & 0x80 == 0 && mosi & 0x40 == 0 && (mosi & 0x3F) >= 0x30 {
+                        return self.cc_strobe(mosi & 0x3F);
+                    }
+                    return 0xFF;
+                }
+                self.idx += 1;
+                let read = self.addr_byte & 0x80 != 0;
+                let burst = self.addr_byte & 0x40 != 0;
+                let reg = self.cc_ptr;
+                let out = if read {
+                    self.cc_read_reg(reg)
+                } else {
+                    if reg < 0x30 && reg < self.regs.len() { self.regs[reg] = mosi; }
+                    0xFF
+                };
+                if burst { self.cc_ptr += 1; }
+                out
+            }
+            SPI_SLAVE_MCP3008 => {
+                if self.idx == 0 {
+                    let ch = ((mosi >> 4) & 0x07) as usize;
+                    let diff = mosi & 0x08 == 0;
+                    let v = if diff { self.ain_volts[ch] - self.ain_volts[ch ^ 1] } else { self.ain_volts[ch] };
+                    let raw = ((v / self.vref.max(0.001)) * 1023.0).round();
+                    self.mcp_code = raw.clamp(0.0, 1023.0) as u16;
+                    self.idx = 1;
+                    return 0x00;
+                }
+                let pos = self.idx;
+                self.idx += 1;
+                match pos {
+                    1 => (self.mcp_code >> 2) as u8,
+                    2 => ((self.mcp_code & 0x3) << 6) as u8,
+                    _ => 0x00,
+                }
+            }
+            SPI_SLAVE_SD => {
+                let Some(sd) = self.sd.as_deref_mut() else { return 0xFF };
+                let miso = sd.out.pop_front().unwrap_or(0xFF);
+                match sd.phase {
+                    1 => {
+                        if mosi == 0xFE { sd.phase = 2; sd.wdata.clear(); }
+                    }
+                    2 => {
+                        sd.wdata.push(mosi);
+                        if sd.wdata.len() == 514 {
+                            let off = sd.waddr as usize * 512;
+                            let end = off + 512;
+                            if end > sd.image.len() { sd.image.resize(end, 0); }
+                            sd.image[off..end].copy_from_slice(&sd.wdata[..512]);
+                            sd.out.push_back(0x05); // data accepted
+                            for _ in 0..4 { sd.out.push_back(0x00); } // busy
+                            sd.phase = 0;
+                            sd.wdata.clear();
+                        }
+                    }
+                    _ => {
+                        if sd.cmd.is_empty() && mosi == 0xFF {
+                            // idle pad before command start
+                        } else {
+                            sd.cmd.push(mosi);
+                            if sd.cmd.len() == 6 { Self::sd_exec(sd); }
+                        }
+                    }
+                }
+                miso
+            }
+            _ => 0xFF,
+        }
+    }
+
+    fn exchange(&mut self, tx: &[u8], rx_len: usize, cs_asserted: bool) -> Vec<u8> {
+        if !cs_asserted && self.cs_was_asserted {
+            // CS released between transfers: latch per-kind end-of-frame
+            // effects, then re-arm byte framing for the next assertion.
+            if self.kind == SPI_SLAVE_NRF24 && self.cmd == 0xA0 && !self.payload.is_empty() {
+                let _ = std::mem::take(&mut self.payload);
+                self.status_bits |= 0x20; // TX_DS
+            }
+            if self.kind == SPI_SLAVE_SD {
+                if let Some(sd) = self.sd.as_deref_mut() {
+                    if sd.phase == 2 {
+                        // Aborted write: discard partial block.
+                        sd.wdata.clear();
+                    }
+                    sd.phase = 0;
+                    sd.cmd.clear();
+                    sd.out.clear();
+                }
+            }
+            self.idx = 0;
+        }
+        self.cs_was_asserted = cs_asserted;
+        let total = tx.len().max(rx_len);
+        let mut rx = vec![0xFFu8; rx_len];
+        for pos in 0..total {
+            let mosi = tx.get(pos).copied().unwrap_or(0xFF);
+            let miso = self.byte(mosi);
+            if pos < rx_len { rx[pos] = miso; }
+        }
+        rx
+    }
+}
+
 #[derive(Default)]
 struct SpiSlot {
     /// MISO bytes returned to successive guest transfers, padded with 0xff.
@@ -163,6 +636,8 @@ pub struct BridgeState {
     gpio_levels: Vec<bool>,
     /// (host, cs_gpio) -> dc_gpio for per-transaction DC stamping.
     spi_dc: HashMap<(u8, u8), u8>,
+    /// (host, cs_gpio) -> synchronous SPI slave (answered in-engine).
+    spi_slaves: HashMap<(u8, u8), SpiSlave>,
     i2c: HashMap<(u8, u8), I2cSlot>,
     spi: HashMap<u8, SpiSlot>,
     /// Controller-observed transactions, framed at the device callbacks the
@@ -328,6 +803,15 @@ impl BridgeBoard {
             let room = MAX_CAPTURE.saturating_sub(slot.writes.len());
             if room > 0 { slot.writes.extend_from_slice(&tx[..tx.len().min(room)]); }
         }
+        // Synchronous slave (registered per CS): answer in-engine now.
+        // The JS model still receives the MOSI stream via the runner drain
+        // for state/telemetry, but its staged replies are not consumed.
+        if let Some(cs) = cs_gpio {
+            if let Some(slave) = s.spi_slaves.get_mut(&(host, cs)) {
+                let rx = slave.exchange(tx, rx_len, true);
+                return Some(rx);
+            }
+        }
         s.spi_reply_bytes(host, rx_len)
     }
 }
@@ -366,7 +850,7 @@ impl BoardModel for BridgeBoard {
         self.spi_reply(host, tx, rx_len).unwrap_or_else(|| self.inner.spi_transfer(host, tx, rx_len))
     }
     fn uses_spi_pins(&self) -> bool {
-        self.inner.uses_spi_pins() || !BridgeState::lock(&self.state).spi_dc.is_empty()
+        { let s = BridgeState::lock(&self.state); self.inner.uses_spi_pins() || !s.spi_dc.is_empty() || !s.spi_slaves.is_empty() }
     }
     fn spi_transfer_pins(&mut self, host: u8, pins: SpiPins, tx: &[u8], rx_len: usize) -> Vec<u8> {
         // CS asserted = bit set in the low-outputs mask. Pick the lowest
@@ -374,7 +858,7 @@ impl BoardModel for BridgeBoard {
         let cs_gpio = {
             let s = BridgeState::lock(&self.state);
             let mut best: Option<u8> = None;
-            for &(h, cs) in s.spi_dc.keys() {
+            for &(h, cs) in s.spi_dc.keys().chain(s.spi_slaves.keys()) {
                 if h == host && (pins.cs >> cs) & 1 == 1 {
                     best = Some(best.map_or(cs, |b| b.min(cs)));
                 }
@@ -739,6 +1223,36 @@ pub unsafe extern "C" fn esp32sim_bridge_spi_dc_set(e: *mut Emu, host: u32, cs_g
     } else {
         s.spi_dc.insert((host as u8, cs_gpio as u8), dc_gpio as u8);
     }
+    0
+}
+
+
+/// Register (or with kind 0, unregister) a synchronous SPI slave answered
+/// in-engine during the guest transfer on (`host`, `cs_gpio`). Registered
+/// slaves bypass the scripted reply queue: their responses are computed
+/// synchronously per clocked byte, so guest register reads and SD block
+/// polling see correctly aligned replies with no tick-drain lag.
+/// `cfg` is kind-specific: MCP3008 takes 9 x f32le (vref, ch0..ch7 volts);
+/// MFRC522 takes an optional 4-byte UID (default DE AD BE EF); others ignore it.
+/// 0 on success, 1 on bad arguments or a non-bridge emulator.
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive access;
+/// `ptr` must be readable for `len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_bridge_spi_slave_set(e: *mut Emu, host: u32, cs_gpio: u32, kind: u32, ptr: *const u8, len: usize) -> u32 {
+    if !(host == 2 || host == 3) || cs_gpio >= 64 || kind > 5 { return 1; }
+    let Some(mut s) = state(e) else { return 1 };
+    let key = (host as u8, cs_gpio as u8);
+    if kind == 0 {
+        s.spi_slaves.remove(&key);
+        return 0;
+    }
+    // Include the host slot so txn recording (spi_reply_cs contains_key gate)
+    // stays active and MOSI capture keeps flowing to the JS model drain.
+    s.spi.entry(host as u8).or_default();
+    let cfg: &[u8] = if len == 0 || ptr.is_null() { &[] } else { unsafe { bytes(ptr, len) } };
+    s.spi_slaves.insert(key, SpiSlave::new(kind, cfg));
     0
 }
 
