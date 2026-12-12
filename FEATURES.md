@@ -181,12 +181,12 @@ batch on `test/esp32-engfixes`.
 | 6 | iso-mcp3008 SAR conversion | PASS — `iso-mcp3008` browser cell (code 620 = ch2 2.0V/3.3V), re-verified 2026-12-12. |
 | 7 | sd-spi block-phase lag (CMD17/24) | FAIL (re-confirmed 2026-12-12: R58 idle, DR:FF, TOK:5 late) — slave not dispatched; fallback fix `0856f9c0`, re-proof pending. |
 | 8 | SD wild-write host safety | FIXED in code — u64 sector math + 64 MiB cap (`69af8418`); `sd-cap` cell re-proof pending with fallback (cell itself failed on lag, no trap observed). |
-| 9 | epaper-tm1637 TM1637 bytes lost | OPEN — e-paper half PASS (2026-12-12), TM1637 digits still [0,0,0,0] in both combined and isolated cells despite per-slice edge drain (`e023a8eb`). Release-edge synthesis (`7a7687ee`) is in the next build; if still zero, the detector/delivery for CLK/DIO needs a logic-analyzer trace. |
+| 9 | epaper-tm1637 TM1637 bytes lost | FIXED (digits) — release-edge synthesis (`7a7687ee`) restored the ACK-slot DIO edge: `iso-tm1637` PASS and epaper digits [63,6,91,79] correct (2026-12-12). Remaining assert in the combined cell: EPD `ramPointer` expected 4736 got 0 — synth-CS-deassert mid-transfer gating (runner guard `156f7b5a`), re-proof pending. |
 | 10 | onewire-dht: DHT22 timeout | OPEN — `DHT_NOHDR` (2026-12-12). Root cause identified: guest bus release (OE fall) emitted no edge, so the wake-measure never saw the rising edge. Release-edge synthesis `7a7687ee`; re-proof pending. |
 | 11 | onewire-dht: DS18B20 reads 0x00 | OPEN — presence/init OK (`INIT_TX:1 INIT_RX:1`), data slots return 0x00. Same release-edge fix; re-proof pending. |
 | 12 | hc-sr04 echo width (SR:1) | FIXED — `hc-sr04` PASS 2026-12-12 (SR:5800 ×16, echoWidthsUs all 5800) via cycle-accurate slice capping (`e023a8eb`). |
 | 13 | ir-receiver NEC replay | FIXED — `ir-receiver` PASS 2026-12-12 (IR_LEAD:9000,4500, IR_HEX:E0E040BF, 67 edges) via scheduled edge replay (`e023a8eb`). |
-| 14 | neopixel-rmt (RMT TX dropped) | Capture + DIN replay (`53685568` runner, `d756c89b` engine); proof tonight. |
+| 14 | neopixel-rmt (RMT TX dropped) | FIXED — `neopixel-rmt` PASS 2026-12-12 (ring+matrix pixels latched via RMT capture + DIN replay, `53685568`/`d756c89b`). |
 | 15 | i2s-audio (TX tap zero frames) | IMPLEMENTED, proof pending — classic OUTLINK walk added in `i2s_step` (descriptor consume + left-sample decode + `capture()`, OUT_EOF on suc_eof) with TX_CONF forwarding in `sync()`. Pre-fix cell evidence: guest `ENABLE:1 / I2S_FRAMES_SENT`, host `totalFrameCount=0` (classic crate had no `capture()` caller; S3-only GDMA path). C3/C6 `audio()` empty by design (unchanged). |
 | 16 | lib-wifi-scan (gateway) | FIXED — gateway opt-in (`gateway:'1'` board attr) + gateway on :5099; scan/join/HTTP pass. |
 | 17 | lib-ble browser compile | OPEN — browser toolchain link fails `IRAM0 segment data does not fit` for Bluedroid; backend path green (`esp32sc-ble.spec.js`). Partition/linker investigation required. |
