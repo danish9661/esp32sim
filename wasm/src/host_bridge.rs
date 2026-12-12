@@ -628,6 +628,9 @@ pub struct BridgeState {
     /// Last output level per GPIO (index = pin), for SPI DC stamping.
     /// Lazily sized to 64 on first use.
     gpio_levels: Vec<bool>,
+    /// Previous GPIO output-enable mask, to synthesize release edges
+    /// (open-drain bus release reads as a rising edge to host models).
+    gpio_enabled_prev: u64,
     /// (host, cs_gpio) -> dc_gpio for per-transaction DC stamping.
     spi_dc: HashMap<(u8, u8), u8>,
     /// (host, cs_gpio) -> synchronous SPI slave (answered in-engine).
@@ -837,6 +840,21 @@ impl BoardModel for BridgeBoard {
                 s.gpio_levels[pin as usize] = level;
             }
         }
+        // Bus release (output-enable falls) is not a level change, so the
+        // changes list misses it — but open-drain protocols (DHT22,
+        // OneWire) read release as the rising edge that ends the guest's
+        // start pulse. Synthesize it (to pull-up HIGH) at this cycle.
+        let released = s.gpio_enabled_prev & !enabled;
+        if released != 0 {
+            if s.gpio_levels.len() < 64 { s.gpio_levels.resize(64, false); }
+            for pin in 0..64u8 {
+                if (released >> pin) & 1 == 1 && !s.gpio_levels[pin as usize] {
+                    s.edge(cycle, pin, true);
+                    s.gpio_levels[pin as usize] = true;
+                }
+            }
+        }
+        s.gpio_enabled_prev = enabled;
         drop(s);
         self.inner.gpio_output_at(cycle, changes, enabled, output);
     }
