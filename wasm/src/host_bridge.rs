@@ -1473,6 +1473,13 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *
     // Cumulative-from-zero contract: pin the bank before reading it.
     emu.m.bus().keep_audio();
     let (pcm, _rate) = emu.m.bus().audio();
+    { // TEMP diagnostic (remove after I2S diagnosis)
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static DBG: AtomicU32 = AtomicU32::new(0);
+        if DBG.fetch_add(1, Ordering::Relaxed) < 12 {
+            crate::log(&format!("[i2stake] port={} bank={} rate={}", port, pcm.len(), _rate));
+        }
+    }
     let n = pcm.len().min(cap as usize / 2);
     // SAFETY: the caller supplies a writable buffer of `cap` bytes.
     let out = unsafe { std::slice::from_raw_parts_mut(ptr, n * 2) };
