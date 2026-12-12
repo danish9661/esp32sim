@@ -158,7 +158,6 @@ pub const SPI_SLAVE_SD: u32 = 5;
 struct SdState {
     image: Vec<u8>,
     idle: bool,
-    app_cmd: bool,
     out: VecDeque<u8>,
     cmd: Vec<u8>,
     phase: u8, // 0 cmd, 1 write-token, 2 write-data
@@ -292,7 +291,6 @@ impl SpiSlave {
                 s.sd = Some(Box::new(SdState {
                     image: vec![0u8; 8 << 20],
                     idle: false,
-                    app_cmd: false,
                     out: VecDeque::new(),
                     cmd: Vec::new(),
                     phase: 0,
@@ -358,7 +356,7 @@ impl SpiSlave {
                 }
             }
             0x0A => if v & 0x80 != 0 { self.fifo_in.clear(); self.fifo_out.clear(); },
-            0x09 => self.fifo_in.push_back(v),
+            0x09 => { if self.fifo_in.len() < 4096 { self.fifo_in.push_back(v); } },
             0x04 => if v == 0x7F { self.regs[0x04] = 0; self.transceive_active = false; },
             _ => {}
         }
@@ -408,6 +406,7 @@ impl SpiSlave {
     }
 
     fn sd_exec(sd: &mut SdState) {
+        if sd.out.len() > 16384 { sd.out.clear(); }
         let cmd = sd.cmd[0] & 0x3F;
         let arg = u32::from_be_bytes([sd.cmd[1], sd.cmd[2], sd.cmd[3], sd.cmd[4]]);
         match cmd {
@@ -422,9 +421,8 @@ impl SpiSlave {
                 // leaves any extra byte queued, misaligning the next command
                 // (observed CMD58 R1 reading the leftover CRC byte).
             }
-            55 => { sd.app_cmd = true; sd.out.push_back(if sd.idle { 0x01 } else { 0x00 }); }
+            55 => { sd.out.push_back(if sd.idle { 0x01 } else { 0x00 }); }
             41 => {
-                sd.app_cmd = false;
                 sd.out.push_back(0x00); // ready immediately (SDHC assumed)
             }
             58 => { sd.out.extend([0x00, 0x40, 0xFF, 0x80, 0x00]); }
@@ -504,7 +502,7 @@ impl SpiSlave {
                     return 0x00;
                 }
                 if self.cmd == 0xA0 {
-                    self.payload.push(mosi);
+                    if self.payload.len() < 4096 { self.payload.push(mosi); }
                     return 0x00;
                 }
                 0x00
@@ -561,10 +559,16 @@ impl SpiSlave {
                     2 => {
                         sd.wdata.push(mosi);
                         if sd.wdata.len() == 514 {
-                            let off = sd.waddr as usize * 512;
+                            // waddr is guest-controlled: u64 math (no wrap) and a
+                            // hard image cap so a wild CMD24 cannot force a huge
+                            // host allocation or an out-of-range slice panic.
+                            let off = u64::from(sd.waddr) * 512;
                             let end = off + 512;
-                            if end > sd.image.len() { sd.image.resize(end, 0); }
-                            sd.image[off..end].copy_from_slice(&sd.wdata[..512]);
+                            if end <= 64 << 20 {
+                                let (off, end) = (off as usize, end as usize);
+                                if end > sd.image.len() { sd.image.resize(end, 0); }
+                                sd.image[off..end].copy_from_slice(&sd.wdata[..512]);
+                            }
                             sd.out.push_back(0x05); // data accepted
                             for _ in 0..4 { sd.out.push_back(0x00); } // busy
                             sd.phase = 0;
