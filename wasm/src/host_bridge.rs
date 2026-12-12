@@ -623,6 +623,8 @@ struct SpiSlot {
 
 #[derive(Default)]
 pub struct BridgeState {
+    /// Temporary dispatch diagnostic counter (remove after SPI diagnosis).
+    dbg_spi: u32,
     /// (cycle, pin, level); edges without a bus timestamp carry cycle 0.
     edges: VecDeque<(u64, u8, bool)>,
     /// Last output level per GPIO (index = pin), for SPI DC stamping.
@@ -904,6 +906,13 @@ impl BoardModel for BridgeBoard {
                 only
             } else { best }
         };
+        { // TEMP diagnostic: first transfers of each board (remove after diagnosis)
+            let mut s = BridgeState::lock(&self.state);
+            if s.dbg_spi < 12 {
+                s.dbg_spi += 1;
+                crate::log(&format!("[spidbg] host={} cs={:?} pinscs={:#x} dc={} slaves={}", host, cs_gpio, pins.cs, s.spi_dc.len(), s.spi_slaves.len()));
+            }
+        }
         self.spi_reply_cs(host, tx, rx_len, cs_gpio).unwrap_or_else(|| self.inner.spi_transfer_pins(host, pins, tx, rx_len))
     }
     fn uses_uart_pins(&self) -> bool { self.inner.uses_uart_pins() }
