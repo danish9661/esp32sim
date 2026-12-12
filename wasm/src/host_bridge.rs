@@ -418,8 +418,9 @@ impl SpiSlave {
                 sd.out.push_back(0x00);
                 sd.out.push_back(0x01);
                 sd.out.push_back((arg & 0xFF) as u8);
-                let crc = crc7_sd(&[0x01, 0x00, 0x00, 0x01, (arg & 0xFF) as u8]);
-                sd.out.push_back((crc << 1) | 1);
+                // No trailing CRC byte: SdFat reads R1+4 echo bytes only and
+                // leaves any extra byte queued, misaligning the next command
+                // (observed CMD58 R1 reading the leftover CRC byte).
             }
             55 => { sd.app_cmd = true; sd.out.push_back(if sd.idle { 0x01 } else { 0x00 }); }
             41 => {
@@ -638,6 +639,10 @@ pub struct BridgeState {
     spi_dc: HashMap<(u8, u8), u8>,
     /// (host, cs_gpio) -> synchronous SPI slave (answered in-engine).
     spi_slaves: HashMap<(u8, u8), SpiSlave>,
+    /// Completed RMT TX frames (gpio, decoded WS2812 data bits) captured at
+    /// the board callback for the runner's NeoPixel replay; the bridge board
+    /// otherwise drops every frame.
+    rmt_frames: VecDeque<(u8, Vec<bool>)>,
     i2c: HashMap<(u8, u8), I2cSlot>,
     spi: HashMap<u8, SpiSlot>,
     /// Controller-observed transactions, framed at the device callbacks the
@@ -842,7 +847,13 @@ impl BoardModel for BridgeBoard {
         drop(s);
         self.inner.gpio_output_at(cycle, changes, enabled, output);
     }
-    fn rmt_frame(&mut self, pin: u8, bits: &[bool]) { self.inner.rmt_frame(pin, bits); }
+    fn rmt_frame(&mut self, pin: u8, bits: &[bool]) {
+        if !bits.is_empty() {
+            let mut s = BridgeState::lock(&self.state);
+            if s.rmt_frames.len() < 64 { s.rmt_frames.push_back((pin, bits.to_vec())); }
+        }
+        self.inner.rmt_frame(pin, bits);
+    }
     fn spi_tx(&mut self, host: u8, data: &[u8]) {
         if self.spi_reply(host, data, 0).is_none() { self.inner.spi_tx(host, data); }
     }
@@ -1377,12 +1388,47 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_pcm(e: *mut Emu, port: u32, ptr: *c
 ///
 /// # Safety
 /// `e` must point to a live emulator to which the caller has exclusive access;
+/// Drain completed RMT TX frames captured at the board callback. Wire
+/// format per frame: [gpio u8][nbits u32le][bits packed MSB-first]. A frame
+/// is only consumed whole, so a too-small buffer defers it (the runner
+/// allocates generously). Bits are the engine's decoded WS2812 data bits
+/// (one per RMT item, MSB-first per byte), which is all a NeoPixel model
+/// needs to reconstruct the DIN waveform.
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive
+/// access; `ptr` must be writable for `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_bridge_rmt_take(e: *mut Emu, ptr: *mut u8, cap: u32) -> u32 {
+    if cap < 5 || ptr.is_null() { return 0; }
+    let Some(mut s) = state(e) else { return 0 };
+    // SAFETY: the caller supplies a writable buffer of `cap` bytes.
+    let out = unsafe { std::slice::from_raw_parts_mut(ptr, cap as usize) };
+    let mut n = 0usize;
+    while let Some((pin, bits)) = s.rmt_frames.front() {
+        let nb = bits.len();
+        let packed = nb.div_ceil(8);
+        if n + 5 + packed > out.len() { break; }
+        out[n] = *pin;
+        out[n + 1..n + 5].copy_from_slice(&(nb as u32).to_le_bytes());
+        for i in 0..packed { out[n + 5 + i] = 0; }
+        for (i, &b) in bits.iter().enumerate() {
+            if b { out[n + 5 + i / 8] |= 0x80 >> (i % 8); }
+        }
+        n += 5 + packed;
+        s.rmt_frames.pop_front();
+    }
+    n as u32
+}
+
 /// `ptr` must be writable for `cap` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *mut u8, cap: u32) -> u32 {
     if cap < 2 || port > 1 { return 0; }
     // SAFETY: exclusive access is the ABI contract.
     let emu = unsafe { &mut *e };
+    // Cumulative-from-zero contract: pin the bank before reading it.
+    emu.m.bus().keep_audio();
     let (pcm, _rate) = emu.m.bus().audio();
     let n = pcm.len().min(cap as usize / 2);
     // SAFETY: the caller supplies a writable buffer of `cap` bytes.

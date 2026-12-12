@@ -324,7 +324,14 @@ impl esp_soc::SocBus for SocBus {
         self.periph.i2s.get_mut(port).map(|i| i.inner.rx_input())
     }
     fn audio(&self) -> (&[i16], u32) {
-        (&[], 44_100)
+        // Unit 0's TX PCM bank, like the S3: samples the guest DMA'd out.
+        let i2s = &self.periph.i2s[0].inner;
+        (&i2s.pcm, i2s.sample_rate)
+    }
+    fn keep_audio(&mut self) {
+        // The host bridge reads the bank cumulatively from sample 0, so the
+        // head must never be trimmed once capture is requested.
+        for u in &mut self.periph.i2s { u.inner.keep_pcm = true; }
     }
     fn irq_sources_of(&self, core: usize, line: u32) -> Vec<usize> {
         (0..periph::NUM_SOURCES)
