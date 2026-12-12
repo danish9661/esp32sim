@@ -35,7 +35,7 @@ browser cell yet · — not on this chip / not modelled
 | RMT RX (guest receive peripheral) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ |
 | PCNT | ✅ | ⏳ | — | ⏳ | ✅ | ⏳ |
 | MCPWM | ⏳ | ⏳ | — | ⏳ | ⏳ | ⏳ |
-| I2S TX capture | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ |
+| I2S TX capture | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
 | I2S RX stimulus (host→guest) | ⏳ | ⏳ | ⏳ | — | ⏳ | ⏳ |
 | ADC one-shot | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | ADC continuous | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
@@ -122,11 +122,12 @@ bootloader, then the application. ROM images are loaded through
   (`esp32sim_bridge_adc_set`); potentiometer cells pass on classic and
   on S3/C3/C6 (chips spec). Continuous mode is modelled in-engine;
   browser cell pending.
-- **I2S**: classic `audio()` returns unit-0 TX PCM bank (S3 pattern);
-  `bridge_i2s_take` pins the bank (`keep_audio`) because its contract is
-  cumulative-from-zero. RX stimulus enters through `i2s_input`.
-  C3/C6 `audio()` is empty by design (no TX capture wired) — documented
-  in `esp32sim-chips.spec.js`.
+- **I2S**: classic `audio()` returns unit-0 TX PCM bank (S3 pattern) and
+  `bridge_i2s_take` pins it (`keep_audio`, cumulative-from-zero contract);
+  RX stimulus enters through `i2s_input`. Classic TX *capture* is not yet
+  wired (no OUTLINK consumption in the classic crate — see remaining
+  work #15); S3 captures via GDMA-out completion. C3/C6 `audio()` is
+  empty by design — documented in `esp32sim-chips.spec.js`.
 - **PCNT/TWAI**: classic covered by `esp32-pcnt.spec.js` and
   `esp32-twai.spec.js` / `esp32-twai-tx.spec.js`.
 
@@ -183,7 +184,7 @@ batch on `test/esp32-engfixes`.
 | 12 | hc-sr04 echo width (SR:1) | FIXED — `hc-sr04` PASS 2026-12-12 (SR:5800 ×16, echoWidthsUs all 5800) via cycle-accurate slice capping (`e023a8eb`). |
 | 13 | ir-receiver NEC replay | FIXED — `ir-receiver` PASS 2026-12-12 (IR_LEAD:9000,4500, IR_HEX:E0E040BF, 67 edges) via scheduled edge replay (`e023a8eb`). |
 | 14 | neopixel-rmt (RMT TX dropped) | Capture + DIN replay (`53685568` runner, `d756c89b` engine); proof tonight. |
-| 15 | i2s-audio (TX tap zero frames) | Classic bank-backed `audio()` (`d756c89b`); proof tonight. C3/C6 TX capture remains empty by design. |
+| 15 | i2s-audio (TX tap zero frames) | OPEN — classic `audio()` now returns the TX PCM bank and `bridge_i2s_take` pins it (`d756c89b`), but the classic crate never calls `capture()`: TX descriptor consumption exists only on S3's GDMA-out path (`esp32s3/src/bus/dma.rs:409`). Missing piece: classic OUTLINK descriptor walk in `i2s_step` decoding TX buffers into `capture()` (mirror the S3 pattern). Cell evidence 2026-12-12: guest `ENABLE:1 / I2S_FRAMES_SENT`, host `totalFrameCount=0`. C3/C6 `audio()` empty by design (unchanged). |
 | 16 | lib-wifi-scan (gateway) | FIXED — gateway opt-in (`gateway:'1'` board attr) + gateway on :5099; scan/join/HTTP pass. |
 | 17 | lib-ble browser compile | OPEN — browser toolchain link fails `IRAM0 segment data does not fit` for Bluedroid; backend path green (`esp32sc-ble.spec.js`). Partition/linker investigation required. |
 | 18 | lib-webserver browser compile | PARTIAL — siblings resolved (FS+Hash); browser build blocked by core `Network.h` duplicate-symbol conflict (documented, unchanged). |
