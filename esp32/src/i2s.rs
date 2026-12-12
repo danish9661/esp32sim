@@ -41,11 +41,11 @@ pub struct ClassicI2s {
     pub(crate) step_calls: u64,
     camera_capable: bool,
     pub(crate) camera: Option<Box<crate::camera_dma::Capture>>,
-    camera_mode: bool,
+    pub(crate) camera_mode: bool,
     /// OUTLINK TX DMA cursor (descriptor addr / consumed bytes / running).
     tx_desc: u32,
     tx_pos: u32,
-    tx_running: bool,
+    pub(crate) tx_running: bool,
     pub(crate) tx_dbg_calls: u64,
     pub(crate) tx_dbg_due: u64,
     pub(crate) tx_dbg_ok: u32,
