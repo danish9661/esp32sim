@@ -208,6 +208,8 @@ impl Device for ClassicI2s {
             // I2S_OUT_LINK (0x30): START bit29 / RESTART bit30 / STOP bit28,
             // ADDR [19:0] — mirror IN_LINK (0x34) handling for TX.
             0x30 => {
+                self.tx_dbg_calls += 1;
+                self.tx_dbg_due = value as u64;
                 if value & (1 << 28) != 0 { self.tx_running = false; }
                 if value & (1 << 29) != 0 || value & (1 << 30) != 0 {
                     self.tx_desc = 0x3ff0_0000 | (value & 0xfffff);
@@ -324,9 +326,7 @@ impl SocBus {
             // channels never start INLINK, so dma.running stays false while
             // OUTLINK frames are due every step.
             if self.periph.i2s[port].tx_running && !self.periph.i2s[port].camera_mode {
-                self.periph.i2s[port].tx_dbg_calls += 1;
                 let frames = self.periph.i2s[port].inner.frames_due(cycles);
-                self.periph.i2s[port].tx_dbg_due += frames as u64;
                 if frames > 0 { self.i2s_tx_capture(port, frames); }
             }
             if !self.periph.i2s[port].dma.running { continue; }

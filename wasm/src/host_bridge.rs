@@ -212,7 +212,7 @@ impl SpiSlave {
     fn new(kind: u32, cfg: &[u8]) -> Self {
         let mut s = SpiSlave {
             kind,
-            regs: vec![0; 64],
+            regs: vec![0; 128], // MFRC UID shadow lives at 0x40..0x43 (past the 6-bit reg space)
             fifo_in: VecDeque::new(),
             fifo_out: VecDeque::new(),
             transceive_active: false,
