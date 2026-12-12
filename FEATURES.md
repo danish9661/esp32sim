@@ -11,51 +11,52 @@ the unified gateway between them are described in the frontend repo.
 ✅ works (browser-cell evidence named below) · ⏳ modelled in the engine, no
 browser cell yet · — not on this chip / not modelled
 
-| | ESP32 | S3 | C3 | C6 | SC | CAM |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|
-| CPU boot (mask ROM → bootloader → app) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Wireless and network** | | | | | | |
-| Wi-Fi (2.4 GHz) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ✅ |
-| Bluetooth LE | ✅ | ⏳ | ✅ | ⏳ | ✅ | ✅ |
-| Thread / 802.15.4 | — | — | — | ⏳ | — | — |
-| Ethernet | ⏳ | — | — | — | ⏳ | ⏳ |
-| **Buses and storage** | | | | | | |
-| UART · GPIO · timers · watchdogs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| I2C master (bridge slaves + regfiles) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| SPI master | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Bridge SPI slaves (MFRC522/NRF24/CC1101/MCP3008) | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
-| SD card over SPI | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ✅ |
-| SDMMC host | ⏳ | ⏳ | — | — | ⏳ | ✅ |
-| USB Serial/JTAG | — | ⏳ | ⏳ | ⏳ | — | — |
-| USB-OTG (device) | ⏳ | ⏳ | — | — | ⏳ | ⏳ |
-| USB host | — | ⏳ | — | ⏳ | — | — |
-| **Timing and analog** | | | | | | |
-| LEDC (PWM) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| RMT TX → NeoPixel replay | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ |
-| RMT RX (guest receive peripheral) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ |
-| PCNT | ✅ | ⏳ | — | ⏳ | ✅ | ⏳ |
-| MCPWM | ⏳ | ⏳ | — | ⏳ | ⏳ | ⏳ |
-| I2S TX capture | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
-| I2S RX stimulus (host→guest) | ⏳ | ⏳ | ⏳ | — | ⏳ | ⏳ |
-| ADC one-shot | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| ADC continuous | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
-| DAC | ✅ | — | — | — | ✅ | ✅ |
-| Touch sensor | ⏳ | ⏳ | — | — | ⏳ | ⏳ |
-| TWAI (CAN) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ |
-| **Display and camera** | | | | | | |
-| Camera (DVP) | — | ⏳ | — | — | — | ✅ |
-| LCD (i80, RGB) | ⏳ | ⏳ | — | — | ⏳ | ⏳ |
-| **Security** | | | | | | |
-| AES · SHA · RSA | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ |
-| Flash encryption | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
-| **Memory and low power** | | | | | | |
-| PSRAM | ⏳ | ⏳ | — | — | ⏳ | ⏳ |
-| Sleep (light/deep, timer wake) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ |
-| LP / ULP core | ⏳ | — | — | ⏳ | ⏳ | — |
+| | ESP32 | S3 | C3 | C6 | SC | CAM | C5 | S31 |
+|---|:---:|:---:|:---:|:---:|:---:|:---:---|---|
+| CPU boot (mask ROM → bootloader → app) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
+| **Wireless and network** | | | | | | | | |
+| Wi-Fi (2.4 GHz) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ✅  ⏳ | ⏳ |
+| Bluetooth LE | ✅ | ⏳ | ✅ | ⏳ | ✅ | ✅  ⏳ | ⏳ |
+| Thread / 802.15.4 | — | — | — | ⏳ | — | —  ⏳ | ⏳ |
+| Ethernet | ⏳ | — | — | — | ⏳ | ⏳  ⏳ | ⏳ |
+| **Buses and storage** | | | | | | | | |
+| UART · GPIO · timers · watchdogs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
+| I2C master (bridge slaves + regfiles) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
+| SPI master | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
+| Bridge SPI slaves (MFRC522/NRF24/CC1101/MCP3008) | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
+| SD card over SPI | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ✅  ⏳ | ⏳ |
+| SDMMC host | ⏳ | ⏳ | — | — | ⏳ | ✅  ⏳ | ⏳ |
+| USB Serial/JTAG | — | ⏳ | ⏳ | ⏳ | — | —  ⏳ | ⏳ |
+| USB-OTG (device) | ⏳ | ⏳ | — | — | ⏳ | ⏳  ⏳ | ⏳ |
+| USB host | — | ⏳ | — | ⏳ | — | —  ⏳ | ⏳ |
+| **Timing and analog** | | | | | | | | |
+| LEDC (PWM) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
+| RMT TX → NeoPixel replay | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
+| RMT RX (guest receive peripheral) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
+| PCNT | ✅ | ⏳ | — | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
+| MCPWM | ⏳ | ⏳ | — | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
+| I2S TX capture | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
+| I2S RX stimulus (host→guest) | ⏳ | ⏳ | ⏳ | — | ⏳ | ⏳  ⏳ | ⏳ |
+| ADC one-shot | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
+| ADC continuous | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
+| DAC | ✅ | — | — | — | ✅ | ✅  ⏳ | ⏳ |
+| Touch sensor | ⏳ | ⏳ | — | — | ⏳ | ⏳  ⏳ | ⏳ |
+| TWAI (CAN) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
+| **Display and camera** | | | | | | | | |
+| Camera (DVP) | — | ⏳ | — | — | — | ✅  ⏳ | ⏳ |
+| LCD (i80, RGB) | ⏳ | ⏳ | — | — | ⏳ | ⏳  ⏳ | ⏳ |
+| **Security** | | | | | | | | |
+| AES · SHA · RSA | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
+| Flash encryption | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
+| **Memory and low power** | | | | | | | | |
+| PSRAM | ⏳ | ⏳ | — | — | ⏳ | ⏳  ⏳ | ⏳ |
+| Sleep (light/deep, timer wake) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
+| LP / ULP core | ⏳ | — | — | ⏳ | ⏳ | —  ⏳ | ⏳ |
 
 SC is the ESP32-SC board type: it boots the same classic silicon through the
 same bridge (see `tests/e2e/esp32sim-chips.spec.js`, family `openhw-esp32sc`),
 so SC inherits the classic column. CAM is the classic-based camera board.
+C5 and S31 columns are all ⏳: no browser-cell evidence exists for either chip yet.
 
 ## Chips
 
@@ -67,6 +68,8 @@ so SC inherits the classic column. CAM is the classic-based camera board.
 | ESP32-C6 | RISC-V RV32IMAC + LP core, 160 MHz | Wi-Fi 6 and 802.15.4 models present in `esp32c6`; browser cells pending. No DAC. |
 | ESP32-SC | Xtensa LX6 (classic) | Same engine silicon as ESP32 classic via the `openhw-esp32sc` board type. |
 | ESP32-CAM | Xtensa LX6 (classic) + camera | DVP camera DMA/FIFO models (`camera_dma`, `camera_fifo`) plus SD-over-SPI; proven by the `esp32-cam-*` specs. |
+| ESP32-C5 | RISC-V RV32IMAC, single-core | ⏳ No engine crate yet (no `esp32c5` in this tree, no bridge board routing). Arduino core can build C5 firmware (`esp32:esp32:esp32c5`); engine work = new crate cloned from `esp32c6` with C5 memory map/clocks/radio. All matrix cells ⏳ until that lands. |
+| ESP32-S31 | RISC-V RV32IMAFC, dual-core | ⏳ Engine crate present (`esp32s31`, workspace member, wasm board routing `esp32s31`/`s31`, CLI `--chip s31`) but no browser proof cell yet; frontend board type not registered. Proof path: standalone CLI boot (needs IDF/PIO-built images — no Arduino S31 board in the installed core). |
 
 Every chip starts the way a real chip does: mask ROM, second-stage
 bootloader, then the application. ROM images are loaded through
