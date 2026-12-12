@@ -328,9 +328,11 @@ impl esp_soc::SocBus for SocBus {
         let i2s = &self.periph.i2s[0].inner;
         (&i2s.pcm, i2s.sample_rate)
     }
+    fn audio_frames(&self) -> u64 { self.periph.i2s[0].inner.frames_out }
     fn keep_audio(&mut self) {
-        // The host bridge reads the bank cumulatively from sample 0, so the
-        // head must never be trimmed once capture is requested.
+        // The host bridge now consumes the bank by cursor (no pinning
+        // needed there); keep_audio remains for WAV-dump callers that
+        // want every sample retained.
         for u in &mut self.periph.i2s { u.inner.keep_pcm = true; }
     }
     fn irq_sources_of(&self, core: usize, line: u32) -> Vec<usize> {

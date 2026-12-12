@@ -631,6 +631,8 @@ struct SpiSlot {
 pub struct BridgeState {
     /// Temporary dispatch diagnostic counter (remove after SPI diagnosis).
     dbg_spi: u32,
+    /// I2S consume cursors per port (absolute frames_out units).
+    i2s_cursor: [u64; 2],
     /// (cycle, pin, level); edges without a bus timestamp carry cycle 0.
     edges: VecDeque<(u64, u8, bool)>,
     /// Last output level per GPIO (index = pin), for SPI DC stamping.
@@ -1465,26 +1467,47 @@ pub unsafe extern "C" fn esp32sim_bridge_rmt_take(e: *mut Emu, ptr: *mut u8, cap
 }
 
 /// `ptr` must be writable for `cap` bytes.
+/// Consume window over a head-trimmed PCM bank: `base` is the absolute
+/// frame index of bank[0] (frames_out - bank.len()), `cursor` the next
+/// absolute frame the host wants. Returns (start, count) clamped to the
+/// retained window; a cursor behind base (host lagged past the trim)
+/// resyncs to the oldest retained sample.
+fn i2s_window(base: u64, bank_len: usize, cursor: u64, cap_samples: usize) -> (usize, usize) {
+    let cur = cursor.max(base);
+    let start = ((cur - base) as usize).min(bank_len);
+    let avail = bank_len - start;
+    (start, avail.min(cap_samples))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *mut u8, cap: u32) -> u32 {
     if cap < 2 || port > 1 { return 0; }
     // SAFETY: exclusive access is the ABI contract.
     let emu = unsafe { &mut *e };
-    // Cumulative-from-zero contract: pin the bank before reading it.
-    emu.m.bus().keep_audio();
+    // Consume-offset semantics: copy only frames after this port's cursor
+    // (O(new samples) per call, independent of bank size — the previous
+    // cumulative-from-zero copy cost grew linearly with cell duration and
+    // churned the WASM heap on long I2S cells). The bank itself is allowed
+    // to head-trim via capture() once the consumer is cursor-based.
     let (pcm, _rate) = emu.m.bus().audio();
+    let frames = emu.m.bus().audio_frames();
+    let base = frames.saturating_sub(pcm.len() as u64);
+    let prev = match state(e) { Some(s) => s.i2s_cursor[port as usize], None => return 0 };
+    let (start, n) = i2s_window(base, pcm.len(), prev, cap as usize / 2);
+    // SAFETY: the caller supplies a writable buffer of `cap` bytes.
+    let out = unsafe { std::slice::from_raw_parts_mut(ptr, n * 2) };
+    for (i, sample) in pcm[start..start + n].iter().enumerate() {
+        out[i * 2..i * 2 + 2].copy_from_slice(&sample.to_le_bytes());
+    }
+    if let Some(mut s) = state(e) {
+        s.i2s_cursor[port as usize] = base + (start + n) as u64;
+    }
     { // TEMP diagnostic (remove after I2S diagnosis)
         use std::sync::atomic::{AtomicU32, Ordering};
         static DBG: AtomicU32 = AtomicU32::new(0);
         if DBG.fetch_add(1, Ordering::Relaxed) < 12 {
-            crate::log(&format!("[i2stake] port={} bank={} rate={}", port, pcm.len(), _rate));
+            crate::log(&format!("[i2stake] port={} bank={} base={} start={} n={} rate={}", port, pcm.len(), base, start, n, _rate));
         }
-    }
-    let n = pcm.len().min(cap as usize / 2);
-    // SAFETY: the caller supplies a writable buffer of `cap` bytes.
-    let out = unsafe { std::slice::from_raw_parts_mut(ptr, n * 2) };
-    for (i, sample) in pcm.iter().take(n).enumerate() {
-        out[i * 2..i * 2 + 2].copy_from_slice(&sample.to_le_bytes());
     }
     n as u32
 }
@@ -1492,6 +1515,19 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn i2s_window_clamps_to_retained_bank() {
+        // Cursor inside the window: starts mid-bank, capped by caller cap.
+        assert_eq!(i2s_window(1000, 100, 1050, 50), (50, 50));
+        // Cursor behind the trim base (host lagged): resync to oldest.
+        assert_eq!(i2s_window(1000, 100, 990, 50), (0, 50));
+        // Cursor past the end: nothing new.
+        assert_eq!(i2s_window(1000, 100, 1200, 50), (100, 0));
+        // Zero cap and empty bank edge cases.
+        assert_eq!(i2s_window(0, 0, 0, 50), (0, 0));
+        assert_eq!(i2s_window(42, 10, 42, 0), (0, 0));
+    }
 
     #[test]
     fn txn_stream_frames_address_rw_bytes_and_stop() {
