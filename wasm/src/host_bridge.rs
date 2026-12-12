@@ -52,6 +52,13 @@ struct TxnStream {
 
 impl TxnStream {
     fn begin(&mut self, byte0: u8, byte1: u8, read: bool, nack: bool) {
+        self.begin_dc(byte0, byte1, read, nack, None);
+    }
+
+    /// `dc_stamp`: Some(level) records flag bit4 (stamped) + bit3 (DC level)
+    /// so SPI hosts can attribute command-vs-data per transaction at the
+    /// exact transfer instant instead of drain-time heuristics.
+    fn begin_dc(&mut self, byte0: u8, byte1: u8, read: bool, nack: bool, dc_stamp: Option<bool>) {
         self.finish(false, false);
         // Drop the whole pending stream rather than split a record; hosts drain
         // every tick, so this is only reachable when nobody consumes records.
@@ -62,7 +69,8 @@ impl TxnStream {
         let at = self.buf.len();
         let seq = self.seq.wrapping_add(1);
         self.seq = seq;
-        self.buf.extend_from_slice(&[byte0, byte1, u8::from(read), u8::from(nack), 0, 0]);
+        let flags = u8::from(read) | dc_stamp.map_or(0, |lvl| 0x10 | u8::from(lvl) << 3);
+        self.buf.extend_from_slice(&[byte0, byte1, flags, u8::from(nack), 0, 0]);
         self.buf.extend_from_slice(&seq.to_le_bytes());
         self.open = Some(at);
     }
@@ -150,6 +158,11 @@ struct SpiSlot {
 pub struct BridgeState {
     /// (cycle, pin, level); edges without a bus timestamp carry cycle 0.
     edges: VecDeque<(u64, u8, bool)>,
+    /// Last output level per GPIO (index = pin), for SPI DC stamping.
+    /// Lazily sized to 64 on first use.
+    gpio_levels: Vec<bool>,
+    /// (host, cs_gpio) -> dc_gpio for per-transaction DC stamping.
+    spi_dc: HashMap<(u8, u8), u8>,
     i2c: HashMap<(u8, u8), I2cSlot>,
     spi: HashMap<u8, SpiSlot>,
     /// Controller-observed transactions, framed at the device callbacks the
@@ -279,13 +292,21 @@ impl BridgeBoard {
     pub fn new(inner: Board, state: Arc<Mutex<BridgeState>>) -> Self { Self { inner, state } }
 
     fn spi_reply(&self, host: u8, tx: &[u8], rx_len: usize) -> Option<Vec<u8>> {
+        self.spi_reply_cs(host, tx, rx_len, None)
+    }
+
+    fn spi_reply_cs(&self, host: u8, tx: &[u8], rx_len: usize, cs_gpio: Option<u8>) -> Option<Vec<u8>> {
         let mut s = BridgeState::lock(&self.state);
         if !s.spi.contains_key(&host) { return None; }
+        // Stamp the DC level at the exact transfer instant when the host
+        // registered a (cs -> dc) mapping: drain-time heuristics misread
+        // phases that straddle tick slices (tight cmd/dat sketches).
+        let dc_stamp = cs_gpio.and_then(|cs| s.spi_dc.get(&(host, cs)).map(|&dc| s.gpio_levels.get(dc as usize).copied().unwrap_or(false)));
         // One controller USR transfer is one SPI transaction. Record its real
         // boundary (host, requested MISO length, MOSI bytes) before consuming
         // the scripted reply queue.
         let stream = s.spi_txns.entry(host).or_default();
-        stream.begin(host, rx_len.min(255) as u8, rx_len > 0, false);
+        stream.begin_dc(host, rx_len.min(255) as u8, rx_len > 0, false, dc_stamp);
         for &b in tx { stream.byte(b); }
         stream.finish(true, false);
         {
@@ -301,13 +322,25 @@ impl BoardModel for BridgeBoard {
     fn name(&self) -> &'static str { "host-bridge" }
     fn gpio_changes(&mut self, changes: &[(u8, bool)]) {
         let mut s = BridgeState::lock(&self.state);
-        for &(pin, level) in changes { s.edge(0, pin, level); }
+        for &(pin, level) in changes {
+            s.edge(0, pin, level);
+            if (pin as usize) < 64 {
+                if s.gpio_levels.len() < 64 { s.gpio_levels.resize(64, false); }
+                s.gpio_levels[pin as usize] = level;
+            }
+        }
         drop(s);
         self.inner.gpio_changes(changes);
     }
     fn gpio_output_at(&mut self, cycle: VirtualCycle, changes: &[(u8, bool)], enabled: u64, output: u64) {
         let mut s = BridgeState::lock(&self.state);
-        for &(pin, level) in changes { s.edge(cycle, pin, level); }
+        for &(pin, level) in changes {
+            s.edge(cycle, pin, level);
+            if (pin as usize) < 64 {
+                if s.gpio_levels.len() < 64 { s.gpio_levels.resize(64, false); }
+                s.gpio_levels[pin as usize] = level;
+            }
+        }
         drop(s);
         self.inner.gpio_output_at(cycle, changes, enabled, output);
     }
@@ -318,9 +351,23 @@ impl BoardModel for BridgeBoard {
     fn spi_transfer(&mut self, host: u8, tx: &[u8], rx_len: usize) -> Vec<u8> {
         self.spi_reply(host, tx, rx_len).unwrap_or_else(|| self.inner.spi_transfer(host, tx, rx_len))
     }
-    fn uses_spi_pins(&self) -> bool { self.inner.uses_spi_pins() }
+    fn uses_spi_pins(&self) -> bool {
+        self.inner.uses_spi_pins() || !BridgeState::lock(&self.state).spi_dc.is_empty()
+    }
     fn spi_transfer_pins(&mut self, host: u8, pins: SpiPins, tx: &[u8], rx_len: usize) -> Vec<u8> {
-        self.spi_reply(host, tx, rx_len).unwrap_or_else(|| self.inner.spi_transfer_pins(host, pins, tx, rx_len))
+        // CS asserted = bit set in the low-outputs mask. Pick the lowest
+        // registered CS present in the mask (deterministic for shared buses).
+        let cs_gpio = {
+            let s = BridgeState::lock(&self.state);
+            let mut best: Option<u8> = None;
+            for &(h, cs) in s.spi_dc.keys() {
+                if h == host && (pins.cs >> cs) & 1 == 1 {
+                    best = Some(best.map_or(cs, |b| b.min(cs)));
+                }
+            }
+            best
+        };
+        self.spi_reply_cs(host, tx, rx_len, cs_gpio).unwrap_or_else(|| self.inner.spi_transfer_pins(host, pins, tx, rx_len))
     }
     fn uses_uart_pins(&self) -> bool { self.inner.uses_uart_pins() }
     fn uart_tx(&mut self, cycle: VirtualCycle, route: UartRoute, byte: u8) { self.inner.uart_tx(cycle, route, byte); }
@@ -631,6 +678,27 @@ pub unsafe extern "C" fn esp32sim_bridge_spi_set(e: *mut Emu, host: u32, ptr: *c
     // SAFETY: the caller supplies a readable buffer of `len` bytes.
     let data = unsafe { bytes(ptr, len) };
     s.spi_append(host as u8, data);
+    0
+}
+
+/// Register the DC GPIO for SPI transfers under (`host`, `cs_gpio`): every
+/// subsequent transaction record for that chip-select carries flag bit4
+/// (stamped) + bit3 (DC level at the transfer instant), letting hosts
+/// attribute command vs data exactly instead of drain-time heuristics.
+/// `dc_gpio` >= 64 clears the mapping. 0 on success, 1 on bad arguments or
+/// an emulator not created with `esp32sim_new_bridge`.
+///
+/// # Safety
+/// `e` must point to a live emulator to which the caller has exclusive access.
+#[no_mangle]
+pub unsafe extern "C" fn esp32sim_bridge_spi_dc_set(e: *mut Emu, host: u32, cs_gpio: u32, dc_gpio: u32) -> u32 {
+    if !(host == 2 || host == 3) || cs_gpio >= 64 { return 1; }
+    let Some(mut s) = state(e) else { return 1 };
+    if dc_gpio >= 64 {
+        s.spi_dc.remove(&(host as u8, cs_gpio as u8));
+    } else {
+        s.spi_dc.insert((host as u8, cs_gpio as u8), dc_gpio as u8);
+    }
     0
 }
 
