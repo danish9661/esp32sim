@@ -122,7 +122,10 @@ impl ClassicI2s {
         // shared model's tx_running/frames_due) and synthesize TX_CONF1 so
         // sample_bytes()/bytes_per_frame match the classic sample width.
         // Classic 24-bit samples ride in 32-bit FIFO words (see RX note).
-        Device::write(&mut self.inner, 0x24, self.ram.read(0x24));
+        // Classic TX_START is bit 4 (i2s_reg.h); the shared model polls
+        // bit 2 (S3 layout). Translate so tx_running()/frames_due work.
+        let tx_conf_raw = self.ram.read(0x24);
+        Device::write(&mut self.inner, 0x24, (tx_conf_raw & !(1 << 4)) | ((tx_conf_raw >> 4) & 1) << 2);
         Device::write(&mut self.inner, 0x2c, (bits.max(1) - 1) << 13);
         self.tx_slots = mask.count_ones().max(1);
         self.tx_container = if bits == 24 { 4 } else { (bits / 8).max(1) };
