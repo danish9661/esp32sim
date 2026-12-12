@@ -46,7 +46,6 @@ pub struct ClassicI2s {
     tx_desc: u32,
     tx_pos: u32,
     tx_running: bool,
-    dbg_tx: u32,
     /// Active TX slots and container bytes per sample, set by sync().
     tx_slots: u32,
     tx_container: u32,
@@ -63,7 +62,7 @@ impl ClassicI2s {
         ram.write(0x60, LC_CONF_RESET);
         Self { inner: I2s::new(CPU_HZ), ram, dma: esp_periph::gdma::GdmaInCh { conf1: LC_CONF_RESET & CHECK_OWNER, ..Default::default() }, clock_enabled: false,
             #[cfg(test)] step_calls: 0, camera_capable: port == 0, camera: None, camera_mode: false,
-            tx_desc: 0, tx_pos: 0, tx_running: false, dbg_tx: 0, tx_slots: 2, tx_container: 2 }
+            tx_desc: 0, tx_pos: 0, tx_running: false, tx_slots: 2, tx_container: 2 }
     }
     /// RXEOF_NUM (0x24) in words: IDF v5.5.4 hal/esp32/include/hal/i2s_ll.h:639-643.
     pub(crate) fn rx_eof_words(&self) -> u32 { self.ram.read(0x24) }
@@ -304,10 +303,6 @@ impl SocBus {
         let p = &mut self.periph.i2s[port];
         p.tx_desc = desc;
         p.tx_pos = pos;
-        if p.dbg_tx < 12 {
-            p.dbg_tx += 1;
-            crate::log(&format!("[i2stx] port={} frames={} desc={:#x} pos={} samples={} running={}", port, frames, desc, pos, samples.len(), p.tx_running));
-        }
         if !samples.is_empty() { p.inner.capture(&samples); }
         if eof {
             p.inner.int_raw |= 1 << 12; // I2S_OUT_EOF_INT_RAW
