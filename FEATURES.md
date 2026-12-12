@@ -23,9 +23,9 @@ browser cell yet · — not on this chip / not modelled
 | UART · GPIO · timers · watchdogs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | I2C master (bridge slaves + regfiles) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SPI master | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Bridge SPI slaves (MFRC522/NRF24/CC1101/MCP3008) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ |
-| SD card over SPI | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ✅ |
-| SDMMC host | ✅ | ⏳ | — | — | ✅ | ✅ |
+| Bridge SPI slaves (MFRC522/NRF24/CC1101/MCP3008) | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
+| SD card over SPI | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ✅ |
+| SDMMC host | ⏳ | ⏳ | — | — | ⏳ | ✅ |
 | USB Serial/JTAG | — | ⏳ | ⏳ | ⏳ | — | — |
 | USB-OTG (device) | ⏳ | ⏳ | — | — | ⏳ | ⏳ |
 | USB host | — | ⏳ | — | ⏳ | — | — |
@@ -171,12 +171,12 @@ batch on `test/esp32-engfixes`.
 |---|------|--------|
 | 1 | iso-ili9341 guest stall (tight sketch) | DC stamps were never registered (bare-`w` ReferenceError in `wireBusBridges`, swallowed). Fixed in runner `59bedd98`; tight-sketch proof pending tonight (probe4). |
 | 2 | iso-st7735 DC attribution | FIXED — CS-persist command state + DC carry (emu `cd3023d`, runner `4d5226e3`). |
-| 3 | spi-c MFRC522 MISO (VersionReg 0xFF) | Synchronous in-engine slave (`d8435115`); proof pending tonight. |
-| 4 | spi-c NRF24L01 STATUS/CONFIG | Synchronous slave; proof pending tonight. Main-session overlap risk: Arduino hardware-CS (GPIO5) may shadow manual CSN in the engine low-outputs mask — if tonight fails, dispatch must prefer the manually asserted CS. |
-| 5 | spi-c CC1101 MARCSTATE | Synchronous slave; proof pending tonight. |
-| 6 | iso-mcp3008 SAR conversion | PASS (isolated, pre-batch); regression tonight. |
-| 7 | sd-spi block-phase lag (CMD17/24) | In-engine SD slave; proof (`SD_BAD:0`) pending tonight. |
-| 8 | SD wild-write host safety | FIXED — u64 sector math + 64 MiB cap (`69af8418`); regression cell `sd-cap` tonight. |
+| 3 | spi-c MFRC522 MISO (VersionReg 0xFF) | Synchronous slave implemented (`d8435115`) but dispatch stayed on the lagged JS queue 2026-12-12 (CS mask miss); single-candidate fallback (`0856f9c0`) — re-proof pending. |
+| 4 | spi-c NRF24L01 STATUS/CONFIG | Same dispatch path as #3; re-proof pending with fallback. |
+| 5 | spi-c CC1101 MARCSTATE | Same dispatch path as #3; re-proof pending with fallback. |
+| 6 | iso-mcp3008 SAR conversion | PASS — `iso-mcp3008` browser cell (code 620 = ch2 2.0V/3.3V), re-verified 2026-12-12. |
+| 7 | sd-spi block-phase lag (CMD17/24) | FAIL (re-confirmed 2026-12-12: R58 idle, DR:FF, TOK:5 late) — slave not dispatched; fallback fix `0856f9c0`, re-proof pending. |
+| 8 | SD wild-write host safety | FIXED in code — u64 sector math + 64 MiB cap (`69af8418`); `sd-cap` cell re-proof pending with fallback (cell itself failed on lag, no trap observed). |
 | 9 | epaper-tm1637 TM1637 bytes lost | Per-slice edge drain + cycle-accurate slice capping (`e023a8eb`); proof tonight. |
 | 10 | onewire-dht: DHT22 timeout | Responder scheduling via `schedQueue` slice caps; proof tonight. |
 | 11 | onewire-dht: DS18B20 reads 0x00 | Same scheduling path (OneWire slots); proof tonight. |
