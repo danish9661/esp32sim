@@ -333,6 +333,10 @@ impl esp_soc::SocBus for SocBus {
         let p = &self.periph.i2s[0];
         (p.tx_dbg_calls, p.tx_dbg_due, p.tx_dbg_ok)
     }
+    fn i2s_state_debug(&self) -> u32 {
+        let p = &self.periph.i2s[0];
+        (p.clock_enabled as u32) | ((p.tx_running as u32) << 1) | ((p.camera_mode as u32) << 2) | ((p.inner.tx_running() as u32) << 3)
+    }
     fn keep_audio(&mut self) {
         // The host bridge now consumes the bank by cursor (no pinning
         // needed there); keep_audio remains for WAV-dump callers that

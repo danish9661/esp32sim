@@ -1517,7 +1517,7 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *
         static DBG: AtomicU32 = AtomicU32::new(0);
         if DBG.fetch_add(1, Ordering::Relaxed) < 12 {
             let dbg = emu.m.bus().i2s_tx_debug();
-            crate::log(&format!("[i2stake] port={} base={} start={} n={} txcalls={} txdue={} txok={}", port, base, start, n, dbg.0, dbg.1, dbg.2));
+            crate::log(&format!("[i2stake] port={} base={} start={} n={} txcalls={} txdue={} txok={} state={:#x}", port, base, start, n, dbg.0, dbg.1, dbg.2, emu.m.bus().i2s_state_debug()));
         }
     }
     n as u32
