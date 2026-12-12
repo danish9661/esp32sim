@@ -423,11 +423,24 @@ impl SocBus {
     fn flush_gpio(&mut self) {
         if self.periph.gpio.gpio.changes.is_empty() { return; }
         let changes = std::mem::take(&mut self.periph.gpio.gpio.changes);
+        let cycles = std::mem::take(&mut self.periph.gpio.change_cycles);
+        let stamped = cycles.len() == changes.len();
         if let Some(events) = &mut self.gpio_events {
-            for &(pin, level) in &changes { events.push((self.cycles, pin, level)); }
+            for (i, &(pin, level)) in changes.iter().enumerate() {
+                events.push((if stamped { cycles[i] } else { self.cycles }, pin, level));
+            }
         }
         if self.pins_active {
-            self.board.gpio_output_at(self.cycles, &changes, self.periph.gpio.gpio.enable, self.periph.gpio.gpio.out);
+            // Per-change cycles: batch-flush timestamps collapse sub-slice
+            // pulses (OneWire slots measured lowUs=0). Fall back to the
+            // flush stamp only if the parallel vec ever desyncs.
+            if stamped {
+                for (i, &(pin, level)) in changes.iter().enumerate() {
+                    self.board.gpio_output_at(cycles[i], &[(pin, level)], self.periph.gpio.gpio.enable, self.periph.gpio.gpio.out);
+                }
+            } else {
+                self.board.gpio_output_at(self.cycles, &changes, self.periph.gpio.gpio.enable, self.periph.gpio.gpio.out);
+            }
             self.deliver_board_inputs();
         }
     }
