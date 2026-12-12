@@ -1516,7 +1516,8 @@ pub unsafe extern "C" fn esp32sim_bridge_i2s_take(e: *mut Emu, port: u32, ptr: *
         use std::sync::atomic::{AtomicU32, Ordering};
         static DBG: AtomicU32 = AtomicU32::new(0);
         if DBG.fetch_add(1, Ordering::Relaxed) < 12 {
-            crate::log(&format!("[i2stake] port={} base={} start={} n={}", port, base, start, n));
+            let dbg = emu.m.bus().i2s_tx_debug();
+            crate::log(&format!("[i2stake] port={} base={} start={} n={} txcalls={} txdue={} txok={}", port, base, start, n, dbg.0, dbg.1, dbg.2));
         }
     }
     n as u32

@@ -296,6 +296,8 @@ pub trait SocBus: Bus {
     /// The default is what `audio` holds, right for a chip that keeps all of it; a chip whose
     /// capture drops its oldest samples counts the dropped ones too.
     fn audio_frames(&self) -> u64 { self.audio().0.len() as u64 }
+    /// TEMP diagnostic counters for the classic TX capture hunt (remove after).
+    fn i2s_tx_debug(&self) -> (u64, u64, u32) { (0, 0, 0) }
     /// Keep every captured sample from now on (`--wav`).
     fn keep_audio(&mut self) {}
     fn camera_frames(&self) -> u64 { 0 }

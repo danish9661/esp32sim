@@ -329,6 +329,10 @@ impl esp_soc::SocBus for SocBus {
         (&i2s.pcm, i2s.sample_rate)
     }
     fn audio_frames(&self) -> u64 { self.periph.i2s[0].inner.frames_out }
+    fn i2s_tx_debug(&self) -> (u64, u64, u32) {
+        let p = &self.periph.i2s[0];
+        (p.tx_dbg_calls, p.tx_dbg_due, p.tx_dbg_ok)
+    }
     fn keep_audio(&mut self) {
         // The host bridge now consumes the bank by cursor (no pinning
         // needed there); keep_audio remains for WAV-dump callers that
