@@ -867,7 +867,24 @@ impl BoardModel for BridgeBoard {
                     best = Some(best.map_or(cs, |b| b.min(cs)));
                 }
             }
-            best
+            // Fallback: with Arduino, CS may be routed through the SPI
+            // peripheral's own CS signal (pad driven low, GPIO-out bit
+            // clear), so the low-outputs mask can miss the asserted CS
+            // entirely (observed: SD/MFRC replies stayed on the lagged
+            // JS queue). When exactly one candidate is registered for the
+            // host there is no ambiguity — use it for dispatch/stamping.
+            if best.is_none() {
+                let mut only: Option<u8> = None;
+                for &(h, cs) in s.spi_slaves.keys().chain(s.spi_dc.keys()) {
+                    if h != host { continue; }
+                    match only {
+                        None => only = Some(cs),
+                        Some(c) if c == cs => {}
+                        Some(_) => { only = None; break; }
+                    }
+                }
+                only
+            } else { best }
         };
         self.spi_reply_cs(host, tx, rx_len, cs_gpio).unwrap_or_else(|| self.inner.spi_transfer_pins(host, pins, tx, rx_len))
     }
