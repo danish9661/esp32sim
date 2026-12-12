@@ -266,8 +266,6 @@ impl SocBus {
     /// length[23:12] suc_eof[30] owner[31], dw1 buf, dw2 next); a consumed
     /// suc_eof descriptor raises OUT_EOF (INT_RAW bit 12).
     fn i2s_tx_capture(&mut self, port: usize, frames: u32) {
-        self.periph.i2s[port].tx_dbg_calls += 1;
-        self.periph.i2s[port].tx_dbg_due += frames as u64;
         let (mut desc, mut pos, slots, container) = {
             let p = &self.periph.i2s[port];
             (p.tx_desc, p.tx_pos, p.tx_slots.max(1) as usize, p.tx_container.max(1) as usize)
@@ -326,7 +324,9 @@ impl SocBus {
             // channels never start INLINK, so dma.running stays false while
             // OUTLINK frames are due every step.
             if self.periph.i2s[port].tx_running && !self.periph.i2s[port].camera_mode {
+                self.periph.i2s[port].tx_dbg_calls += 1;
                 let frames = self.periph.i2s[port].inner.frames_due(cycles);
+                self.periph.i2s[port].tx_dbg_due += frames as u64;
                 if frames > 0 { self.i2s_tx_capture(port, frames); }
             }
             if !self.periph.i2s[port].dma.running { continue; }
