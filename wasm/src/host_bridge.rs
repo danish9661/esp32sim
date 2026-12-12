@@ -194,6 +194,7 @@ struct SpiSlave {
     fifo_out: VecDeque<u8>,
     transceive_active: bool,
     idx: usize,
+    dbg_sd: u32,
     cs_was_asserted: bool,
     addr_byte: u8,
     cmd: u8,
@@ -216,6 +217,7 @@ impl SpiSlave {
             fifo_out: VecDeque::new(),
             transceive_active: false,
             idx: 0,
+            dbg_sd: 0,
             cs_was_asserted: false,
             addr_byte: 0,
             cmd: 0,
@@ -572,6 +574,10 @@ impl SpiSlave {
                             if sd.cmd.len() == 6 { Self::sd_exec(sd); }
                         }
                     }
+                }
+                if self.dbg_sd < 80 {
+                    self.dbg_sd += 1;
+                    crate::log(&format!("[sdbyte] mosi={:02x} miso={:02x} cmdlen={} outlen={} phase={}", mosi, miso, sd.cmd.len(), sd.out.len(), sd.phase));
                 }
                 miso
             }
