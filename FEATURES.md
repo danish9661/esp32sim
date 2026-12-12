@@ -12,46 +12,46 @@ the unified gateway between them are described in the frontend repo.
 browser cell yet · — not on this chip / not modelled
 
 | | ESP32 | S3 | C3 | C6 | SC | CAM | C5 | S31 |
-|---|:---:|:---:|:---:|:---:|:---:|:---:---|---|
-| CPU boot (mask ROM → bootloader → app) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
-| **Wireless and network** | | | | | | | | |
-| Wi-Fi (2.4 GHz) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ✅  ⏳ | ⏳ |
-| Bluetooth LE | ✅ | ⏳ | ✅ | ⏳ | ✅ | ✅  ⏳ | ⏳ |
-| Thread / 802.15.4 | — | — | — | ⏳ | — | —  ⏳ | ⏳ |
-| Ethernet | ⏳ | — | — | — | ⏳ | ⏳  ⏳ | ⏳ |
-| **Buses and storage** | | | | | | | | |
-| UART · GPIO · timers · watchdogs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
-| I2C master (bridge slaves + regfiles) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
-| SPI master | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
-| Bridge SPI slaves (MFRC522/NRF24/CC1101/MCP3008) | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
-| SD card over SPI | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ✅  ⏳ | ⏳ |
-| SDMMC host | ⏳ | ⏳ | — | — | ⏳ | ✅  ⏳ | ⏳ |
-| USB Serial/JTAG | — | ⏳ | ⏳ | ⏳ | — | —  ⏳ | ⏳ |
-| USB-OTG (device) | ⏳ | ⏳ | — | — | ⏳ | ⏳  ⏳ | ⏳ |
-| USB host | — | ⏳ | — | ⏳ | — | —  ⏳ | ⏳ |
-| **Timing and analog** | | | | | | | | |
-| LEDC (PWM) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
-| RMT TX → NeoPixel replay | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
-| RMT RX (guest receive peripheral) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
-| PCNT | ✅ | ⏳ | — | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
-| MCPWM | ⏳ | ⏳ | — | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
-| I2S TX capture | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
-| I2S RX stimulus (host→guest) | ⏳ | ⏳ | ⏳ | — | ⏳ | ⏳  ⏳ | ⏳ |
-| ADC one-shot | ✅ | ✅ | ✅ | ✅ | ✅ | ✅  ⏳ | ⏳ |
-| ADC continuous | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
-| DAC | ✅ | — | — | — | ✅ | ✅  ⏳ | ⏳ |
-| Touch sensor | ⏳ | ⏳ | — | — | ⏳ | ⏳  ⏳ | ⏳ |
-| TWAI (CAN) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
-| **Display and camera** | | | | | | | | |
-| Camera (DVP) | — | ⏳ | — | — | — | ✅  ⏳ | ⏳ |
-| LCD (i80, RGB) | ⏳ | ⏳ | — | — | ⏳ | ⏳  ⏳ | ⏳ |
-| **Security** | | | | | | | | |
-| AES · SHA · RSA | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
-| Flash encryption | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳  ⏳ | ⏳ |
-| **Memory and low power** | | | | | | | | |
-| PSRAM | ⏳ | ⏳ | — | — | ⏳ | ⏳  ⏳ | ⏳ |
-| Sleep (light/deep, timer wake) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳  ⏳ | ⏳ |
-| LP / ULP core | ⏳ | — | — | ⏳ | ⏳ | —  ⏳ | ⏳ |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| CPU boot (mask ROM → bootloader → app) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⏳ | ⏳ |
+| **Wireless and network** |  |  |  |  |  |  |  |  |
+| Wi-Fi (2.4 GHz) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ✅ | ⏳ | ⏳ |
+| Bluetooth LE | ✅ | ⏳ | ✅ | ⏳ | ✅ | ✅ | ⏳ | ⏳ |
+| Thread / 802.15.4 | — | — | — | ⏳ | — | — | ⏳ | ⏳ |
+| Ethernet | ⏳ | — | — | — | ⏳ | ⏳ | ⏳ | ⏳ |
+| **Buses and storage** |  |  |  |  |  |  |  |  |
+| UART · GPIO · timers · watchdogs | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⏳ | ⏳ |
+| I2C master (bridge slaves + regfiles) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⏳ | ⏳ |
+| SPI master | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⏳ | ⏳ |
+| Bridge SPI slaves (MFRC522/NRF24/CC1101/MCP3008) | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
+| SD card over SPI | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ | ⏳ |
+| SDMMC host | ⏳ | ⏳ | — | — | ⏳ | ✅ | ⏳ | ⏳ |
+| USB Serial/JTAG | — | ⏳ | ⏳ | ⏳ | — | — | ⏳ | ⏳ |
+| USB-OTG (device) | ⏳ | ⏳ | — | — | ⏳ | ⏳ | ⏳ | ⏳ |
+| USB host | — | ⏳ | — | ⏳ | — | — | ⏳ | ⏳ |
+| **Timing and analog** |  |  |  |  |  |  |  |  |
+| LEDC (PWM) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⏳ | ⏳ |
+| RMT TX → NeoPixel replay | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ | ⏳ | ⏳ |
+| RMT RX (guest receive peripheral) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ | ⏳ | ⏳ |
+| PCNT | ✅ | ⏳ | — | ⏳ | ✅ | ⏳ | ⏳ | ⏳ |
+| MCPWM | ⏳ | ⏳ | — | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
+| I2S TX capture | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
+| I2S RX stimulus (host→guest) | ⏳ | ⏳ | ⏳ | — | ⏳ | ⏳ | ⏳ | ⏳ |
+| ADC one-shot | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⏳ | ⏳ |
+| ADC continuous | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
+| DAC | ✅ | — | — | — | ✅ | ✅ | ⏳ | ⏳ |
+| Touch sensor | ⏳ | ⏳ | — | — | ⏳ | ⏳ | ⏳ | ⏳ |
+| TWAI (CAN) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ | ⏳ | ⏳ |
+| **Display and camera** |  |  |  |  |  |  |  |  |
+| Camera (DVP) | — | ⏳ | — | — | — | ✅ | ⏳ | ⏳ |
+| LCD (i80, RGB) | ⏳ | ⏳ | — | — | ⏳ | ⏳ | ⏳ | ⏳ |
+| **Security** |  |  |  |  |  |  |  |  |
+| AES · SHA · RSA | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ | ⏳ | ⏳ |
+| Flash encryption | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ | ⏳ |
+| **Memory and low power** |  |  |  |  |  |  |  |  |
+| PSRAM | ⏳ | ⏳ | — | — | ⏳ | ⏳ | ⏳ | ⏳ |
+| Sleep (light/deep, timer wake) | ✅ | ⏳ | ⏳ | ⏳ | ✅ | ⏳ | ⏳ | ⏳ |
+| LP / ULP core | ⏳ | — | — | ⏳ | ⏳ | — | ⏳ | ⏳ |
 
 SC is the ESP32-SC board type: it boots the same classic silicon through the
 same bridge (see `tests/e2e/esp32sim-chips.spec.js`, family `openhw-esp32sc`),
