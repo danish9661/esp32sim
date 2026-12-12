@@ -203,7 +203,11 @@ impl SocBus {
             self.board.gpio_output_at(self.cycles, changes, self.periph.gpio.enable, self.periph.gpio.out);
             self.periph.gpio.changes.clear();
         }
-        let pins = if host == 2 { self.spi2_pins.take() } else { self.spi3_pins.take() };
+        // Copy, don't consume: pins are refreshed at DMA-start writes, and
+        // back-to-back CPU-mode transfers may not rewrite the start reg
+        // while a predecessor is pending — taking() left every later
+        // transfer pin-less (S3 MAX7219: only the first register landed).
+        let pins = if host == 2 { self.spi2_pins } else { self.spi3_pins };
         let rx = if let Some(pins) = pins {
             self.board.spi_transfer_pins(host, pins, &transfer.tx, transfer.rx_len)
         } else {
